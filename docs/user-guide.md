@@ -37,8 +37,11 @@ The node may write status files into your home directory:
 - **General points** are granted monthly according to your category (doctoral, master's, other) or an administrator's special rule.
 - **Carryover points** are last month's unused general points, moved forward at the start of the month and capped by the carryover ceiling. That ceiling limits the accumulated pool, not the monthly addition.
 - **Node-exclusive points** apply only to a specific node. They do not carry over and do not expire monthly.
+- **Top-up points** are credits an administrator adds by hand. They never expire and the monthly reset does not touch them.
 
-Charges are deducted in this order: **node-exclusive → carryover → general**.
+Charges are deducted in this order: **node-exclusive → carryover → general → top-up**. Only what none of them covers becomes debt in your general balance. Balances are kept to four decimal places, so small per-minute charges are not rounded away.
+
+Your status, warnings, and limits follow your usable balance: general plus carryover plus top-up, plus a node's exclusive points on that node only. Nodes where your administrator has turned points enforcement off are free; **Node accounts** shows their GPU and CPU price as free.
 
 ## The shell hook
 
@@ -57,7 +60,7 @@ It is deliberately reluctant to block you:
 
 ## Checking your balance
 
-In the Web UI: **My balance**, which also shows points increments and usage history.
+In the Web UI: **My balance**, which also shows points increments and usage history. The interface switches between Chinese and English with the 中 / EN button in the header or on the sign-in page, and phones get a layout with a bottom tab bar.
 
 From a node, if your administrator has deployed the helper:
 

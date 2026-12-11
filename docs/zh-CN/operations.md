@@ -62,6 +62,16 @@ curl -fsS -H "Authorization: Bearer <admin_token>" http://127.0.0.1:8080/metrics
 | `gpuops_controller_actions_set_cpu_quota_total` | 下发的 CPU 配额动作数 |
 | `gpuops_controller_actions_set_memory_limit_total` | 下发的内存限制动作数 |
 | `gpuops_controller_last_report_unix` | 最近一次上报的 Unix 时间戳 |
+| `gpuops_controller_reports_replay_total` | 已接受的 Agent 积压补报数 |
+| `gpuops_controller_reports_replay_duplicate_total` | 已入账而被跳过的补报数 |
+| `gpuops_controller_replay_usage_records_total` | 由补报写入的用量记录数 |
+| `gpuops_controller_reports_rejected_4xx_total` | 以 4xx 拒收的上报数 |
+| `gpuops_controller_reports_failed_5xx_total` | 以 5xx 失败的上报数 |
+| `gpuops_controller_reports_too_old_total` | 因早于 `metrics_max_report_age_hours` 而以 `422` 拒收的上报数（同时计入 4xx） |
+| `gpuops_controller_system_account_processes_dropped_total` | 从上报中丢弃、不计费的系统账号进程数 |
+| `gpuops_controller_agent_auth_missing_token_total` | 未带 `X-Agent-Token` 的 Agent 请求数 |
+| `gpuops_controller_agent_auth_invalid_token_total` | 携带未知 token 的 Agent 请求数 |
+| `gpuops_controller_agent_auth_node_not_authorized_total` | token 有效但无权访问该 `node_id` 的 Agent 请求数 |
 
 抓取需要凭据，Prometheus 任务示例：
 
@@ -76,6 +86,8 @@ scrape_configs:
 ```
 
 请对 `gpuops_controller_last_report_unix` 落后设置告警：全集群范围的停止上报意味着计费与策略执行已经悄悄中断。
+
+Agent 收到的 `401` 响应仍是 `{"error":"unauthorized"}`；控制器日志按来源每十分钟写一行原因：`[auth] 节点接口 401：reason=<missing_token|invalid_token|node_not_authorized> node=<id> ip=<addr> route=<path>`。未知 token 以短指纹（`token_sha8=`）标识，用错节点的 token 以其归属（`token_owner=`）标识；token 本身从不写入日志。
 
 ## 例行巡检
 
@@ -101,6 +113,18 @@ sudo systemctl restart gpu-controller
 curl -fsS http://127.0.0.1:8080/readyz
 ```
 
+### 发布产物方式
+
+只构建一次，再把同一份文件部署到控制器与所有节点，不在每台机器上各自编译：
+
+```bash
+bash scripts/build_release_artifacts.sh --ref <tag>      # release/<commit>-<构建时间>/
+bash scripts/deploy_controller_artifact.sh --artifact release/<dir> --dry-run
+bash scripts/deploy_controller_artifact.sh --artifact release/<dir>
+```
+
+`build_release_artifacts.sh` 从 `git archive` 构建，未提交或被忽略的文件不会进入产物；产物包含 `gpu-controller`、`node-agent`、`web-dist.tar.gz`、节点侧脚本、迁移清单和 `SHA256SUMS`。`deploy_controller_artifact.sh` 会按清单校验产物，并与服务启动所用检出中的迁移比对；随后做一次即时数据库备份，把当前二进制与 `web/dist` 保存到 `/var/backups/gpu-controller/<STAMP>/`，原子替换，`/healthz` 未恢复时自动回滚。`ha_sync_worker.sh` 运行期间它拒绝重启控制器。`--rollback <STAMP>` 用备份换回；数据库迁移不会回退。
+
 ### Docker 方式
 
 ```bash
@@ -114,6 +138,17 @@ docker compose --profile full ps
 
 先升级控制器再升级 Agent。先滚动一个节点，确认上报正常后再继续。`scripts/deploy_installed_nodes_only.sh` 只对已安装 Agent 的节点执行滚动。
 
+使用发布产物时，`scripts/deploy_node_agent_artifact.sh` 只替换二进制：
+
+```bash
+bash scripts/deploy_node_agent_artifact.sh --artifact release/<dir> --nodes node-01 --dry-run
+bash scripts/deploy_node_agent_artifact.sh --artifact release/<dir> --nodes node-01
+bash scripts/deploy_node_agent_artifact.sh --artifact release/<dir> --all --exclude node-01 --parallel 4
+bash scripts/deploy_node_agent_artifact.sh --rollback latest --nodes node-01
+```
+
+它在每个节点上执行 `install_agent_local.sh AGENT_BINARY_ONLY=1`：校验 sha256，把旧二进制备份到 `/var/backups/gpu-node-agent`，原子替换，只重启 `gpu-node-agent`，新二进制未能稳定运行时自动回滚。它不改 token、环境文件、unit、sshd、PAM 或防火墙，并确认替换前运行的 GPU 任务都还在。结果写入 `~/gpuops-agent-deploy-reports/<时间戳>/`。同一脚本还可以用 `--time-sync check|prepare|apply|rollback --time-server <地址>` 检查和配置节点时间同步，见 [Node Agent](node-agent.md#时间同步)。
+
 ### 版本偏差
 
 控制器接受较旧 Agent 的上报。不要用较新的 Agent 对接较旧的控制器：Agent 可能发送控制器无法识别的字段。
@@ -122,7 +157,9 @@ docker compose --profile full ps
 
 控制器启动时按顺序自动执行 `database/migrations/` 中的迁移。任一迁移失败都会导致启动失败，控制器不会带着半迁移的 schema 运行。
 
-用量记录会持续增长。请在管理端 → 进程审计中配置保留策略，或调用保留策略接口。`POST /api/admin/usage/delete-range` 会不可逆地删除某个日期区间——执行前先备份，并用区间估算接口确认范围。
+用量记录会持续增长。请在管理端 → 进程审计的数据工具中设置进程样本保留天数，或调用保留策略接口。设为 N 天即精确保留最近 N×24 小时并持续滚动；抽屉会显示现有样本数、最早样本时间，以及保存前新窗口将删除的样本数。每日用量汇总永不清理，原始记录删除后汇总仍在。`POST /api/admin/usage/delete-range` 会不可逆地删除某个日期区间——执行前先备份，并用区间估算接口确认范围；受影响的每日汇总会精确减去被删除的记录。
+
+遥测表（`node_runtime_snapshots`、`metric_reports`）每天在 `telemetry_prune_time` 分小批清理，见 [配置参考](configuration.md#遥测保留)。
 
 ## 密钥轮换
 
@@ -136,7 +173,7 @@ docker compose --profile full ps
 
 ## 事故处理
 
-**Agent 停止上报。** 先检查 `/readyz`。若数据库故障，先修复数据库——没有数据库控制器无法接受上报。上报中断期间策略执行暂停，该时段的用量不会被记录，也无法事后补齐。
+**Agent 停止上报。** 先检查 `/readyz`。若数据库故障，先修复数据库——没有数据库控制器无法接受上报。上报中断期间策略执行暂停。控制器未接受的上报会由 Agent 排队，在控制器恢复后补报，前提是上报时间仍在 `metrics_max_report_age_hours` 之内；Agent 本身未运行期间的用量不会被记录，也无法事后补齐。
 
 **扣费异常。** 设置 `dry_run: true` 并重启，先停止扣费再排查。调整余额前，请把 `usage_records` 与节点实际情况比对。
 

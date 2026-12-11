@@ -14,6 +14,19 @@
 - **持久化节点账号动作**——创建账号与 UID/GID 对齐会持久化、按租约重试，并且只有收到节点回执才算完成（`POST /api/node/actions/:id/result`）。
 - 账号开通页面新增**节点推荐面板**；新账号申请表单改为结构化字段（研究方向、主要任务、使用强度）。
 - **`scripts/finish_pending_release.sh`**——一次完成备份、主控安装、commit 与迁移校验，以及主→备同步。HA 同步 worker 现在也会同步并校验迁移文件。
+- **英文界面**——页头和登录页上的 中 / EN 切换。所有文案经由审校过的词典（`web/src/lib/zhToEn.dict.ts`）翻译；`web/scripts/check-ui-translations.mjs` 在 CI 中同样运行，有文案缺少英文时失败。
+- **移动端布局**——手机和窄窗口使用按角色区分的底部标签栏、菜单抽屉，并以分页卡片列表代替宽表格。
+- **充值积分**——管理员手动充值进入一个不过期、月初重置不触碰的积分池。充值时先抵扣通用积分欠费，扣费时最后使用（节点专属 → 结转 → 通用 → 充值）。积分路由接受 `"scope": "topup"`，余额响应与用户 CSV 备份包含 `topup_balance`。
+- **免费节点**——关闭积分拦截的节点以 `billing_enabled=false` 返回，**节点账号**页把其价格显示为免费。
+- **进程审计明细**——按所选范围为每个“平台用户 + 节点账号”显示一行可排序数据，展开即可查看该账号的样本与清理记录。进程样本保留精确保留最近 N×24 小时，并在保存前预览新窗口将删除的数量。
+- **遥测保留**——`node_runtime_snapshots` 与 `metric_reports` 每天分小批清理（`telemetry_retention_days`、`telemetry_prune_time`、`telemetry_prune_batch_size`），`/api/metrics` 以 `422` 拒收早于 `metrics_max_report_age_hours` 的上报。
+- **到期毕业 CSV**——`GET /api/admin/users/graduation-due/export.csv` 列出预计毕业月份已到用户的平台 UID、节点 UID 与 GID 以及共享目录。
+- **忽略注册申请**——`POST /api/admin/registration-requests/:id/ignore` 搁置申请、不发邮件，并释放其用户名、邮箱和学号。
+- **开启 SSH 拦截而不断开会话**——`POST /api/admin/nodes/:id/ssh-guard` 接受 `"kick_ssh_all": false`，开启拦截时保留现有会话。
+- **发布产物**——`scripts/build_release_artifacts.sh` 从 `git archive` 一次构建控制器、Agent 与 Web 界面；`scripts/deploy_controller_artifact.sh` 与 `scripts/deploy_node_agent_artifact.sh` 带校验、备份、金丝雀、自动回滚和 `--rollback` 完成部署。
+- **Agent 安装模式**——`install_agent_local.sh` 新增 `AGENT_BINARY_ONLY=1`、`ROLLBACK_AGENT_BACKUP` 与 `TIME_SYNC_ONLY=1`，并新增 `scripts/configure_time_sync_local.sh`，基于 chrony、timesyncd 或 ntpd 做不跳变的时间同步。`node-agent -version` 输出版本标签。
+- **控制器指标**：补报、4xx 与 5xx 上报失败、过期上报、被丢弃的系统账号进程，以及按原因区分的 Agent 鉴权失败。
+- **CI** 运行 PostgreSQL 集成测试（`GPUOPS_TEST_DATABASE_URL`）与界面翻译检查。
 
 ### 变更
 
@@ -21,6 +34,15 @@
 - 集群状态、节点管理与界面演示完成本地化。
 - 向计算节点分发工作区时不再复制 `docs/`；上一份节点部署报告会被归档而不是覆盖。
 - 控制器构建会嵌入 commit、构建时间与工作区是否有改动的标记。
+- 桌面端 Web 界面采用毛玻璃质感，说明文字收进 ⓘ 弹出提示，并改为整页单一滚动：表格不再固定高度，改为前端分页（桌面端每页 30 行，移动端 15 行）。首次 Setup 页面采用同样的做法。
+- 余额与充值金额改为 `NUMERIC(14,4)` 存储，所有记账写入按 4 位小数取整，按分钟计的扣费不再被四舍五入吞掉。
+- 账号状态、预警、限速、GPU 访问、内存限制与余额预警邮件都按可用积分（通用 + 结转 + 充值）计算；节点专属积分只在该节点计入。
+- 欠费清理按节点下发，只作用于可用积分越过上限的节点，从不作用于关闭积分拦截的节点。
+- 自动用量清理只删除原始 `usage_records`，每日用量汇总永久保留。手动区间删除会从汇总中精确减去被删除的记录，用户名改名时合并汇总。
+- Agent 的 `401` 响应保持不变，但控制器会按来源每十分钟在日志中记录一次原因（缺少 token、未知 token、token 无权访问该节点）。
+- SSH 名单页面会推荐所选节点自身的系统账号，无论是否已映射。
+- `scripts/finish_pending_release.sh` 校验所有迁移均已执行，而不只是最新一个，并支持 `POSTGRES_USER` 与 `POSTGRES_DATABASE`。
+- 控制器启动时，对属主与权限已经正确的共享工作目录不再调用 sudo，每轮补偿中每个账号只查询一次平台 UID。
 
 ### 修复
 
@@ -30,6 +52,11 @@
 - 空的 GPU 允许列表曾在多个层面被当作“无限制”；Agent 策略状态文件损坏时现在会保持已有限制，而不是解除限制。
 - 移除了界面演示中残留的部署方品牌信息。
 - HA 备机不再重复发送从主控数据库同步来的余额预警邮件。
+- 旧版 Agent 在多字节字符中间截断命令行时，`/api/metrics` 会返回 `500`，Agent 随后每分钟重放该上报。现在命令行会在不切开字符的前提下清洗，数据错误返回 `422`。
+- 上报覆盖多分钟时，GPU 时长此前只按一分钟计费；现在与 CPU 一样按上报周期折算。
+- Agent 分轮有上限地补报积压（每轮 30 条、15 秒，每条最多 10 次），并把控制器拒收的上报移入 `pending.dead.jsonl`，一条坏记录不会再无限重放。
+- Agent 从不上报、计费或清理系统账号（UID 小于 1000 以及 `nobody`）；控制器会从旧版 Agent 的上报中丢弃常见守护进程账号。
+- 用户没有邮箱或平台账号时，余额预警标记为 skipped，不再无限重试；投递 12 次后同样停止。
 
 ### 安全
 
@@ -40,10 +67,13 @@
 - 节点受限的看板统计不再包含查看者不可见节点上的专属积分与发放记录。
 - 运维脚本通过标准输入而非进程参数向 `curl` 传递 admin token。
 - 节点动作投递令牌改为常量时间比较。
+- `scripts/deploy_installed_nodes_only.sh` 通过 SSH 会话的标准输入（`AGENT_TOKEN_STDIN=1`）传递 Agent token，不再作为 `sudo` 参数；每个节点的私钥解压到退出时删除的私有临时目录。
+- `scripts/deploy_controller_artifact.sh` 在 HA 同步运行期间拒绝重启控制器。
 
 ### 升级说明
 
-- 迁移 `0081`–`0086` 会在启动时自动执行。
+- 迁移 `0081`–`0089` 会在启动时自动执行。`0088` 把 `users.balance` 与 `recharge_records.amount` 改为 `NUMERIC(14,4)`，执行期间会锁住这两张表。`metric_reports` 表很大时，请在升级前用 `CREATE INDEX CONCURRENTLY` 预建 `idx_metric_reports_timestamp`，`0089` 便无需再建索引。
+- `metrics_max_report_age_hours` 必须比 `telemetry_retention_days` 至少短 1 天，`telemetry_prune_time` 不能落在 02:00–03:59；默认值（168 小时、30 天、04:30）满足这两项要求。
 - 请先升级节点 Agent，再升级控制器。旧版 Agent 不会回执持久化账号动作，这些动作会在达到重试上限后失败。
 
 ## [3.2.0] — 2026-08-14

@@ -93,7 +93,7 @@ These are accepted behaviors, not defects. Decide whether each is acceptable for
 1. Generate `agent_token`, `admin_token`, and `auth_secret` as three different values with `openssl rand -hex 32`. First-run Setup refuses to save while any of them is still a placeholder or shorter than 16 characters.
 2. Terminate TLS at a reverse proxy and set `cookie_secure: true`.
 3. Set `internal_listen_addr` with a certificate and key; firewall it to node networks.
-4. Issue a distinct token per node with `agent_node_tokens`, then set `agent_node_token_enforce: true` once every node reports successfully.
+4. Issue a distinct token per node with `agent_node_tokens`, then set `agent_node_token_enforce: true` once every node reports successfully. Hand tokens to `install_agent_local.sh` with `AGENT_TOKEN_STDIN=1` or `AGENT_TOKEN_FILE`, not on the command line, where other local users can read them in `ps` and `sudo` logs them.
 5. Restrict the PostgreSQL network path and require TLS in the DSN.
 6. Keep `dry_run: true` until accounting has been validated against real workloads.
 7. Configure encrypted, independently stored backups and rehearse a restore. See [Backup and HA](backup-and-ha.md).

@@ -102,6 +102,8 @@ Response:
 
 `interval_seconds` from the report takes precedence over the controller's `sample_interval_seconds` when converting samples to cost.
 
+A report whose `timestamp` is more than `metrics_max_report_age_hours` old is rejected with `422`, and so is a replay (`"replay": true`, sent by an agent working through its backlog) without a valid RFC 3339 timestamp; a live report with a missing or invalid timestamp is accepted with the receive time. Do not retry a `422`: the record itself is the problem. Replays are recorded for usage only and return no actions. Processes of system accounts are dropped from a report and never billed.
+
 ### `GET /api/node/actions`
 
 Requires `X-Agent-Token`. Returns pending actions for the calling node.
@@ -128,6 +130,7 @@ Requires `admin_token`, an agent token, an administrator session, or the named u
   "balance": 80.0,
   "general_balance": 80.0,
   "carryover_balance": 20.0,
+  "topup_balance": 0.0,
   "exclusive_balance": 0.0,
   "total_balance": 100.0,
   "status": "warning",
@@ -155,6 +158,8 @@ Requires `admin_token`, an administrator session, or a power-user session holdin
 ```json
 {"amount": 100, "method": "admin"}
 ```
+
+A positive amount is credited to the non-expiring top-up pool, after first repaying any debt in the general balance; a negative amount corrects the general balance. Amounts are rounded to four decimal places. The points administration routes (`/api/admin/points/adjust`, `/batch-grant`, `/batch-adjust-users`, `/batch-set-users`) accept `"scope": "topup"` next to `general`, `carryover`, and `node_exclusive`; the default stays `general`.
 
 ### Session-scoped user routes
 
@@ -194,6 +199,8 @@ Returns the caller's own requests. `limit` defaults to 200, maximum 5000.
 
 Requires the review permission. Approving a `bind` request writes `user_node_accounts`, which drives both billing attribution and SSH login validation. `/reopen` and `/batch-review` are also available, and `POST /api/admin/registration-requests/:id/approve` and `/reject` handle new-account registrations.
 
+`POST /api/admin/registration-requests/:id/ignore` sets a pending registration aside without creating an account or sending mail, and frees its username, email, and student ID. The body is optional: `{"reason":"spam"}`. Ignoring it again returns the stored request; a request that was already approved or returned answers `409`.
+
 ## Node registry
 
 These routes require `X-Agent-Token` and should be reached over the internal listener.
@@ -232,12 +239,12 @@ CPU billing uses the reserved model name `CPU_CORE`, priced per core-minute (100
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/admin/usage` | Usage and kill records. Filters: `billing_username`, `local_username`, `unregistered_only=1`, `limit` (default 200, max 5000) |
+| `GET /api/admin/usage` | Usage records, kill records, and per-account audit rows (`audit_cases`). Filters: `billing_username`, `local_username`, `unregistered_only=1`, `from`, `to`, `limit` (default 200, max 5000); `include_records=0` skips the raw usage records |
 | `GET /api/admin/usage/export.csv` | CSV export. Adds `from`, `to`, `limit` (default 20000, max 200000) |
 | `GET /api/admin/usage/days` | Dates that have records, with row counts and estimated CSV size |
 | `GET /api/admin/usage/range-estimate` | Row count and size for a date range, before exporting or deleting |
 | `POST /api/admin/usage/delete-range` | Irreversibly deletes `usage_records` in a range |
-| `GET`/`POST /api/admin/usage/retention` | Read or set the retention policy |
+| `GET`/`POST /api/admin/usage/retention` | Read or set process-sample retention (`retention_days`, 0–3650; `0` keeps everything). A setting of N days keeps the trailing N×24 hours; the response reports the stored samples, the oldest one, and how many the window would delete |
 
 Delete request and response:
 
@@ -264,6 +271,10 @@ Per-node routes cover detail, price, CPU limits, memory limits, GPU visibility, 
 ```json
 {"local_username":"alice","deny_all":true,"reason":"..."}
 ```
+
+`POST /api/admin/nodes/:id/ssh-guard` turns the SSH guard on or off with `{"enabled": true}`. Turning it on also disconnects the node's current SSH sessions unless the body sets `"kick_ssh_all": false`; new logins are checked immediately either way.
+
+`GET /api/admin/users/graduation-due/export.csv` exports users whose expected graduation month has been reached, one row per node account: `username`, `real_name`, `student_id`, `expected_graduation`, `overdue_months`, `platform_uid`, `node_id`, `local_username`, `node_uid`, `node_primary_gid`, `shared_node_dir`, `shared_cluster_dir`. It requires the platform-users permission.
 
 `GET /api/admin/stats/daily` returns per-day activity for the operations dashboard, limited to the nodes the caller may view. `from` and `to` accept RFC 3339 or `YYYY-MM-DD` (a date-only `to` is inclusive); the default range is the last 30 days. Every statistics route rejects a range longer than 1,830 days.
 
@@ -323,4 +334,5 @@ Sync configuration:
 | `403` | `{"error":"csrf_required"}` | Session request without a matching `X-CSRF-Token` |
 | `404` | `{"error":"..."}` | Resource does not exist |
 | `409` | `{"error":"..."}` | Conflicting state, such as failover on a primary |
+| `422` | `{"error":"..."}` | The request is well-formed but cannot be accepted, such as an agent report older than `metrics_max_report_age_hours` |
 | `503` | `{"ok":false,"database":false}` | Readiness failure |

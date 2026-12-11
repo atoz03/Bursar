@@ -108,14 +108,16 @@ sudo bash scripts/bootstrap_dr_standby_local.sh
 
 ### 发布到主备
 
-节点 Agent 更新完成后，`scripts/finish_pending_release.sh` 可一次完成发布。若受跟踪文件存在未提交改动，或 `web/dist` 尚未构建，它会拒绝执行。随后依次：生成即时备份，安装并重启主控制器，确认已安装二进制报告的 commit 与预期一致，确认 `database/migrations/` 中最新的迁移已执行，执行主→备同步，并等待 HA 状态显示对端可达且版本一致。
+节点 Agent 更新完成后，`scripts/finish_pending_release.sh` 可一次完成发布。若受跟踪文件存在未提交改动，或 `web/dist` 尚未构建，它会拒绝执行。随后依次：生成即时备份，安装并重启主控制器，确认已安装二进制报告的 commit 与预期一致，确认 `database/migrations/` 中的迁移均已执行，执行主→备同步，并等待 HA 状态显示对端可达且版本一致。
 
 ```bash
 DR_HOST=192.0.2.20 DR_SSH_USER=gpuops DR_KEY_FILE=/etc/gpu-ops/standby_ed25519 \
 PRIMARY_HOST=192.0.2.10 bash scripts/finish_pending_release.sh
 ```
 
-可选变量包括 `CONTROLLER_URL`、`CONFIG_PATH`、`POSTGRES_CONTAINER`、`DR_CONTROLLER_PORT`、`PRIMARY_CONTROLLER_PORT`、`REMOTE_CONFIG_PATH`，以及 `DR_RUN_USER`（运行同步 worker 的本机账号）。
+可选变量包括 `CONTROLLER_URL`、`CONFIG_PATH`、`POSTGRES_CONTAINER`、`POSTGRES_USER`、`POSTGRES_DATABASE`、`DR_CONTROLLER_PORT`、`PRIMARY_CONTROLLER_PORT`、`REMOTE_CONFIG_PATH`，以及 `DR_RUN_USER`（运行同步 worker 的本机账号）。
+
+HA 调度器启动的 `ha_sync_worker.sh` 与控制器位于同一 cgroup，同步过程中重启控制器会一并终止它，留下同步了一半的备机。因此 `ha_sync_worker.sh` 运行期间，`scripts/deploy_controller_artifact.sh` 拒绝重启控制器；每日同步从配置的 `start_hour`（默认 03:00）开始。
 
 ### 接管
 

@@ -102,6 +102,8 @@
 
 把采样折算为成本时，上报中的 `interval_seconds` 优先于控制器的 `sample_interval_seconds`。
 
+`timestamp` 早于 `metrics_max_report_age_hours` 的上报会以 `422` 拒收；没有有效 RFC 3339 时间戳的补报（`"replay": true`，Agent 处理积压时发送）同样拒收；实时上报缺少时间戳或格式不对时，按接收时间入账。不要重试 `422`：问题在记录本身。补报只记录用量，不返回动作。系统账号的进程会从上报中丢弃，永不计费。
+
 ### `GET /api/node/actions`
 
 需要 `X-Agent-Token`。返回该节点的待执行动作。
@@ -128,6 +130,7 @@
   "balance": 80.0,
   "general_balance": 80.0,
   "carryover_balance": 20.0,
+  "topup_balance": 0.0,
   "exclusive_balance": 0.0,
   "total_balance": 100.0,
   "status": "warning",
@@ -155,6 +158,8 @@
 ```json
 {"amount": 100, "method": "admin"}
 ```
+
+正数金额先抵扣通用积分的欠费，其余计入不过期的充值积分；负数金额修正通用积分。金额按 4 位小数取整。积分管理路由（`/api/admin/points/adjust`、`/batch-grant`、`/batch-adjust-users`、`/batch-set-users`）在 `general`、`carryover`、`node_exclusive` 之外还接受 `"scope": "topup"`；默认值仍为 `general`。
 
 ### 会话作用域的用户路由
 
@@ -194,6 +199,8 @@
 
 需要审核权限。通过 `bind` 申请会写入 `user_node_accounts`，该表同时驱动计费归属与 SSH 登录校验。此外还提供 `/reopen` 与 `/batch-review`；新账号注册申请由 `POST /api/admin/registration-requests/:id/approve` 与 `/reject` 处理。
 
+`POST /api/admin/registration-requests/:id/ignore` 把一条待审核注册申请搁置：不创建账号、不发送邮件，并释放其用户名、邮箱和学号。请求体可省略：`{"reason":"spam"}`。重复忽略返回已保存的申请；已通过或已退回的申请返回 `409`。
+
 ## 节点 registry
 
 以下路由需要 `X-Agent-Token`，且应通过内部监听访问。
@@ -232,12 +239,12 @@ CPU 计费使用保留型号名 `CPU_CORE`，按核分钟计价（100% CPU ≈ 1
 
 | 路由 | 用途 |
 | --- | --- |
-| `GET /api/admin/usage` | 用量与终止记录。过滤参数：`billing_username`、`local_username`、`unregistered_only=1`、`limit`（默认 200，最大 5000） |
+| `GET /api/admin/usage` | 用量记录、终止记录与按账号汇总的审计行（`audit_cases`）。过滤参数：`billing_username`、`local_username`、`unregistered_only=1`、`from`、`to`、`limit`（默认 200，最大 5000）；`include_records=0` 时不返回原始用量记录 |
 | `GET /api/admin/usage/export.csv` | CSV 导出。额外支持 `from`、`to`、`limit`（默认 20000，最大 200000） |
 | `GET /api/admin/usage/days` | 有记录的日期，含行数与预估 CSV 体积 |
 | `GET /api/admin/usage/range-estimate` | 导出或删除前，预览某日期区间的行数与体积 |
 | `POST /api/admin/usage/delete-range` | 不可逆地删除区间内的 `usage_records` |
-| `GET`/`POST /api/admin/usage/retention` | 读取或设置保留策略 |
+| `GET`/`POST /api/admin/usage/retention` | 读取或设置进程样本保留天数（`retention_days`，0–3650；`0` 表示全部保留）。设为 N 天即保留最近 N×24 小时；响应包含现有样本数、最早样本时间以及该窗口将删除的样本数 |
 
 删除请求与响应：
 
@@ -264,6 +271,10 @@ CPU 计费使用保留型号名 `CPU_CORE`，按核分钟计价（100% CPU ≈ 1
 ```json
 {"local_username":"alice","deny_all":true,"reason":"..."}
 ```
+
+`POST /api/admin/nodes/:id/ssh-guard` 以 `{"enabled": true}` 开启或关闭 SSH 拦截。开启时会同时断开该节点现有的 SSH 会话，除非请求体设置 `"kick_ssh_all": false`；两种方式下新登录都会立即按新规则判定。
+
+`GET /api/admin/users/graduation-due/export.csv` 导出预计毕业月份已到的用户，每个节点账号一行：`username`、`real_name`、`student_id`、`expected_graduation`、`overdue_months`、`platform_uid`、`node_id`、`local_username`、`node_uid`、`node_primary_gid`、`shared_node_dir`、`shared_cluster_dir`。需要平台用户管理权限。
 
 `GET /api/admin/stats/daily` 返回运营看板使用的每日活动数据，仅包含调用者有权查看的节点。`from` 与 `to` 接受 RFC 3339 或 `YYYY-MM-DD`（仅日期的 `to` 包含当天）；默认范围为最近 30 天。所有统计路由都会拒绝超过 1830 天的区间。
 
@@ -323,4 +334,5 @@ CPU 计费使用保留型号名 `CPU_CORE`，按核分钟计价（100% CPU ≈ 1
 | `403` | `{"error":"csrf_required"}` | 会话请求缺少匹配的 `X-CSRF-Token` |
 | `404` | `{"error":"..."}` | 资源不存在 |
 | `409` | `{"error":"..."}` | 状态冲突，例如在主机上执行接管 |
+| `422` | `{"error":"..."}` | 请求格式正确但无法接受，例如早于 `metrics_max_report_age_hours` 的 Agent 上报 |
 | `503` | `{"ok":false,"database":false}` | 就绪检查失败 |

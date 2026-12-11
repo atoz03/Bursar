@@ -108,14 +108,16 @@ In the primary-to-standby direction the worker also copies `database/migrations/
 
 ### Release to primary and standby
 
-After the node agents have been updated, `scripts/finish_pending_release.sh` completes a release in one pass. It refuses to run if tracked files have uncommitted changes or `web/dist` has not been built. It then takes an immediate backup, installs and restarts the primary controller, checks that the installed binary reports the expected commit, checks that the newest migration in `database/migrations/` has been applied, runs a primary-to-standby sync, and waits until the HA status reports a reachable peer with a matching version.
+After the node agents have been updated, `scripts/finish_pending_release.sh` completes a release in one pass. It refuses to run if tracked files have uncommitted changes or `web/dist` has not been built. It then takes an immediate backup, installs and restarts the primary controller, checks that the installed binary reports the expected commit, checks that every migration in `database/migrations/` has been applied, runs a primary-to-standby sync, and waits until the HA status reports a reachable peer with a matching version.
 
 ```bash
 DR_HOST=192.0.2.20 DR_SSH_USER=gpuops DR_KEY_FILE=/etc/gpu-ops/standby_ed25519 \
 PRIMARY_HOST=192.0.2.10 bash scripts/finish_pending_release.sh
 ```
 
-Optional variables include `CONTROLLER_URL`, `CONFIG_PATH`, `POSTGRES_CONTAINER`, `DR_CONTROLLER_PORT`, `PRIMARY_CONTROLLER_PORT`, `REMOTE_CONFIG_PATH`, and `DR_RUN_USER` (the local account that runs the sync worker).
+Optional variables include `CONTROLLER_URL`, `CONFIG_PATH`, `POSTGRES_CONTAINER`, `POSTGRES_USER`, `POSTGRES_DATABASE`, `DR_CONTROLLER_PORT`, `PRIMARY_CONTROLLER_PORT`, `REMOTE_CONFIG_PATH`, and `DR_RUN_USER` (the local account that runs the sync worker).
+
+The controller's HA scheduler starts `ha_sync_worker.sh` inside the controller's own cgroup, so restarting the controller mid-sync kills the worker and can leave a half-synchronised standby. `scripts/deploy_controller_artifact.sh` therefore refuses to restart the controller while the worker is running; the daily sync starts at the configured `start_hour` (03:00 by default).
 
 ### Failover
 

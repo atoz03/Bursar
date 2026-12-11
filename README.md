@@ -27,6 +27,7 @@ Bursar is a self-hosted operations and governance platform for shared Linux GPU 
 - **Manage identity:** registration review, platform-to-node account mapping, provisioning, temporary users, and delegated administrators.
 - **Operate safely:** per-node agent tokens, browser sessions, CSRF protection, TOTP 2FA, optional Turnstile, audit events, encrypted backups, and optional controller HA.
 - **Configure explicitly:** the first administrator is guided through platform identity, registration domains, SSH entry, prices, user policy, SMTP, and HA.
+- **Use it in either language, on any screen:** the Web UI switches between Chinese and English and has a dedicated mobile layout.
 
 ## Intended use
 
@@ -194,7 +195,7 @@ The [documentation index](docs/README.md) includes reading paths for evaluators,
 | [Configuration](docs/configuration.md) | Every controller configuration group and secret-handling rule |
 | [First-run Setup](docs/first-run-setup.md) | Administrator bootstrap and Setup workflow |
 | [Architecture](docs/architecture.md) | Components, data flow, ports, and trust boundaries |
-| [Node Agent](docs/node-agent.md) | Environment, installation, tokens, SSH guard, and troubleshooting |
+| [Node Agent](docs/node-agent.md) | Environment, installation, tokens, SSH guard, report backlog, time sync, and troubleshooting |
 | [Administrator guide](docs/admin-guide.md) | Roles and Web administration workflows |
 | [User guide](docs/user-guide.md) | Registration, account binding, points, and SSH usage |
 | [Operations](docs/operations.md) | Service lifecycle, upgrades, monitoring, and recovery |
@@ -212,6 +213,7 @@ go test ./controller/... ./node-agent/...
 go vet ./controller/... ./node-agent/...
 pnpm --dir web install --frozen-lockfile
 pnpm --dir web build
+(cd web && node scripts/check-ui-translations.mjs)
 bash -n scripts/*.sh
 bash scripts/check_docs.sh
 ```

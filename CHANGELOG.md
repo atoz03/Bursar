@@ -14,6 +14,19 @@ Notable changes are recorded here. Releases follow [Semantic Versioning](https:/
 - **Durable node account actions** — account creation and UID/GID alignment are persisted, leased, retried, and completed only by a node receipt (`POST /api/node/actions/:id/result`).
 - **Node recommendation panel** in account provisioning, and a structured new-account request form (research direction, workload, usage intensity).
 - **`scripts/finish_pending_release.sh`** — backup, primary install, commit and migration verification, and primary-to-standby sync in one pass. The HA sync worker now also synchronises and verifies migration files.
+- **English interface** — a 中 / EN switch in the header and on the sign-in page. Every string is translated through a reviewed dictionary (`web/src/lib/zhToEn.dict.ts`); `web/scripts/check-ui-translations.mjs`, also run in CI, fails when a string has no English entry.
+- **Mobile layout** — phones and narrow windows get a bottom tab bar per role, a menu drawer, and paginated card lists instead of wide tables.
+- **Top-up points** — a non-expiring pool for manual credits that the monthly reset leaves alone. A credit first repays debt in the general balance, and top-up is spent last (node-exclusive → carryover → general → top-up). The points routes accept `"scope": "topup"`, and balance responses and the user CSV backup carry `topup_balance`.
+- **Free nodes** — nodes with points enforcement off are reported as `billing_enabled=false`, and **Node accounts** shows their prices as free.
+- **Process audit drill-down** — one sortable row per platform user and local account for the chosen range, expanding to that account's samples and kill records. Process-sample retention keeps exactly the trailing N×24 hours and previews what a new window would delete.
+- **Telemetry retention** — `node_runtime_snapshots` and `metric_reports` are pruned daily in small batches (`telemetry_retention_days`, `telemetry_prune_time`, `telemetry_prune_batch_size`), and `/api/metrics` rejects reports older than `metrics_max_report_age_hours` with `422`.
+- **Graduation-due CSV** — `GET /api/admin/users/graduation-due/export.csv` lists the platform UID, node UIDs and GIDs, and shared directories of users whose expected graduation month has been reached.
+- **Ignore a registration** — `POST /api/admin/registration-requests/:id/ignore` sets a request aside without mail and frees its username, email, and student ID.
+- **SSH guard without disconnects** — `POST /api/admin/nodes/:id/ssh-guard` accepts `"kick_ssh_all": false` to turn the guard on while current sessions stay.
+- **Release artifacts** — `scripts/build_release_artifacts.sh` builds the controller, agent, and Web UI once from `git archive`; `scripts/deploy_controller_artifact.sh` and `scripts/deploy_node_agent_artifact.sh` deploy them with checksums, backups, canaries, automatic rollback, and `--rollback`.
+- **Agent installer modes** — `AGENT_BINARY_ONLY=1`, `ROLLBACK_AGENT_BACKUP`, and `TIME_SYNC_ONLY=1` in `install_agent_local.sh`, plus `scripts/configure_time_sync_local.sh` for step-free time sync with chrony, timesyncd, or ntpd. `node-agent -version` prints the version label.
+- **Controller metrics** for replays, 4xx and 5xx report failures, too-old reports, dropped system-account processes, and agent authentication failures by cause.
+- **CI** runs the PostgreSQL integration tests (`GPUOPS_TEST_DATABASE_URL`) and the UI translation check.
 
 ### Changed
 
@@ -21,6 +34,15 @@ Notable changes are recorded here. Releases follow [Semantic Versioning](https:/
 - Cluster status, node management, and the interface demo are localised.
 - Workspace distribution to compute nodes no longer copies `docs/`, and the previous node deployment report is archived instead of overwritten.
 - Controller builds embed the commit, build time, and dirty-tree flag.
+- The desktop Web UI uses frosted-glass surfaces, moves explanations into ⓘ popovers, and scrolls as one page: tables no longer have fixed heights and page on the client (30 rows on desktop, 15 on mobile). The first-run Setup page follows the same pattern.
+- Balances and recharge amounts are stored as `NUMERIC(14,4)`, and every ledger write rounds to four decimals, so per-minute charges are no longer rounded away.
+- Status, warnings, throttling, GPU access, memory limits, and low-balance emails use the usable balance (general + carryover + top-up); a node's exclusive points count only on that node.
+- An overdraft kill is queued per node, only where that node's usable balance crosses the limit, and never on a node whose points enforcement is off.
+- The automatic usage prune deletes raw `usage_records` only and keeps daily usage summaries forever. A manual range delete subtracts exactly the deleted rows from the summaries, and a username rename merges them.
+- Agent `401` responses are unchanged, but the controller logs their cause (missing token, unknown token, token not valid for the node) once per source every ten minutes.
+- The SSH lists page suggests the selected node's own OS accounts, mapped or not.
+- `scripts/finish_pending_release.sh` checks that every migration has been applied, not only the newest, and accepts `POSTGRES_USER` and `POSTGRES_DATABASE`.
+- Controller startup no longer runs sudo for shared workspace directories that already have the right owner and mode, and looks up each account's platform UID once per compensation pass.
 
 ### Fixed
 
@@ -30,6 +52,11 @@ Notable changes are recorded here. Releases follow [Semantic Versioning](https:/
 - An empty GPU allow-list was treated as "no restriction" at several layers; a corrupted agent policy state file now keeps existing restrictions instead of lifting them.
 - Leftover deployment-specific branding was removed from the interface demo.
 - An HA standby no longer re-sends balance alert emails copied from the primary's database.
+- `/api/metrics` returned `500` when an older agent cut a command line inside a multi-byte character, and the agent then replayed the report every minute. Command lines are now sanitised without splitting characters, and data errors answer `422`.
+- GPU time was charged for one minute per report even when the report covered more; it now uses the report interval, as CPU time already did.
+- The agent replays its backlog in bounded rounds (30 reports, 15 seconds, 10 attempts per report) and moves reports the controller rejects to `pending.dead.jsonl`, so one bad report can no longer replay forever.
+- System accounts (UID below 1000, and `nobody`) are never reported, billed, or killed by the agent; the controller drops well-known daemon accounts from older agents' reports.
+- A balance alert for a user without an email address or platform account is marked skipped instead of retrying forever, and delivery stops after 12 attempts.
 
 ### Security
 
@@ -40,10 +67,13 @@ Notable changes are recorded here. Releases follow [Semantic Versioning](https:/
 - Node-scoped dashboard totals no longer include node-exclusive points or grants from nodes the viewer cannot see.
 - Operator scripts pass the admin token to `curl` on standard input instead of in process arguments.
 - Node action delivery tokens are compared in constant time.
+- `scripts/deploy_installed_nodes_only.sh` passes the agent token over the SSH session's standard input (`AGENT_TOKEN_STDIN=1`) instead of as a `sudo` argument, and extracts per-node private keys into a private temporary directory removed on exit.
+- `scripts/deploy_controller_artifact.sh` refuses to restart the controller while an HA sync is running.
 
 ### Upgrade notes
 
-- Migrations `0081`–`0086` run automatically at startup.
+- Migrations `0081`–`0089` run automatically at startup. `0088` rewrites `users.balance` and `recharge_records.amount` as `NUMERIC(14,4)`, which locks those tables while it runs. On a large `metric_reports` table, build `idx_metric_reports_timestamp` with `CREATE INDEX CONCURRENTLY` before upgrading so that `0089` has nothing left to build.
+- `metrics_max_report_age_hours` must be at least one day shorter than `telemetry_retention_days`, and `telemetry_prune_time` must fall outside 02:00–03:59; the defaults (168 hours, 30 days, 04:30) satisfy both.
 - Roll out node agents before the controller. An older agent does not acknowledge durable account actions, so those actions fail once they reach their retry limit.
 
 ## [3.2.0] — 2026-08-14

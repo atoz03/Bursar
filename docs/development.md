@@ -77,11 +77,12 @@ go vet ./controller/... ./node-agent/...
 go test ./controller/... ./node-agent/...
 pnpm --dir web install --frozen-lockfile
 pnpm --dir web build
+(cd web && node scripts/check-ui-translations.mjs)
 bash -n scripts/*.sh
 bash scripts/check_docs.sh
 ```
 
-CI runs the same checks plus a container image build.
+CI runs the same checks plus the PostgreSQL integration tests and a container image build.
 
 ## Conventions
 
@@ -95,13 +96,22 @@ CI runs the same checks plus a container image build.
 
 **Routes.** Adding a route means updating [api-reference.md](api-reference.md) in both languages. Decide deliberately whether it belongs on the Web router, the internal router, or both.
 
+**Interface text.** The UI is written in Chinese, and its English mode translates every string through `web/src/lib/zhToEn.dict.ts`: one sorted `"source": "English"` entry per string, keyed by the source text with whitespace collapsed. After changing UI text, run `node scripts/check-ui-translations.mjs` from `web/`. It fails when a string has no English entry; `--verbose` also lists entries that are no longer used, which should be deleted.
+
 ## Testing
 
-Tests are standard `go test`. Existing coverage focuses on billing, TOTP, Turnstile, registration security, memory limits, HA safety, setup, node monitoring, and configuration overrides. There is no database fixture harness, so tests exercise pure logic; behavior that requires PostgreSQL is verified manually — describe that verification in the pull request.
+Tests are standard `go test`. Existing coverage focuses on billing, TOTP, Turnstile, registration security, memory limits, HA safety, setup, node monitoring, and configuration overrides.
 
 ```bash
 go test ./controller/... -run TestBilling -v
 go test ./node-agent/... -v
+```
+
+Tests with `Integration` in their name need PostgreSQL and are skipped unless `GPUOPS_TEST_DATABASE_URL` is set. The database name must end in `_test`; the tests apply the migrations and only add nodes, users, and reports with random suffixes, without truncating any table. CI runs them against a PostgreSQL 18 service container.
+
+```bash
+GPUOPS_TEST_DATABASE_URL='postgres://gpuops@127.0.0.1:5432/gpuops_test?sslmode=disable' \
+  go test -count=1 ./controller/... -run Integration
 ```
 
 ## Building release binaries

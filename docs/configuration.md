@@ -100,6 +100,17 @@ Turnstile keys must be set together, and hostnames contain no scheme, port, or p
 
 Prices configured in PostgreSQL override YAML fallbacks. Validate model matching and cost in dry-run mode.
 
+## Telemetry retention
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `metrics_max_report_age_hours` | `168` | `/api/metrics` answers `422` for a report, live or replayed, whose timestamp is older than this. `0` disables the check and is accepted only with `telemetry_retention_days: 0` |
+| `telemetry_retention_days` | `30` | Days of `node_runtime_snapshots` and `metric_reports` rows to keep; `0` disables the prune |
+| `telemetry_prune_time` | `04:30` | Daily prune time, `HH:MM` Beijing time; must fall outside 02:00–03:59, the backup and HA sync window |
+| `telemetry_prune_batch_size` | `5000` | Rows deleted per short transaction, up to `100000`; `0` uses the default |
+
+`metric_reports` is what stops an agent replay from being charged twice, so the maximum report age must be at least one day shorter than the retention window; the controller refuses to start otherwise. The prune never runs at startup. Raw usage records follow the process-sample retention set on the Process Audit page, and daily usage summaries are kept forever.
+
 ## SMTP defaults
 
 `smtp_host`, `smtp_port`, `smtp_user`, `smtp_pass`, `from_email`, and `from_name` seed mail behavior. The administrator can change mail settings in Setup or the mail page. SMTP passwords stored as runtime settings are protected by database access controls and backups, not by application-level encryption.

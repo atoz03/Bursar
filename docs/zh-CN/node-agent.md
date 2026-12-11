@@ -37,6 +37,18 @@ sudo env \
 
 安装脚本会构建二进制、写入 `/etc/gpu-cluster/node-agent.env`、安装 `gpu-node-agent` systemd unit，并可选安装 SSH Guard 与主机安全钩子。
 
+如不希望 token 出现在 `sudo` 参数和 `auth.log` 中，可设置 `AGENT_TOKEN_STDIN=1` 并把 token 作为标准输入的第一行传入，或用 `AGENT_TOKEN_FILE` 指向保存 token 的文件。
+
+安装脚本还有几种只做一件事的模式。它们不需要 token，也不改环境文件、unit、sshd、PAM 和防火墙：
+
+| 变量 | 作用 |
+| --- | --- |
+| `AGENT_BINARY_ONLY=1` | 安装 `PREBUILT_AGENT_BIN` 指定、校验和为 `PREBUILT_AGENT_SHA256` 的预编译二进制：校验后把当前二进制备份到 `/var/backups/gpu-node-agent`，原子替换，只重启 `gpu-node-agent`，新二进制未能稳定运行时自动回滚 |
+| `ROLLBACK_AGENT_BACKUP=<路径>` 或 `latest` | 把 `/var/backups/gpu-node-agent` 中的备份换回并重启服务 |
+| `TIME_SYNC_ONLY=1` | 检查或配置时间同步，见[时间同步](#时间同步) |
+
+`scripts/deploy_node_agent_artifact.sh` 基于发布产物在整个集群中执行这些模式，见[运维手册](operations.md#node-agent)。`node-agent -version` 输出二进制的版本标签，不读取任何配置。
+
 `NODE_ID` 是运维方选定的稳定标识，不要求是 IP 地址或 SSH 端口。一旦节点以某个标识上报，就不要再更改：用量历史、账号映射和节点专属积分都以它为键。
 
 ## 环境变量
@@ -109,6 +121,36 @@ sudo env \
 4. 设置 `agent_node_token_enforce: true` 并重启控制器。
 
 `scripts/generate_node_agent_tokens.sh` 用于生成 token 映射。轮换全局 token 时，先把旧值放入 `agent_legacy_tokens`，滚动完成后清空。
+
+## 积压上报与死信
+
+控制器没有接受的上报会写入 `STATE_DIR` 下的 `pending.jsonl`。下一次实时上报成功后，Agent 每轮最多补报 30 条、最长 15 秒，并标记为补报，控制器只记录其用量、不下发动作。控制器明确拒收（`400`、`413`、`415` 或 `422`，例如早于 `metrics_max_report_age_hours` 的上报）、失败 10 次、或队列超过 500 条（从最旧的开始）时，记录会移入 `pending.dead.jsonl`。每次移动只记一行日志，死信文件超过 16 MiB 时轮转为 `pending.dead.jsonl.1`。
+
+排除原因后，可用下面的命令把死信重新排队：
+
+```bash
+jq -c .report pending.dead.jsonl >> pending.jsonl
+```
+
+控制器按 `report_id` 去重，已经入账的上报不会被重复计费。
+
+## 系统账号
+
+UID 小于 1000 的账号以及 `nobody` 是系统守护进程，不是平台用户：Agent 不上报它们的进程，因此不会计费，也从不对它们或 `root` 执行清理进程类动作。对于较旧 Agent 的上报，控制器也会丢弃常见守护进程账号（`root`、`gdm`、`messagebus`、`systemd-*` 等）的进程，除非该节点上报了同名的普通账号。
+
+## 时间同步
+
+计费窗口与补报去重都依赖节点时钟。`scripts/configure_time_sync_local.sh` 沿用节点上已在运行的守护进程（chrony、systemd-timesyncd 或 ntpd），把时间源设为 `TIME_SYNC_SERVER`，全程只平滑校正（slew），从不跳变：
+
+| `TIME_SYNC_ACTION` | 作用 |
+| --- | --- |
+| `check`（默认） | 只读输出守护进程、同步状态、与时间源的偏差以及时间源状态 |
+| `prepare` | 让 `apply` 不会跳变：运行时关闭 chrony 的自动跳变，或先用 `adjtime()` 平滑追赶较大的偏差 |
+| `apply` | 仅当时间源有应答、stratum 合理且偏差在安全阈值内时，备份后写入配置 |
+| `rollback` | 恢复最近一次备份 |
+| `serve-local` | 仅用于时间源服务器本身（通常是控制节点）：没有上游时让 chrony 继续以 stratum 10 向内网提供时间 |
+
+可在节点上执行 `sudo TIME_SYNC_ACTION=check TIME_SYNC_SERVER=<地址> bash scripts/configure_time_sync_local.sh`，也可以通过安装脚本的 `TIME_SYNC_ONLY=1`，或用 `deploy_node_agent_artifact.sh --time-sync check|prepare|apply|rollback --time-server <地址>` 批量执行。输出最后一行固定为 `TIME_SYNC_RESULT=...`。
 
 ## 服务运维
 

@@ -27,6 +27,7 @@ Bursar 是一个面向共享 Linux GPU 服务器的自托管运维与治理平�
 - **身份管理：** 支持注册审核、平台到节点账号映射、账号开通、临时用户和分级管理员。
 - **安全运维：** 支持节点独立 token、Web 会话、CSRF、TOTP 2FA、可选 Turnstile、安全审计、加密备份和可选主备控制器。
 - **显式配置：** 首个管理员通过 Setup 页面配置平台、注册域名、SSH 入口、价格、用户准则、SMTP 和 HA。
+- **中英双语、多端可用：** Web 界面可在中文与英文之间切换，并为手机提供专门的移动端布局。
 
 ## 适用范围
 
@@ -194,7 +195,7 @@ sudo env \
 | [配置参考](docs/zh-CN/configuration.md) | 控制器配置和密钥规则 |
 | [首次 Setup](docs/zh-CN/first-run-setup.md) | 管理员创建与首次配置 |
 | [架构](docs/zh-CN/architecture.md) | 组件、数据流、端口与信任边界 |
-| [Node Agent](docs/zh-CN/node-agent.md) | 环境变量、安装、token、SSH Guard 与排障 |
+| [Node Agent](docs/zh-CN/node-agent.md) | 环境变量、安装、token、SSH Guard、积压上报、时间同步与排障 |
 | [管理员指南](docs/zh-CN/admin-guide.md) | 权限和 Web 管理流程 |
 | [用户指南](docs/zh-CN/user-guide.md) | 注册、绑定、积分与 SSH 使用 |
 | [运维指南](docs/zh-CN/operations.md) | 服务生命周期、升级、监控和恢复 |
@@ -212,6 +213,7 @@ go test ./controller/... ./node-agent/...
 go vet ./controller/... ./node-agent/...
 pnpm --dir web install --frozen-lockfile
 pnpm --dir web build
+(cd web && node scripts/check-ui-translations.mjs)
 bash -n scripts/*.sh
 bash scripts/check_docs.sh
 ```

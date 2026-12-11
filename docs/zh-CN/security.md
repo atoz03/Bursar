@@ -93,7 +93,7 @@ Web 监听自身不终止 TLS，请置于反向代理之后，并在启用 HTTPS
 1. 用 `openssl rand -hex 32` 生成三个互不相同的 `agent_token`、`admin_token` 和 `auth_secret`。只要其中任何一个仍是占位值或长度不足 16 字符，首次 Setup 就拒绝保存。
 2. 在反向代理终止 TLS，并设置 `cookie_secure: true`。
 3. 配置 `internal_listen_addr` 及证书与私钥，并用防火墙限制到节点网络。
-4. 用 `agent_node_tokens` 为每个节点分配独立 token，待全部节点上报正常后设置 `agent_node_token_enforce: true`。
+4. 用 `agent_node_tokens` 为每个节点分配独立 token，待全部节点上报正常后设置 `agent_node_token_enforce: true`。通过 `AGENT_TOKEN_STDIN=1` 或 `AGENT_TOKEN_FILE` 把 token 交给 `install_agent_local.sh`，不要写在命令行上：其他本地用户能在 `ps` 中看到命令行参数，`sudo` 也会把它写入日志。
 5. 限制 PostgreSQL 的网络路径，并在 DSN 中要求 TLS。
 6. 在计费经过验证之前保持 `dry_run: true`。
 7. 配置加密且独立存放的备份，并演练恢复流程，见[备份与 HA](backup-and-ha.md)。

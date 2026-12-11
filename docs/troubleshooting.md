@@ -6,7 +6,7 @@ Symptoms grouped by where they appear. Start with `/readyz` — most controller-
 
 ## Controller will not start
 
-**`配置校验失败` / config validation failed.** `Validate()` rejected the configuration. The message names the field. Common causes: `agent_token`, `admin_token`, or `auth_secret` empty; `auth_secret` shorter than 16 characters while `session_hours > 0`; `limited_threshold` not below `warning_threshold`; `internal_listen_addr` set without a certificate and key.
+**`配置校验失败` / config validation failed.** `Validate()` rejected the configuration. The message names the field. Common causes: `agent_token`, `admin_token`, or `auth_secret` empty; `auth_secret` shorter than 16 characters while `session_hours > 0`; `limited_threshold` not below `warning_threshold`; `internal_listen_addr` set without a certificate and key; `metrics_max_report_age_hours` not at least one day shorter than `telemetry_retention_days`; `telemetry_prune_time` inside 02:00–03:59.
 
 **`未找到默认配置文件` / no default config file.** The controller looks for `CONTROLLER_CONFIG`, then `../config/controller.yaml`, then `config/controller.yaml`. Pass `--config` explicitly.
 
@@ -62,11 +62,15 @@ The default port is now `8080`. Deployments created before this change used `600
 
 **Duplicate charges.** Deduplication is keyed on `report_id`. Duplicates almost always mean two agent instances are running on one node.
 
+**Which agent gets `401`?** The response is always `unauthorized`, but the controller log names the cause once per source every ten minutes: `[auth] 节点接口 401：reason=missing_token|invalid_token|node_not_authorized node=… ip=… route=…`. `invalid_token` means the token matches no configured token; `node_not_authorized` means a valid token was used for a node it does not belong to, typically a per-node token copied to the wrong host while `agent_node_token_enforce` is on.
+
+**`422` on `/api/metrics`.** The report is older than `metrics_max_report_age_hours`, or a replay carries no valid timestamp. The agent moves such reports to `pending.dead.jsonl` instead of retrying them. Check the node clock first; see [Node agent](node-agent.md#report-backlog-and-dead-letters) to requeue dead letters.
+
 ## Database
 
 **`too many connections`.** Other clients are consuming the pool, or several controllers point at one database. Only one controller should write to a database.
 
-**Queries slow down over time.** `usage_records` grows without bound. Configure retention under Admin → Usage.
+**Queries slow down over time.** `usage_records` grows until process-sample retention is set under Admin → Process audit. `node_runtime_snapshots` and `metric_reports` are pruned daily according to `telemetry_retention_days`; an existing large `metric_reports` table benefits from building `idx_metric_reports_timestamp` with `CREATE INDEX CONCURRENTLY` before upgrading, so migration `0089` has nothing left to build.
 
 **Deleting a usage range did not free disk space.** PostgreSQL reuses the space internally. Run `VACUUM` if you need it returned to the filesystem.
 

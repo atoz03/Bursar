@@ -19,6 +19,7 @@ go test ./controller/... ./node-agent/...
 go vet ./controller/... ./node-agent/...
 pnpm --dir web install --frozen-lockfile
 pnpm --dir web build
+(cd web && node scripts/check-ui-translations.mjs)
 bash -n scripts/*.sh
 ```
 

@@ -6,7 +6,7 @@
 
 ## 控制器无法启动
 
-**`配置校验失败`。** `Validate()` 拒绝了配置，错误信息会指出具体字段。常见原因：`agent_token`、`admin_token` 或 `auth_secret` 为空；`session_hours > 0` 时 `auth_secret` 短于 16 字符；`limited_threshold` 不小于 `warning_threshold`；配置了 `internal_listen_addr` 却没有提供证书与私钥。
+**`配置校验失败`。** `Validate()` 拒绝了配置，错误信息会指出具体字段。常见原因：`agent_token`、`admin_token` 或 `auth_secret` 为空；`session_hours > 0` 时 `auth_secret` 短于 16 字符；`limited_threshold` 不小于 `warning_threshold`；配置了 `internal_listen_addr` 却没有提供证书与私钥；`metrics_max_report_age_hours` 没有比 `telemetry_retention_days` 至少短 1 天；`telemetry_prune_time` 落在 02:00–03:59。
 
 **`未找到默认配置文件`。** 控制器依次查找 `CONTROLLER_CONFIG`、`../config/controller.yaml`、`config/controller.yaml`。请显式传入 `--config`。
 
@@ -62,11 +62,15 @@
 
 **重复扣费。** 去重以 `report_id` 为键，出现重复几乎总是意味着一个节点上运行了两个 Agent 实例。
 
+**是哪个 Agent 收到 `401`？** 响应始终是 `unauthorized`，但控制器日志会按来源每十分钟写一行原因：`[auth] 节点接口 401：reason=missing_token|invalid_token|node_not_authorized node=… ip=… route=…`。`invalid_token` 表示 token 不匹配任何已配置的 token；`node_not_authorized` 表示有效 token 被用于不属于它的节点，常见于开启 `agent_node_token_enforce` 后把某节点的 token 复制到了别的主机。
+
+**`/api/metrics` 返回 `422`。** 上报早于 `metrics_max_report_age_hours`，或补报没有有效时间戳。Agent 会把这类上报移入 `pending.dead.jsonl`，不再重试。先检查节点时钟；重新排队死信的方法见 [Node Agent](node-agent.md#积压上报与死信)。
+
 ## 数据库
 
 **`too many connections`。** 其它客户端占用了连接池，或多个控制器指向同一个数据库。一个数据库只应有一个控制器写入。
 
-**查询逐渐变慢。** `usage_records` 会无限增长，请在管理端 → 进程审计中配置保留策略。
+**查询逐渐变慢。** 未在管理端 → 进程审计设置进程样本保留天数时，`usage_records` 会一直增长。`node_runtime_snapshots` 与 `metric_reports` 按 `telemetry_retention_days` 每天清理；已有的大 `metric_reports` 表建议在升级前用 `CREATE INDEX CONCURRENTLY` 预建 `idx_metric_reports_timestamp`，迁移 `0089` 便无需再建索引。
 
 **删除用量区间后磁盘空间没有释放。** PostgreSQL 会在内部复用这些空间。若需要归还给文件系统，请执行 `VACUUM`。
 

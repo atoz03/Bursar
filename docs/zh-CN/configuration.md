@@ -100,6 +100,17 @@ Turnstile 的两个密钥必须同时配置，hostname 不能包含协议、端�
 
 PostgreSQL 中配置的价格优先于 YAML 兜底值。请在 dry-run 模式下验证型号匹配与成本。
 
+## 遥测保留
+
+| 配置项 | 默认值 | 含义 |
+| --- | --- | --- |
+| `metrics_max_report_age_hours` | `168` | 上报时间早于该小时数的报告（实时上报或补报）由 `/api/metrics` 返回 `422`。`0` 表示不检查，仅在 `telemetry_retention_days: 0` 时允许 |
+| `telemetry_retention_days` | `30` | `node_runtime_snapshots` 与 `metric_reports` 的保留天数；`0` 表示不清理 |
+| `telemetry_prune_time` | `04:30` | 每日清理时间，北京时间 `HH:MM`；不能落在 02:00–03:59 的备份与 HA 同步窗口 |
+| `telemetry_prune_batch_size` | `5000` | 每个短事务删除的行数，最多 `100000`；`0` 表示使用默认值 |
+
+`metric_reports` 用来防止 Agent 补报被重复计费，因此最大上报时间差必须比保留窗口至少短 1 天，否则控制器拒绝启动。清理任务不会在启动时执行。原始用量记录按进程审计页设置的进程样本保留天数清理，每日用量汇总永久保留。
+
 ## SMTP 默认值
 
 `smtp_host`、`smtp_port`、`smtp_user`、`smtp_pass`、`from_email` 和 `from_name` 用于初始化邮件行为。管理员可以在 Setup 或邮件设置页面中修改。作为运行时设置存储的 SMTP 密码依靠数据库访问控制与备份保护，应用层不做额外加密。

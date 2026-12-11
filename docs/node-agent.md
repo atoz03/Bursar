@@ -37,6 +37,18 @@ sudo env \
 
 The installer builds the binary, writes `/etc/gpu-cluster/node-agent.env`, installs the `gpu-node-agent` systemd unit, and optionally installs the SSH guard and host-security hooks.
 
+To keep the token out of `sudo`'s arguments and `auth.log`, set `AGENT_TOKEN_STDIN=1` and send the token as the first line of standard input, or point `AGENT_TOKEN_FILE` at a file that holds it.
+
+The installer also has single-purpose modes. They need no token and leave the environment file, the unit, sshd, PAM, and the firewall alone:
+
+| Variable | Effect |
+| --- | --- |
+| `AGENT_BINARY_ONLY=1` | Install the prebuilt binary named by `PREBUILT_AGENT_BIN` with checksum `PREBUILT_AGENT_SHA256`: verify it, back up the current one under `/var/backups/gpu-node-agent`, swap atomically, restart only `gpu-node-agent`, and roll back if the new binary does not stay up |
+| `ROLLBACK_AGENT_BACKUP=<path>` or `latest` | Put a backup from `/var/backups/gpu-node-agent` back and restart the service |
+| `TIME_SYNC_ONLY=1` | Check or configure time sync; see [Time sync](#time-sync) |
+
+`scripts/deploy_node_agent_artifact.sh` drives these modes across the fleet from a release artifact; see [Operations](operations.md#node-agents). `node-agent -version` prints the binary's version label without reading any configuration.
+
 `NODE_ID` is a stable operator-chosen identifier. It is not required to be an IP address or an SSH port. Once a node reports under an identifier, keep it: usage history, account mappings, and per-node points are keyed to it.
 
 ## Environment variables
@@ -109,6 +121,36 @@ Start with the global `agent_token`, then migrate to per-node tokens:
 4. Set `agent_node_token_enforce: true` and restart the controller.
 
 `scripts/generate_node_agent_tokens.sh` generates the token map. To rotate the global token, put the old value in `agent_legacy_tokens` during the rollout window, then clear it.
+
+## Report backlog and dead letters
+
+A report the controller does not accept goes to `pending.jsonl` in `STATE_DIR`. After the next live report succeeds, the agent replays up to 30 queued reports per cycle, for at most 15 seconds, flagged as replays so the controller records their usage without issuing actions. A queued report moves to `pending.dead.jsonl` when the controller rejects it outright (`400`, `413`, `415`, or `422`, for example a report older than `metrics_max_report_age_hours`), after 10 failed attempts, or when the queue grows past 500 entries (oldest first). Each move is logged once, and the dead-letter file rotates to `pending.dead.jsonl.1` at 16 MiB.
+
+After fixing the cause, queue dead letters again with:
+
+```bash
+jq -c .report pending.dead.jsonl >> pending.jsonl
+```
+
+The controller deduplicates on `report_id`, so a report that was already recorded is not charged twice.
+
+## System accounts
+
+Processes of accounts with a UID below 1000, and of `nobody`, are system daemons, not platform users: the agent does not report them, so they are never billed, and it never runs process-termination actions against them or `root`. The controller also drops processes of well-known daemon accounts (`root`, `gdm`, `messagebus`, `systemd-*`, …) from reports sent by older agents, unless the node reports a regular account with that name.
+
+## Time sync
+
+Billing windows and replay deduplication depend on node clocks. `scripts/configure_time_sync_local.sh` keeps whatever daemon the node already runs (chrony, systemd-timesyncd, or ntpd), points it at `TIME_SYNC_SERVER`, and only slews the clock, never steps it:
+
+| `TIME_SYNC_ACTION` | Effect |
+| --- | --- |
+| `check` (default) | Read-only report of the daemon, sync state, offset from the time source, and source health |
+| `prepare` | Makes `apply` step-free: disables chrony's automatic step at runtime, or slews a large offset with `adjtime()` first |
+| `apply` | Backs up and writes the configuration only when the source answers, its stratum is sane, and the offset is within the safe threshold |
+| `rollback` | Restores the last backup |
+| `serve-local` | On the time server itself (usually the controller host): lets chrony keep serving the LAN at stratum 10 without an upstream |
+
+Run it on a node with `sudo TIME_SYNC_ACTION=check TIME_SYNC_SERVER=<address> bash scripts/configure_time_sync_local.sh`, through the installer with `TIME_SYNC_ONLY=1`, or across nodes with `deploy_node_agent_artifact.sh --time-sync check|prepare|apply|rollback --time-server <address>`. The last line of output is always `TIME_SYNC_RESULT=...`.
 
 ## Operating the service
 

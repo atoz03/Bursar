@@ -77,11 +77,12 @@ go vet ./controller/... ./node-agent/...
 go test ./controller/... ./node-agent/...
 pnpm --dir web install --frozen-lockfile
 pnpm --dir web build
+(cd web && node scripts/check-ui-translations.mjs)
 bash -n scripts/*.sh
 bash scripts/check_docs.sh
 ```
 
-CI 会执行同样的检查，并额外构建容器镜像。
+CI 会执行同样的检查，并额外运行 PostgreSQL 集成测试、构建容器镜像。
 
 ## 约定
 
@@ -95,13 +96,22 @@ CI 会执行同样的检查，并额外构建容器镜像。
 
 **路由。** 新增路由意味着需要同步更新两种语言的 [API 参考](api-reference.md)，并明确决定它属于 Web 路由、内部路由，还是两者都有。
 
+**界面文案。** 界面以中文编写，英文模式通过 `web/src/lib/zhToEn.dict.ts` 翻译每条文案：每条文案一行有序的 `"原文": "English"`，键为合并空白后的原文。修改界面文案后，在 `web/` 下执行 `node scripts/check-ui-translations.mjs`。缺少英文的文案会让检查失败；加 `--verbose` 还会列出已不再使用、应当删除的条目。
+
 ## 测试
 
-测试使用标准 `go test`。现有覆盖集中在计费、TOTP、Turnstile、注册安全、内存限制、HA 安全约束、Setup、节点监控和配置覆盖上。项目没有数据库夹具框架，因此测试只覆盖纯逻辑；依赖 PostgreSQL 的行为需要手工验证，并在 Pull Request 中说明验证过程。
+测试使用标准 `go test`。现有覆盖集中在计费、TOTP、Turnstile、注册安全、内存限制、HA 安全约束、Setup、节点监控和配置覆盖上。
 
 ```bash
 go test ./controller/... -run TestBilling -v
 go test ./node-agent/... -v
+```
+
+名称中带 `Integration` 的测试需要 PostgreSQL，未设置 `GPUOPS_TEST_DATABASE_URL` 时会跳过。数据库名必须以 `_test` 结尾；测试会执行迁移，只追加带随机后缀的节点、用户和上报，不清空任何表。CI 在 PostgreSQL 18 服务容器上运行它们。
+
+```bash
+GPUOPS_TEST_DATABASE_URL='postgres://gpuops@127.0.0.1:5432/gpuops_test?sslmode=disable' \
+  go test -count=1 ./controller/... -run Integration
 ```
 
 ## 构建发布二进制

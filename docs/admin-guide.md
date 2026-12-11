@@ -27,6 +27,10 @@ Points administration is subdivided further — user lists, filtered batches, al
 
 Requests authenticated with `admin_token` bypass all of these checks. See [Security model](security.md).
 
+## Interface
+
+The console follows the browser: phones and narrow windows get a mobile layout with a bottom tab bar (for administrators: points, review, cluster, nodes, and more), card lists instead of wide tables, and a menu drawer. Explanations sit behind ⓘ popovers next to the field or title they describe. The page is the only scroller; long tables page at 30 rows on desktop and 15 on mobile. The 中 / EN button switches the interface between Chinese and English.
+
 ## Module map
 
 ### Overview
@@ -71,7 +75,7 @@ Requests authenticated with `admin_token` bypass all of these checks. See [Secur
 
 Per-node policy switches:
 
-- **SSH guard** — block accounts that are not registered on the platform.
+- **SSH guard** — block accounts that are not registered on the platform. Turning it on disconnects the node's current SSH sessions; through the API it can be turned on without disconnecting them (`kick_ssh_all: false`), and new logins are checked immediately either way.
 - **Points enforcement** — whether usage is charged and limits are applied on this node.
 - **Pricing** — GPU price and CPU core-minute price, set per node.
 - **Exclusive users** — reserve a node for specific users.
@@ -88,23 +92,35 @@ Disk capacity alerts are latched per node and mount point. A mount raises one cr
 
 The rack power page records racks (capacity in watts and slot count) and places nodes into slots with an allocated power budget. Racks start empty; administrators maintain them on the page. For each rack it shows allocated power against capacity, live GPU power draw and GPU power limits reported by the agents, and an estimate of whole-node power. It flags nodes that are placed but not reporting, and nodes whose allocated budget is below the sum of their GPU power limits, with a suggested budget of the GPU limits plus a 500 W host reserve.
 
+## Process audit
+
+The process audit page shows one row per platform user and local account for the applied time range: nodes, sample and process counts, peak CPU and memory, cost, and kills, all sortable. Expanding a row loads that account's samples and kill records for the same range, so the detail always matches the row. The page lists facts; it does not label anyone as risky.
+
+Process-sample retention lives in the page's data tools. A setting of N days keeps exactly the trailing N×24 hours and advances continuously; before you save, the drawer shows how many samples exist, how far back they reach, and how many the new window would delete. Daily usage summaries are kept when raw samples are pruned.
+
 ## Points management
 
-- Adjust an individual user's general, carryover, or node-exclusive points.
-- Apply a batch change across all users.
+- Adjust an individual user's general, carryover, top-up, or node-exclusive points.
+- Apply a batch change across all users, or across a filtered set.
 - Configure the monthly reset by degree category, with per-user special rules.
 - Configure the carryover ceiling. This is a cap on the accumulated carryover pool, not a cap on how much may be added each month.
-- Configure the monthly maximum overdraft. Exceeding it triggers termination of all of that user's processes.
+- Configure the monthly maximum overdraft. Exceeding it queues termination of the user's processes on each node where the usable balance, including that node's exclusive points, crosses the limit, never on a node whose points enforcement is off.
 
-Deduction order is **node-exclusive → carryover → general**. Node-exclusive points do not participate in monthly carryover and do not expire monthly.
+**Top-up points** are the default target of manual credits in the adjust dialog and both batch forms. They never expire and the monthly reset leaves them alone; a credit first repays any debt in the general balance (recorded as a debt repayment). `POST /api/users/:username/recharge` credits top-up for positive amounts.
+
+Deduction order is **node-exclusive → carryover → general → top-up**; only what none of them covers becomes debt in the general balance. Node-exclusive points do not participate in monthly carryover and do not expire monthly. Balances are stored with four decimal places.
+
+The monthly reset sets general points to the month's grant, caps carryover at the ceiling, and keeps top-up points. Until a monthly configuration is saved, grants are 200 (doctoral), 100 (master's), and 50 (other), with a carryover ceiling of 500.
 
 Every points operation is recorded with timestamp, operation, target, delta, and points type.
 
-**Low-balance email.** Mail settings holds a points warning threshold; until one is saved, the controller's `warning_threshold` applies, and `0` disables the alert. When a user's available points (general plus carryover, excluding node-exclusive points) cross from above the threshold to at or below it — through billing or a manual adjustment — one email is queued and delivered by the scheduler with retries. The alert re-arms once the balance rises above the threshold again. A controller configured as an HA standby does not send these emails.
+**Low-balance email.** Mail settings holds a points warning threshold; until one is saved, the controller's `warning_threshold` applies, and `0` disables the alert. When a user's available points (general plus carryover plus top-up, excluding node-exclusive points) cross from above the threshold to at or below it — through billing or a manual adjustment — one email is queued and delivered by the scheduler with retries. The alert re-arms once the balance rises above the threshold again. An alert for a user with no email address or no platform account is marked skipped instead of retried, and so is one that still fails after 12 attempts. A controller configured as an HA standby does not send these emails.
 
 ## Accounts and access
 
-**Platform users.** Status, block and unblock, delete and restore, duplicate-identity detection.
+**Platform users.** Status, block and unblock, delete and restore, duplicate-identity detection. The graduation-due list can be exported as CSV (**Export UID**): one row per node account (or one row without node columns) for each user whose expected graduation month has been reached, with the months overdue, the platform UID, the node UID and primary GID, and the shared workspace directories.
+
+**Registration review.** Besides approving or returning a registration, a reviewer can ignore it, for example spam: no account is created, no email is sent, and the username, email, and student ID are released for a new request. The reviewer and an optional note are recorded.
 
 **Account mapping.** Maintains `(node_id, local_username) → platform user`. The rebinding monitor flags a local account that rebinds frequently within a time window or that has been associated with several platform accounts. Flagged accounts carry a red dot and can be blocked directly from the risk panel.
 
@@ -116,7 +132,7 @@ Account creation and UID/GID alignment actions are persisted, retried under a le
 
 While provisioning, a recommendation panel ranks online nodes by current SSH and GPU load, free disk, accounts already assigned, users with the same advisor, and similarity between the applicant's request and those of existing users on the node. It is advisory; the administrator still chooses the node. To keep specific nodes out of the ranking, list their IDs in `PROVISION_BLOCKED_NODE_IDS` in `web/src/views/pages/AdminAccountProvision.vue`.
 
-**SSH lists.** Allow, deny, and exemption lists in one place, with a reason and source recorded per entry.
+**SSH lists.** Allow, deny, and exemption lists in one place, with a reason and source recorded per entry. When adding an entry, the account suggestions come from the selected node's own OS accounts.
 
 ## Security events
 
