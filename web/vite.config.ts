@@ -6,7 +6,9 @@ import vue from "@vitejs/plugin-vue";
 // - 静态资源目录固定为 dist/static，方便 Go 控制器用 r.Static("/static", ...) 直接托管
 // - 开发模式下，/api、/metrics、/healthz 会代理到 8080 端口的控制器（与 listen_addr 默认值一致）
 export default defineConfig({
-  plugins: [vue()],
+  // 英文模式会就地改写页面文字。关闭静态提升，Vue 就不会用 cloneNode 复用已渲染（可能已被改写）
+  // 的静态 DOM，切回中文后不会残留英文。
+  plugins: [vue({ template: { compilerOptions: { hoistStatic: false } } })],
   build: {
     outDir: "dist",
     assetsDir: "static",

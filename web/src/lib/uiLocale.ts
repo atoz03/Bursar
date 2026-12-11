@@ -29,8 +29,17 @@ export function toggleUiLanguage() {
   } catch {
     // ignore localStorage errors
   }
+  syncDocumentLanguage();
 }
 
 export function pickText(zh: string, enText: string): string {
   return uiLocaleState.language === "en" ? enText : zh;
 }
+
+function syncDocumentLanguage() {
+  if (typeof document !== "undefined") {
+    document.documentElement.lang = uiLocaleState.language;
+  }
+}
+
+syncDocumentLanguage();

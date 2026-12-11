@@ -284,14 +284,14 @@ function searchEntry(title: string, group: string, path: string, description: st
   return { value: `${title} · ${group}`, title, group, path, description, keywords };
 }
 
-const userSearchEntries: FeatureSearchEntry[] = [
-  searchEntry("我的积分", "我的中心", "/user/balance", "查看通用、结转、专属积分和变动记录", "积分余额 充值 结转 专属 jf points balance"),
-  searchEntry("我的用量", "我的中心", "/user/usage", "查询个人 CPU、GPU 使用与积分消耗", "使用记录 进程 cpu gpu yl usage"),
-  searchEntry("节点账号", "我的中心", "/user/accounts", "查看节点账号、申请开通和解密密钥", "ssh 开通 密钥 解密 账号 jd key"),
-  searchEntry("公告与用户准则", "我的中心", "/user/notices", "查看平台公告、维护信息和使用规范", "通知 公告 准则 notice guideline"),
-  searchEntry("个人资料", "账号安全", "/user/profile", "查看和修改个人身份资料", "姓名 邮箱 学号 导师 profile grzl"),
-  searchEntry("修改密码", "账号安全", "/user/change-password", "修改当前登录密码", "密码 安全 password mm"),
-];
+const userSearchEntries = computed<FeatureSearchEntry[]>(() => [
+  searchEntry(t("我的积分", "My Points"), t("我的中心", "My Center"), "/user/balance", t("查看通用、结转、专属积分和变动记录", "Review general, carryover, and exclusive points and transaction history"), "积分余额 充值 结转 专属 jf points balance"),
+  searchEntry(t("我的用量", "My Usage"), t("我的中心", "My Center"), "/user/usage", t("查询个人 CPU、GPU 使用与积分消耗", "Review your CPU/GPU usage and points consumed"), "使用记录 进程 cpu gpu yl usage"),
+  searchEntry(t("节点账号", "Node Accounts"), t("我的中心", "My Center"), "/user/accounts", t("查看节点账号、申请开通和解密密钥", "Review node accounts, request provisioning, and decrypt SSH keys"), "ssh 开通 密钥 解密 账号 jd key"),
+  searchEntry(t("公告与用户准则", "Notices & Guidelines"), t("我的中心", "My Center"), "/user/notices", t("查看平台公告、维护信息和使用规范", "Read platform notices, maintenance updates, and usage guidelines"), "通知 公告 准则 notice guideline"),
+  searchEntry(t("个人资料", "Profile"), t("账号安全", "Account Security"), "/user/profile", t("查看和修改个人身份资料", "Review and update your profile"), "姓名 邮箱 学号 导师 profile grzl"),
+  searchEntry(t("修改密码", "Change Password"), t("账号安全", "Account Security"), "/user/change-password", t("修改当前登录密码", "Change your current password"), "密码 安全 password mm"),
+]);
 
 const adminSearchEntries: FeatureSearchEntry[] = [
   searchEntry("运营看板", "总览", "/admin/board", "查看资源使用、积分消耗和用户概览", "dashboard 看板 统计 yy kb"),
@@ -327,15 +327,16 @@ const adminSearchEntries: FeatureSearchEntry[] = [
 ];
 
 const searchableEntries = computed(() => {
-  if (authState.role === "admin") return [...adminSearchEntries, ...userSearchEntries.filter((item) => item.path.endsWith("change-password"))];
-  if (authState.role !== "power_user") return userSearchEntries;
+  const localizedUsers = userSearchEntries.value;
+  if (authState.role === "admin") return [...adminSearchEntries, ...localizedUsers.filter((item) => item.path.endsWith("change-password"))];
+  if (authState.role !== "power_user") return localizedUsers;
   const authorized: FeatureSearchEntry[] = [];
   if (authState.canViewBoard) authorized.push(...adminSearchEntries.filter((item) => item.path === "/admin/board"));
   if (authState.canViewNodes) authorized.push(...adminSearchEntries.filter((item) => item.path === "/admin/nodes"));
   if (authState.canManagePoints || authState.canPointsUsers || authState.canPointsBatchFiltered || authState.canPointsBatchAll || authState.canPointsRecords || authState.canPointsMonthly || authState.canPointsSpecialRules) authorized.push(...adminSearchEntries.filter((item) => item.path === "/admin/points"));
   if (authState.canManagePlatformUsers) authorized.push(...adminSearchEntries.filter((item) => item.path === "/admin/users"));
   if (authState.canReviewRequests) authorized.push(...adminSearchEntries.filter((item) => item.path === "/admin/requests"));
-  return [...authorized, ...userSearchEntries];
+  return [...authorized, ...localizedUsers];
 });
 
 function t(zh: string, en: string): string {
