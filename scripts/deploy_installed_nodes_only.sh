@@ -133,7 +133,16 @@ if [[ "${LEGACY_MEMORY_RESERVE_COMPAT_USED}" == "1" ]]; then
 fi
 
 RESULT_DIR="$(mktemp -d /tmp/node-deploy-result.XXXXXX)"
-trap 'rm -rf "${RESULT_DIR}"' EXIT
+# 每个节点的私钥只抽取到这个仅当前用户可读的临时目录；正常结束、Ctrl-C、kill 或断开终端时都会删除。
+KEY_TMP_DIR="$(mktemp -d /tmp/node-deploy-keys.XXXXXX)"
+chmod 700 "${KEY_TMP_DIR}"
+cleanup_tmp() {
+  rm -rf -- "${KEY_TMP_DIR}" "${RESULT_DIR}"
+}
+trap cleanup_tmp EXIT
+trap 'cleanup_tmp; exit 130' INT
+trap 'cleanup_tmp; exit 143' TERM
+trap 'cleanup_tmp; exit 129' HUP
 
 trim_text() {
   echo "$1" | xargs
@@ -244,6 +253,13 @@ copy_workspace() {
     --exclude='my_ssh_keys' \
     --exclude='web/node_modules' \
     --exclude='web/dist' \
+    --exclude='web/dist.*' \
+    --exclude='./bin' \
+    --exclude='*/bin' \
+    --exclude='./release' \
+    --exclude='.env' \
+    --exclude='.env.*' \
+    --exclude='*.test' \
     --exclude='controller/tmp' \
     --exclude='controller/controller' \
     --exclude='node-agent/node-agent' \
@@ -279,8 +295,6 @@ run_install_agent() {
   esc_exclude="$(printf "%s" "${SSH_GUARD_EXCLUDE_USERS}" | sed "s/'/'\"'\"'/g")"
   local esc_controller_url
   esc_controller_url="$(printf "%s" "${CONTROLLER_URL}" | sed "s/'/'\"'\"'/g")"
-  local esc_agent_token
-  esc_agent_token="$(printf "%s" "${node_agent_token}" | sed "s/'/'\"'\"'/g")"
   local esc_skip_health
   esc_skip_health="$(printf "%s" "${SKIP_CONTROLLER_HEALTHCHECK}" | sed "s/'/'\"'\"'/g")"
   local esc_enable_ssh_guard
@@ -299,8 +313,10 @@ run_install_agent() {
   esc_enable_mem_reserve="$(printf "%s" "${ENABLE_SYSTEM_MEMORY_RESERVE}" | sed "s/'/'\"'\"'/g")"
   local esc_mem_reserve_gb
   esc_mem_reserve_gb="$(printf "%s" "${SYSTEM_MEMORY_RESERVE_GB}" | sed "s/'/'\"'\"'/g")"
-  ssh -n -i "${key_use_path}" -p "${port}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o UpdateHostKeys=no -o LogLevel=ERROR -o ConnectTimeout="${SSH_TIMEOUT}" "${user}@${ip}" \
-    "cd '${target_dir}' && sudo -n /bin/bash '${target_dir}/scripts/install_agent_local.sh' 'CONTROLLER_URL=${esc_controller_url}' 'AGENT_TOKEN=${esc_agent_token}' 'SSH_GUARD_EXCLUDE_USERS=${esc_exclude}' 'SKIP_CONTROLLER_HEALTHCHECK=${esc_skip_health}' 'ENABLE_SSH_GUARD=${esc_enable_ssh_guard}' 'ENABLE_HOST_SECURITY=${esc_enable_host_security}' 'RESET_USER_CPU_QUOTA_ON_INSTALL=${esc_reset_user_cpu_quota}' 'INSTALL_DEPS=${esc_install_deps}' 'ENABLE_SYSTEM_CPU_RESERVE=${esc_enable_cpu_reserve}' 'SYSTEM_CPU_RESERVE_PERCENT=${esc_cpu_reserve_pct}' 'ENABLE_SYSTEM_MEMORY_RESERVE=${esc_enable_mem_reserve}' 'SYSTEM_MEMORY_RESERVE_GB=${esc_mem_reserve_gb}'"
+  # token 通过 ssh 的标准输入传给 install_agent_local.sh（AGENT_TOKEN_STDIN=1），不出现在 sudo 参数、
+  # ps 输出或节点 auth.log 中。
+  printf '%s\n' "${node_agent_token}" | ssh -i "${key_use_path}" -p "${port}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o UpdateHostKeys=no -o LogLevel=ERROR -o ConnectTimeout="${SSH_TIMEOUT}" "${user}@${ip}" \
+    "cd '${target_dir}' && sudo -n /bin/bash '${target_dir}/scripts/install_agent_local.sh' 'CONTROLLER_URL=${esc_controller_url}' AGENT_TOKEN_STDIN=1 'SSH_GUARD_EXCLUDE_USERS=${esc_exclude}' 'SKIP_CONTROLLER_HEALTHCHECK=${esc_skip_health}' 'ENABLE_SSH_GUARD=${esc_enable_ssh_guard}' 'ENABLE_HOST_SECURITY=${esc_enable_host_security}' 'RESET_USER_CPU_QUOTA_ON_INSTALL=${esc_reset_user_cpu_quota}' 'INSTALL_DEPS=${esc_install_deps}' 'ENABLE_SYSTEM_CPU_RESERVE=${esc_enable_cpu_reserve}' 'SYSTEM_CPU_RESERVE_PERCENT=${esc_cpu_reserve_pct}' 'ENABLE_SYSTEM_MEMORY_RESERVE=${esc_enable_mem_reserve}' 'SYSTEM_MEMORY_RESERVE_GB=${esc_mem_reserve_gb}'"
 }
 
 agent_service_ready() {
@@ -354,7 +370,7 @@ process_one() {
   # 不修改共享目录中的原始密钥权限；始终抽取到仅当前进程可读的临时文件，
   # 同时兼容“纯私钥文件”和带说明文字的密钥文件。
   local key_use_path
-  key_use_path="$(mktemp)"
+  key_use_path="$(umask 077 && mktemp "${KEY_TMP_DIR}/${node_id}.XXXXXX")"
   awk '
     /-----BEGIN OPENSSH PRIVATE KEY-----/ {in_key=1}
     in_key {print}
@@ -370,7 +386,7 @@ process_one() {
 
   local target_dir="${TARGET_BASE}/${user}/${PROJECT_DIR_NAME}"
   local install_log
-  install_log="$(mktemp)"
+  install_log="$(mktemp "${RESULT_DIR}/${node_id}.install.XXXXXX")"
   if ! copy_workspace "${key_use_path}" "${port}" "${user}" "${ip}" "${target_dir}"; then
     rm -f "${install_log}" || true
     rm -f "${key_use_path}" || true
