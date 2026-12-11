@@ -33,7 +33,7 @@
       <el-form-item>
         <template #label>
           <span>积分预警邮件阈值</span>
-          <InfoTip content="邮件提醒按通用积分 + 结转积分计算，不包含节点专属积分；需要先正确配置 SMTP。" />
+          <InfoTip content="邮件提醒按通用积分 + 结转积分 + 充值积分计算，不包含节点专属积分；需要先正确配置 SMTP。" />
         </template>
         <el-input-number v-model="form.points_warning_email_threshold" :min="0" :step="1" :precision="2" style="width: 220px" />
         <span class="field-hint">余额从阈值以上降到该值（含）以下时发送一次；填 0 关闭。默认 100。</span>

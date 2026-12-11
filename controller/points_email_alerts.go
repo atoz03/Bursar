@@ -104,7 +104,7 @@ func advancePointsBalanceEmailAlertState(
 }
 
 // queuePointsBalanceEmailAlertTx 在积分余额变更事务内更新布防状态并创建待发送邮件。
-// 余额口径与积分状态一致：通用积分 + 结转积分，不包含节点专属积分。
+// 余额口径与积分状态一致：通用积分 + 结转积分 + 充值积分，不包含节点专属积分。
 func (s *Store) queuePointsBalanceEmailAlertTx(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -369,7 +369,7 @@ func (s *Server) deliverPendingPointsBalanceEmailAlerts(ctx context.Context) err
 			platformName := s.platformName(ctx)
 			subject := platformName + " 积分余额预警"
 			body := fmt.Sprintf(
-				"你好 %s，\n\n你的可用积分已降至 %.2f，达到预警阈值 %.2f。\n可用积分按通用积分与结转积分合计计算。请及时联系管理员补充积分，避免后续触发限速或资源使用受限。\n\n%s 团队",
+				"你好 %s，\n\n你的可用积分已降至 %.2f，达到预警阈值 %.2f。\n可用积分按通用积分、结转积分与充值积分合计计算。请及时联系管理员补充积分，避免后续触发限速或资源使用受限。\n\n%s 团队",
 				alert.Username,
 				alert.Balance,
 				alert.Threshold,

@@ -2241,7 +2241,7 @@ export const zhToEnDictionary: Record<string, string> = {
   "通过解绑申请": "Approve Unbind Request",
   "通过邮箱重置登录密码。": "Reset login password via email.",
   "邮件主题": "Email Subject",
-  "邮件提醒按通用积分 + 结转积分计算，不包含节点专属积分；需要先正确配置 SMTP。": "Email reminders are based on general points + carryover points and exclude node exclusive points; SMTP must be configured correctly first.",
+  "邮件提醒按通用积分 + 结转积分 + 充值积分计算，不包含节点专属积分；需要先正确配置 SMTP。": "Email reminders are based on general + carryover + top-up points and exclude node-exclusive points; SMTP must be configured correctly first.",
   "邮件服务": "Mail service",
   "邮件正文": "Email Body",
   "邮件状态": "Email status",
