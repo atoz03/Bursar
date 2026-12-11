@@ -2,6 +2,8 @@
 **/*.test
 **/*.out
 **/bin/
+# scripts/build_release_artifacts.sh 的输出
+/release/
 controller/controller
 node-agent/node-agent
 
@@ -25,6 +27,8 @@ web/.vite/
 **/.env.*
 !**/.env.example
 web/dist/
+# deploy_controller_artifact.sh 换名/回滚时的过渡目录（dist.new-*、dist.prev-*、dist.replaced-*）
+web/dist.*/
 
 # 本地生产配置与导出文件
 config/*.local.yaml

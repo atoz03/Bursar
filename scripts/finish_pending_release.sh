@@ -93,15 +93,21 @@ echo "${installed_version}"
 [[ "${installed_version}" == *"commit=${EXPECTED_COMMIT}"* ]] \
   || die "已安装 Controller commit 与 ${EXPECTED_COMMIT} 不一致"
 
-echo "[5/7] 验证最新数据库迁移 ${LATEST_MIGRATION}"
+echo "[5/7] 验证数据库迁移已全部应用"
 sudo docker inspect "${POSTGRES_CONTAINER}" >/dev/null 2>&1 \
   || die "PostgreSQL 容器不存在：${POSTGRES_CONTAINER}"
-migration_applied="$(
+applied_migrations="$(
   sudo docker exec "${POSTGRES_CONTAINER}" \
     psql -U "${POSTGRES_USER}" -d "${POSTGRES_DATABASE}" -At \
-    -c "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE filename='${LATEST_MIGRATION}');"
+    -c "SELECT filename FROM schema_migrations;"
 )"
-[[ "${migration_applied}" == "t" ]] || die "迁移 ${LATEST_MIGRATION} 尚未应用"
+missing_migrations=()
+for migration_file in "${ROOT_DIR}"/database/migrations/*.sql; do
+  migration_name="$(basename "${migration_file}")"
+  grep -qxF -- "${migration_name}" <<<"${applied_migrations}" || missing_migrations+=("${migration_name}")
+done
+((${#missing_migrations[@]} == 0)) || die "以下迁移尚未应用：${missing_migrations[*]}"
+echo "迁移已全部应用（最新：${LATEST_MIGRATION}）"
 
 echo "[6/7] 同步 Controller、迁移、前端和数据库到 HA 备机"
 sync_env=(
