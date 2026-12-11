@@ -1105,6 +1105,7 @@ export type GraduationDueUser = {
   expected_graduation_year: number;
   expected_graduation_month: number;
   overdue_months: number;
+  platform_uid?: number;
 };
 
 export type GraduationReminderResult = {
@@ -1896,6 +1897,18 @@ export class ApiClient {
 
   async adminGraduationDueUsers(limit = 2000): Promise<{ users: GraduationDueUser[] }> {
     return await this.getJson(`/api/admin/users/graduation-due?limit=${limit}`, this.adminHeaders());
+  }
+
+  async adminExportGraduationDueUIDsCSV(): Promise<Blob> {
+    const res = await fetch(this.url("/api/admin/users/graduation-due/export.csv"), {
+      headers: { ...this.adminHeaders() },
+      credentials: "include",
+    });
+    if (!res.ok) {
+      const text = await this.readText(res);
+      throw normalizeServerError(res.status, text);
+    }
+    return await res.blob();
   }
 
   async adminSendGraduationReminders(usernames: string[]): Promise<{

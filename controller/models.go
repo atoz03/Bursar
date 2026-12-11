@@ -931,6 +931,7 @@ type GraduationReminderUser struct {
 	ExpectedGraduationYear  int    `json:"expected_graduation_year"`
 	ExpectedGraduationMonth int    `json:"expected_graduation_month"`
 	OverdueMonths           int    `json:"overdue_months"`
+	PlatformUID             *int   `json:"platform_uid,omitempty"`
 }
 
 type ProfileChangeRequest struct {

@@ -14647,7 +14647,8 @@ SELECT
   (
     (EXTRACT(YEAR FROM date_trunc('month', $1::timestamp))::int * 12 + EXTRACT(MONTH FROM date_trunc('month', $1::timestamp))::int)
     - (expected_graduation_year * 12 + expected_graduation_month)
-  ) AS overdue_months
+  ) AS overdue_months,
+  platform_uid
 FROM user_accounts
 WHERE role='user'
   AND (
@@ -14663,6 +14664,7 @@ LIMIT $2`, now, limit)
 	out := make([]GraduationReminderUser, 0)
 	for rows.Next() {
 		var v GraduationReminderUser
+		var platformUID sql.NullInt64
 		if err := rows.Scan(
 			&v.Username,
 			&v.Email,
@@ -14672,8 +14674,13 @@ LIMIT $2`, now, limit)
 			&v.ExpectedGraduationYear,
 			&v.ExpectedGraduationMonth,
 			&v.OverdueMonths,
+			&platformUID,
 		); err != nil {
 			return nil, err
+		}
+		if platformUID.Valid && platformUID.Int64 > 0 {
+			uid := int(platformUID.Int64)
+			v.PlatformUID = &uid
 		}
 		out = append(out, v)
 	}

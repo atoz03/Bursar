@@ -1221,6 +1221,7 @@ func (s *Server) RouterWeb() *gin.Engine {
 	admin.POST("/users/:username/remove", s.requirePlatformUsersPermission(), s.handleAdminUserDelete)
 	admin.POST("/users/deleted/:id/restore", s.requirePlatformUsersPermission(), s.handleAdminDeletedUserRestore)
 	admin.GET("/users/graduation-due", s.requirePlatformUsersPermission(), s.handleAdminGraduationDueUsers)
+	admin.GET("/users/graduation-due/export.csv", s.requirePlatformUsersPermission(), s.handleAdminGraduationDueUIDsExportCSV)
 	admin.GET("/me/profile", s.handleAdminMyProfileGet)
 	admin.PUT("/me/profile", s.handleAdminMyProfileSet)
 	admin.POST("/users/graduation-reminders/send", s.requirePlatformUsersPermission(), s.handleAdminGraduationRemindersSend)
@@ -3086,6 +3087,102 @@ func (s *Server) handleAdminGraduationDueUsers(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"users": rows})
+}
+
+func graduationDueUIDCSVHeaders() []string {
+	return []string{
+		"username",
+		"real_name",
+		"student_id",
+		"expected_graduation",
+		"overdue_months",
+		"platform_uid",
+		"node_id",
+		"local_username",
+		"node_uid",
+		"node_primary_gid",
+		"shared_node_dir",
+		"shared_cluster_dir",
+	}
+}
+
+func csvOptionalInt(v *int) string {
+	if v == nil {
+		return ""
+	}
+	return strconv.Itoa(*v)
+}
+
+// graduationDueUIDRecords 为每个节点账号映射输出一行；没有映射的用户也保留一行，
+// 其平台 UID 与集群共享目录仍可用于清理。node_uid/node_primary_gid 取自节点账号快照。
+func graduationDueUIDRecords(users []GraduationReminderUser, accounts map[string][]UserNodeAccount, sharedNodeRoot string, sharedClusterRoot string) [][]string {
+	out := make([][]string, 0, len(users))
+	for _, u := range users {
+		userFields := []string{
+			u.Username,
+			u.RealName,
+			u.StudentID,
+			fmt.Sprintf("%04d-%02d", u.ExpectedGraduationYear, u.ExpectedGraduationMonth),
+			strconv.Itoa(u.OverdueMonths),
+			csvOptionalInt(u.PlatformUID),
+		}
+		clusterDir := filepath.Join(sharedClusterRoot, u.Username)
+		mapped := accounts[u.Username]
+		if len(mapped) == 0 {
+			record := append([]string(nil), userFields...)
+			out = append(out, append(record, "", "", "", "", "", clusterDir))
+			continue
+		}
+		for _, acc := range mapped {
+			record := append([]string(nil), userFields...)
+			out = append(out, append(record,
+				acc.NodeID,
+				acc.LocalUsername,
+				csvOptionalInt(acc.NodeUID),
+				csvOptionalInt(acc.NodePrimaryGID),
+				filepath.Join(sharedNodeRoot, acc.NodeID, u.Username),
+				clusterDir,
+			))
+		}
+	}
+	return out
+}
+
+func (s *Server) handleAdminGraduationDueUIDsExportCSV(c *gin.Context) {
+	ctx := c.Request.Context()
+	limit := parseLimit(c.Query("limit"), 5000, 5000)
+	users, err := s.store.ListGraduationDueUsers(ctx, time.Now(), limit)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	accounts := make(map[string][]UserNodeAccount, len(users))
+	for _, u := range users {
+		rows, err := s.store.ListUserNodeAccounts(ctx, u.Username, 1000)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if err := s.annotateUserNodeAccountsIdentityState(ctx, rows); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		accounts[u.Username] = rows
+	}
+	records := graduationDueUIDRecords(users, accounts, s.cfg.SharedNodeRoot, s.cfg.SharedClusterRoot)
+
+	c.Header("Content-Type", "text/csv; charset=utf-8")
+	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", "graduation_due_uids.csv"))
+	c.Header("Cache-Control", "no-store")
+	_, _ = c.Writer.Write([]byte{0xEF, 0xBB, 0xBF})
+	w := csv.NewWriter(c.Writer)
+	if err := w.Write(graduationDueUIDCSVHeaders()); err != nil {
+		log.Printf("[warn] 导出毕业到期 UID 失败：%v", err)
+		return
+	}
+	if err := w.WriteAll(records); err != nil {
+		log.Printf("[warn] 导出毕业到期 UID 失败：%v", err)
+	}
 }
 
 type graduationRemindersSendReq struct {

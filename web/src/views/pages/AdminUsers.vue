@@ -185,6 +185,7 @@
         </div>
         <div class="row">
           <el-button :loading="dueLoading" @click="loadGraduationDueUsers">查询毕业到期用户</el-button>
+          <el-button :loading="dueExportLoading" @click="exportGraduationDueUIDs">导出 UID</el-button>
           <el-button :loading="sendLoading" type="primary" @click="sendSelectedDueUsers">发送已选中</el-button>
           <el-button :loading="sendLoading" type="warning" @click="sendAllDueUsers">发送全部到期用户</el-button>
           <el-button :loading="dueDeleteLoading" type="danger" @click="deleteSelectedDueUsers">
@@ -195,7 +196,12 @@
       </div>
       <el-table :data="dueRows" stripe height="320" @selection-change="onDueSelectionChange" empty-text="暂无数据">
         <el-table-column type="selection" width="48" />
-        <el-table-column prop="username" label="用户名" width="140" />
+        <el-table-column prop="username" label="用户名" width="140">
+          <template #default="{ row }">
+            <button type="button" class="username-link" @click="openProfile(row.username)">{{ row.username }}</button>
+          </template>
+        </el-table-column>
+        <el-table-column prop="real_name" label="真实姓名" width="100" />
         <el-table-column prop="student_id" label="学号" width="140" />
         <el-table-column prop="email" label="邮箱" min-width="220" />
         <el-table-column label="预计毕业" width="120">
@@ -451,6 +457,7 @@ const filteredRows = computed(() => {
 const dueLoading = ref(false);
 const sendLoading = ref(false);
 const dueDeleteLoading = ref(false);
+const dueExportLoading = ref(false);
 const profileVisible = ref(false);
 const profileLoading = ref(false);
 const profileError = ref("");
@@ -776,23 +783,40 @@ async function onImportCSVChange(event: Event) {
   }
 }
 
+function downloadBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 async function exportUsersCSV() {
   exportLoading.value = true;
   error.value = "";
   success.value = "";
   try {
-    const blob = await client().adminExportPlatformUsersCSV();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "platform_users_backup.csv";
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadBlob(await client().adminExportPlatformUsersCSV(), "platform_users_backup.csv");
     success.value = "已开始下载 platform_users_backup.csv";
   } catch (e: any) {
     error.value = e?.message ?? String(e);
   } finally {
     exportLoading.value = false;
+  }
+}
+
+async function exportGraduationDueUIDs() {
+  dueExportLoading.value = true;
+  error.value = "";
+  success.value = "";
+  try {
+    downloadBlob(await client().adminExportGraduationDueUIDsCSV(), "graduation_due_uids.csv");
+    success.value = "已开始下载 graduation_due_uids.csv";
+  } catch (e: any) {
+    error.value = e?.message ?? String(e);
+  } finally {
+    dueExportLoading.value = false;
   }
 }
 
