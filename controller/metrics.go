@@ -28,6 +28,10 @@ type controllerMetrics struct {
 	replayUsageRecordsTotal     atomic.Int64
 	reportsRejected4xxTotal     atomic.Int64
 	reportsFailed5xxTotal       atomic.Int64
+
+	agentAuthMissingTokenTotal      atomic.Int64
+	agentAuthInvalidTokenTotal      atomic.Int64
+	agentAuthNodeNotAuthorizedTotal atomic.Int64
 }
 
 // observeReplay 统计节点补报（重放的历史上报）；不更新 last_report。
@@ -53,6 +57,20 @@ func (m *controllerMetrics) observeReportFailure(status int) {
 		return
 	}
 	m.reportsRejected4xxTotal.Add(1)
+}
+
+func (m *controllerMetrics) observeAgentAuthFailure(reason string) {
+	if m == nil {
+		return
+	}
+	switch reason {
+	case agentAuthMissingToken:
+		m.agentAuthMissingTokenTotal.Add(1)
+	case agentAuthInvalidToken:
+		m.agentAuthInvalidTokenTotal.Add(1)
+	case agentAuthNodeNotAuthorized:
+		m.agentAuthNodeNotAuthorizedTotal.Add(1)
+	}
 }
 
 func (m *controllerMetrics) observeReport(receivedAt time.Time, duplicate bool, usageRecords int, actions []Action) {
@@ -105,5 +123,9 @@ func (m *controllerMetrics) render() string {
 	write("gpuops_controller_replay_usage_records_total", m.replayUsageRecordsTotal.Load())
 	write("gpuops_controller_reports_rejected_4xx_total", m.reportsRejected4xxTotal.Load())
 	write("gpuops_controller_reports_failed_5xx_total", m.reportsFailed5xxTotal.Load())
+
+	write("gpuops_controller_agent_auth_missing_token_total", m.agentAuthMissingTokenTotal.Load())
+	write("gpuops_controller_agent_auth_invalid_token_total", m.agentAuthInvalidTokenTotal.Load())
+	write("gpuops_controller_agent_auth_node_not_authorized_total", m.agentAuthNodeNotAuthorizedTotal.Load())
 	return b.String()
 }

@@ -48,6 +48,7 @@ type Server struct {
 	gpuVisibilityState map[string]string // key: node_id::local_username, value=sorted gpu indices signature, e.g. "0,1,2"
 	agentSessionMu     sync.Mutex
 	agentSessionState  map[string]string // key: node_id, value=last seen agent_session_id
+	agentAuthLog       *agentAuthFailureLogger
 	securitySignalMu   sync.Mutex
 	securitySignalSeen map[string]securitySignalState // key: node_id::event_type
 	haSyncMu           sync.Mutex
@@ -91,6 +92,7 @@ func NewServer(cfg Config, store *Store) *Server {
 		gpuAccessState:     make(map[string]bool),
 		gpuVisibilityState: make(map[string]string),
 		agentSessionState:  make(map[string]string),
+		agentAuthLog:       newAgentAuthFailureLogger(agentAuthFailureLogWindow),
 		securitySignalSeen: make(map[string]securitySignalState),
 	}
 }
@@ -1607,6 +1609,7 @@ func (s *Server) authNodeAgent() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		tok := strings.TrimSpace(c.GetHeader("X-Agent-Token"))
 		if tok == "" || !s.validKnownAgentToken(tok) {
+			s.recordAgentAuthFailure(c, s.classifyAgentAuthFailure(tok, ""), c.Param("node_id"))
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 			return
 		}
@@ -1657,6 +1660,11 @@ func (s *Server) validAgentTokenForNode(tok string, nodeID string) bool {
 func (s *Server) authorizeAgentNode(c *gin.Context, nodeID string) bool {
 	tok := strings.TrimSpace(c.GetHeader("X-Agent-Token"))
 	if !s.validAgentTokenForNode(tok, nodeID) {
+		reason := s.classifyAgentAuthFailure(tok, nodeID)
+		if reason == "" {
+			reason = agentAuthNodeNotAuthorized
+		}
+		s.recordAgentAuthFailure(c, reason, nodeID)
 		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 		return false
 	}
