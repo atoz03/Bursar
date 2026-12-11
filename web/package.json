@@ -19,13 +19,13 @@
     "@element-plus/icons-vue": "^2.3.2",
     "dayjs": "^1.11.23",
     "element-plus": "^2.14.9",
-    "vue": "^3.5.46",
-    "vue-router": "^5.6.0"
+    "vue": "^3.5.47",
+    "vue-router": "^5.6.1"
   },
   "devDependencies": {
-    "@vitejs/plugin-vue": "^6.1.0",
+    "@vitejs/plugin-vue": "^6.1.1",
     "typescript": "^6.0.3",
-    "vite": "^8.4.0",
-    "vue-tsc": "^3.3.14"
+    "vite": "^8.4.2",
+    "vue-tsc": "^3.4.1"
   }
 }
