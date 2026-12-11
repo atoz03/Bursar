@@ -32,6 +32,11 @@
   --radius-md: 10px;
   --radius-lg: 14px;
   --radius-xl: 18px;
+
+  /* Tables scroll inside themselves instead of stretching the page. Element Plus
+     turns a max-height into calc(<value> - headerPx), so a clamp() works here. */
+  --ops-table-max-height: clamp(320px, 62vh, 760px);
+  --ops-table-max-height-compact: clamp(200px, 38vh, 440px);
 }
 
 * { box-sizing: border-box; }

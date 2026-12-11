@@ -50,7 +50,7 @@
       <div class="md-body" v-html="renderMarkdown(content)" />
     </el-card>
 
-    <el-table :data="rows" stripe>
+    <el-table max-height="var(--ops-table-max-height)" :data="rows" stripe>
       <el-table-column prop="announcement_id" label="ID" width="80" />
       <el-table-column prop="title" label="标题" width="220" />
       <el-table-column prop="pinned" label="置顶" width="80">

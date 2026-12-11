@@ -86,7 +86,7 @@
         :data="sortedRows"
         stripe
         style="width: 100%"
-        :height="700"
+        max-height="var(--ops-table-max-height)"
         :header-cell-style="{ background: 'var(--bg-tertiary)', color: 'var(--text-primary)' }"
       >
         <el-table-column prop="node_id" label="节点ID" width="210" fixed>
@@ -504,7 +504,7 @@
             <el-icon><User /></el-icon>
             <span>当前 SSH 登录用户</span>
           </div>
-          <el-table
+          <el-table max-height="var(--ops-table-max-height-compact)"
             v-if="sshOnlineRows.length > 0"
             :data="sshOnlineRows"
             size="small"
@@ -582,7 +582,7 @@
               强制清除全部用户进程
             </el-button>
           </div>
-          <el-table
+          <el-table max-height="var(--ops-table-max-height-compact)"
             :data="detailData.local_users || []"
             size="small"
             stripe
@@ -716,7 +716,7 @@
               {{ formatTime(detailData.monthly_from || "") }} ~ {{ formatTime(detailData.monthly_to || "") }}
             </el-text>
           </div>
-          <el-table
+          <el-table max-height="var(--ops-table-max-height-compact)"
             :data="detailData.monthly_user_costs || []"
             size="small"
             stripe
@@ -748,7 +748,7 @@
             <el-icon><WarningFilled /></el-icon>
             <span>近期风险用户</span>
           </div>
-          <el-table
+          <el-table max-height="var(--ops-table-max-height-compact)"
             :data="detailData.suspicious_users || []"
             size="small"
             stripe
@@ -826,7 +826,7 @@
             class="security-normalizer-alert"
             :title="t(`规约说明：${securitySummaryNormalizer || 'event_type + severity + reason(数字归一化)'}`, `Grouping: ${securitySummaryNormalizer || 'event_type + severity + reason (numbers normalized)'}`)"
           />
-          <el-table
+          <el-table max-height="var(--ops-table-max-height-compact)"
             v-if="securityShowSummary"
             :data="securityEventSummariesRows"
             size="small"
@@ -853,7 +853,7 @@
               </template>
             </el-table-column>
           </el-table>
-          <el-table
+          <el-table max-height="var(--ops-table-max-height-compact)"
             v-else
             :data="securityEventsRows"
             size="small"

@@ -414,7 +414,7 @@
       <div v-if="mappingListNeedsCollapse && !mappingListVisible" class="mapping-list-folded">
         映射记录较多，列表默认折叠。点击“展开列表”查看全部 {{ rows.length }} 条映射。
       </div>
-      <el-table v-else :data="rows" stripe>
+      <el-table max-height="var(--ops-table-max-height)" v-else :data="rows" stripe>
         <el-table-column label="平台账号" width="190">
           <template #default="{ row }">
             <div class="map-user-cell">
@@ -654,7 +654,7 @@
       <div class="head-actions mb">
         <el-button size="small" :loading="unbindRejectHistoryLoading" @click="reloadUnbindRejectHistory">刷新</el-button>
       </div>
-      <el-table :data="unbindRejectHistoryRows" stripe size="small" max-height="460" empty-text="暂无驳回记录">
+      <el-table :data="unbindRejectHistoryRows" stripe size="small" max-height="var(--ops-table-max-height-compact)" empty-text="暂无驳回记录">
         <el-table-column prop="record_id" label="记录ID" width="90" />
         <el-table-column prop="request_id" label="申请ID" width="90" />
         <el-table-column label="平台账号" width="170">
@@ -707,7 +707,7 @@
           初始化失败
         </el-button>
       </div>
-      <el-table :data="accountReadinessDialogRows" stripe size="small" max-height="460" empty-text="暂无未就绪账号">
+      <el-table :data="accountReadinessDialogRows" stripe size="small" max-height="var(--ops-table-max-height-compact)" empty-text="暂无未就绪账号">
         <el-table-column label="平台账号" min-width="170">
           <template #default="{ row }">
             <el-button link type="primary" @click="openProfile(row.billing_username)">{{ row.billing_username }}</el-button>

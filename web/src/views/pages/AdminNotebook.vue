@@ -32,7 +32,7 @@
       </el-form-item>
     </el-form>
 
-    <el-table :data="rows" stripe height="560" empty-text="暂无记事">
+    <el-table :data="rows" stripe max-height="var(--ops-table-max-height)" empty-text="暂无记事">
       <el-table-column prop="note_date" label="日期" width="130" />
       <el-table-column prop="title" label="标题" min-width="180" />
       <el-table-column prop="content" label="内容" min-width="360" show-overflow-tooltip />

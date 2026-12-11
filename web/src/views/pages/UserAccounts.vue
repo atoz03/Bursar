@@ -151,7 +151,7 @@
               show-icon
               class="mb"
             />
-            <el-table :data="rows" stripe class="table" empty-text="暂无已绑定节点账号">
+            <el-table max-height="var(--ops-table-max-height)" :data="rows" stripe class="table" empty-text="暂无已绑定节点账号">
               <el-table-column prop="node_id" label="节点编号" width="160" />
               <el-table-column prop="local_username" label="节点账号" width="200" />
               <el-table-column prop="billing_username" label="平台账号" width="180" />
@@ -214,7 +214,7 @@
             </p>
             <p class="quota-tip-line quota-tip-subline">关键数据请及时备份到本地，避免误删或覆盖。</p>
           </div>
-          <el-table :data="mappedNodeInfos" stripe size="small">
+          <el-table max-height="var(--ops-table-max-height)" :data="mappedNodeInfos" stripe size="small">
             <el-table-column prop="node_id" label="节点编号" width="120" />
             <el-table-column prop="local_username" label="节点账号" width="150" />
             <el-table-column label="配额分区" width="110">

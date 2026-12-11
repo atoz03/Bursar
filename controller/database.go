@@ -1517,7 +1517,7 @@ LIMIT $2`, username, limit)
 	return out, rows.Err()
 }
 
-func (s *Store) ListUsageAdmin(ctx context.Context, billingUsername string, localUsername string, unregisteredOnly bool, limit int) ([]UsageRecord, error) {
+func (s *Store) ListUsageAdmin(ctx context.Context, billingUsername string, localUsername string, unregisteredOnly bool, hasFrom bool, from time.Time, hasTo bool, to time.Time, limit int) ([]UsageRecord, error) {
 	billingUsername = strings.TrimSpace(billingUsername)
 	localUsername = strings.TrimSpace(localUsername)
 	if limit <= 0 || limit > 5000 {
@@ -1542,6 +1542,12 @@ NOT (
   OR EXISTS(SELECT 1 FROM admin_accounts aa2 WHERE aa2.username = ur.username)
   OR EXISTS(SELECT 1 FROM power_users pu2 WHERE pu2.username = ur.username)
 )`)
+	}
+	if hasFrom {
+		conds = append(conds, "ur.timestamp>="+addArg(from))
+	}
+	if hasTo {
+		conds = append(conds, "ur.timestamp<="+addArg(to))
 	}
 	where := ""
 	if len(conds) > 0 {
@@ -1585,11 +1591,107 @@ LIMIT ` + addArg(limit)
 	return out, rows.Err()
 }
 
+func (s *Store) ListProcessAuditCases(
+	ctx context.Context,
+	billingUsername string,
+	localUsername string,
+	unregisteredOnly bool,
+	hasFrom bool,
+	from time.Time,
+	hasTo bool,
+	to time.Time,
+	limit int,
+) ([]ProcessAuditCase, error) {
+	if limit <= 0 || limit > 5000 {
+		limit = 1000
+	}
+	args := make([]any, 0, 8)
+	addArg := func(v any) string {
+		args = append(args, v)
+		return fmt.Sprintf("$%d", len(args))
+	}
+	conds := buildUsageAdminConds(billingUsername, localUsername, unregisteredOnly, addArg)
+	if hasFrom {
+		conds = append(conds, "ur.timestamp>="+addArg(from))
+	}
+	if hasTo {
+		conds = append(conds, "ur.timestamp<="+addArg(to))
+	}
+	where := ""
+	if len(conds) > 0 {
+		where = "WHERE " + strings.Join(conds, " AND ")
+	}
+	registeredExpr := `(
+         EXISTS(SELECT 1 FROM user_accounts ua WHERE ua.username = ur.username)
+         OR EXISTS(SELECT 1 FROM admin_accounts aa WHERE aa.username = ur.username)
+         OR EXISTS(SELECT 1 FROM power_users pu WHERE pu.username = ur.username)
+       )`
+	query := `
+WITH audited AS (
+  SELECT ur.*, ` + registeredExpr + ` AS registered
+  FROM usage_records ur
+  ` + where + `
+)
+SELECT audited.username,
+       CASE WHEN audited.registered THEN audited.username ELSE '' END AS billing_username,
+       COALESCE(NULLIF(audited.local_username, ''), '-') AS local_username,
+       audited.registered,
+       STRING_AGG(DISTINCT audited.node_id, ', ' ORDER BY audited.node_id) AS nodes,
+       COUNT(DISTINCT audited.node_id)::INT AS node_count,
+       COUNT(1)::BIGINT AS record_count,
+       COUNT(DISTINCT (audited.node_id, audited.pid))::BIGINT AS distinct_processes,
+       COUNT(1) FILTER (WHERE audited.gpu_count > 0)::BIGINT AS gpu_records,
+       COALESCE(MAX(audited.cpu_percent), 0) AS peak_cpu_percent,
+       COALESCE(MAX(audited.memory_mb), 0) AS peak_memory_mb,
+       COALESCE(SUM(audited.cost), 0) AS total_cost,
+       MIN(audited.timestamp) AS first_seen_at,
+       MAX(audited.timestamp) AS last_seen_at
+FROM audited
+GROUP BY audited.username, COALESCE(NULLIF(audited.local_username, ''), '-'), audited.registered
+ORDER BY audited.registered ASC, MAX(audited.timestamp) DESC
+LIMIT ` + addArg(limit)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ProcessAuditCase, 0)
+	for rows.Next() {
+		var item ProcessAuditCase
+		if err := rows.Scan(
+			&item.Username,
+			&item.BillingUsername,
+			&item.LocalUsername,
+			&item.Registered,
+			&item.Nodes,
+			&item.NodeCount,
+			&item.RecordCount,
+			&item.DistinctProcesses,
+			&item.GPURecords,
+			&item.PeakCPUPercent,
+			&item.PeakMemoryMB,
+			&item.TotalCost,
+			&item.FirstSeenAt,
+			&item.LastSeenAt,
+		); err != nil {
+			return nil, err
+		}
+		item.FirstSeenAt = asBeijingWallTime(item.FirstSeenAt)
+		item.LastSeenAt = asBeijingWallTime(item.LastSeenAt)
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) ListProcessKillRecordsAdmin(
 	ctx context.Context,
 	billingUsername string,
 	localUsername string,
 	unregisteredOnly bool,
+	hasFrom bool,
+	from time.Time,
+	hasTo bool,
+	to time.Time,
 	limit int,
 ) ([]ProcessKillRecord, error) {
 	billingUsername = strings.TrimSpace(billingUsername)
@@ -1619,6 +1721,12 @@ NOT (
     OR EXISTS(SELECT 1 FROM power_users pu2 WHERE pu2.username = pkr.billing_username)
   )
 )`)
+	}
+	if hasFrom {
+		conds = append(conds, "pkr.created_at>="+addArg(from))
+	}
+	if hasTo {
+		conds = append(conds, "pkr.created_at<="+addArg(to))
 	}
 	where := ""
 	if len(conds) > 0 {
@@ -12752,6 +12860,26 @@ func (s *Store) GetUsageRetentionSettings(ctx context.Context) (UsageRetentionSe
 	return out, nil
 }
 
+func (s *Store) GetUsageRecordStorageStats(ctx context.Context) (UsageRecordStorageStats, error) {
+	var out UsageRecordStorageStats
+	var oldest sql.NullTime
+	var newest sql.NullTime
+	if err := s.db.QueryRowContext(ctx, `
+SELECT COUNT(1), MIN(timestamp), MAX(timestamp)
+FROM usage_records`).Scan(&out.Records, &oldest, &newest); err != nil {
+		return out, err
+	}
+	if oldest.Valid {
+		v := asBeijingWallTime(oldest.Time)
+		out.OldestAt = &v
+	}
+	if newest.Valid {
+		v := asBeijingWallTime(newest.Time)
+		out.NewestAt = &v
+	}
+	return out, nil
+}
+
 func (s *Store) UpsertUsageRetentionDays(ctx context.Context, retentionDays int) error {
 	if retentionDays < 0 || retentionDays > 3650 {
 		return errors.New("retention_days 需在 0-3650 天之间")
@@ -15605,13 +15733,15 @@ func rebuildUsageDailySummariesRangeTx(ctx context.Context, tx *sql.Tx, hasFrom 
 		args = append(args, from)
 		pos := fmt.Sprintf("$%d", len(args))
 		deleteConds = append(deleteConds, "usage_date >= "+pos+"::timestamp::date")
-		insertConds = append(insertConds, "ur.timestamp >= "+pos)
+		// 删除可能从一天的中间开始。汇总表按自然日聚合，因此必须把
+		// 整个受影响日期用剩余原始记录重建，不能只重建精确时间范围。
+		insertConds = append(insertConds, "ur.timestamp::date >= "+pos+"::timestamp::date")
 	}
 	if hasTo {
 		args = append(args, to)
 		pos := fmt.Sprintf("$%d", len(args))
 		deleteConds = append(deleteConds, "usage_date <= "+pos+"::timestamp::date")
-		insertConds = append(insertConds, "ur.timestamp <= "+pos)
+		insertConds = append(insertConds, "ur.timestamp::date <= "+pos+"::timestamp::date")
 	}
 	deleteSQL := `DELETE FROM usage_daily_summaries`
 	if len(deleteConds) > 0 {

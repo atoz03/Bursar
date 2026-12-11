@@ -1,281 +1,356 @@
 <template>
-  <el-card>
-    <template #header>
-      <div class="row">
-        <div class="section-title-wrap">
-          <span class="section-icon"><el-icon><DataBoard /></el-icon></span>
-          <div>
-          <div class="title">进程审计</div>
-          <div class="sub">查询、审计和导出节点进程记录</div>
+  <div class="audit-page">
+    <header class="page-bar">
+      <h1>进程审计</h1>
+      <div class="bar-actions">
+        <el-button plain @click="openDataTools"><el-icon><Tools /></el-icon>数据工具</el-button>
+        <el-button type="primary" :loading="loading" @click="reload"><el-icon><Refresh /></el-icon>刷新</el-button>
+      </div>
+    </header>
+
+    <el-alert v-if="error" :title="error" type="error" show-icon @close="error = ''" />
+
+    <div class="filter-bar">
+      <el-date-picker
+        v-model="rangeDays"
+        type="daterange"
+        value-format="YYYY-MM-DD"
+        range-separator="至"
+        start-placeholder="开始日期"
+        end-placeholder="结束日期"
+        clearable
+        :editable="false"
+        :disabled-date="disableFutureDate"
+        @change="reload"
+      />
+      <el-autocomplete v-model="billingUsername" clearable placeholder="平台账号" :fetch-suggestions="queryBillingOptions" @select="reload" @keyup.enter="reload">
+        <template #prefix><el-icon><User /></el-icon></template>
+      </el-autocomplete>
+      <el-autocomplete v-model="localUsername" clearable placeholder="节点账号" :fetch-suggestions="queryLocalOptions" @select="reload" @keyup.enter="reload">
+        <template #prefix><el-icon><Monitor /></el-icon></template>
+      </el-autocomplete>
+      <el-checkbox v-model="unregisteredOnly" @change="reload">只看未登记</el-checkbox>
+      <el-button type="primary" :loading="loading" @click="reload"><el-icon><Search /></el-icon>查询</el-button>
+      <span class="quick-ranges">
+        <el-button text size="small" @click="applyQuickRange(1)">今天</el-button>
+        <el-button text size="small" @click="applyQuickRange(7)">近 7 天</el-button>
+        <el-button text size="small" @click="applyQuickRange(30)">近 30 天</el-button>
+        <el-button text size="small" @click="applyQuickRange(0)">全部</el-button>
+      </span>
+    </div>
+
+    <div class="table-card">
+      <div class="table-meta">
+        <span>{{ appliedRangeText }}</span>
+        <span>{{ auditCases.length }} 个账号</span>
+      </div>
+
+      <el-table
+        :data="pagedCases"
+        row-key="case_key"
+        stripe
+        max-height="var(--ops-table-max-height)"
+        v-loading="loading"
+        empty-text="暂无进程记录"
+        :row-class-name="rowClass"
+        :expand-row-keys="expandedKeys"
+        @expand-change="onExpandChange"
+        @sort-change="onSortChange"
+      >
+        <el-table-column type="expand" fixed>
+          <template #default="{ row }">
+            <div class="detail" v-loading="detailOf(row).loading">
+              <el-table :data="detailOf(row).records" stripe size="small" max-height="var(--ops-table-max-height-compact)" empty-text="该区间没有采样">
+                <el-table-column label="时间" min-width="170"><template #default="{ row: r }">{{ fmtTime(r.timestamp) }}</template></el-table-column>
+                <el-table-column prop="node_id" label="节点" min-width="104" />
+                <el-table-column prop="pid" label="PID" min-width="86" />
+                <el-table-column label="CPU" min-width="88"><template #default="{ row: r }">{{ fmt1(r.cpu_percent) }}%</template></el-table-column>
+                <el-table-column label="内存" min-width="104"><template #default="{ row: r }">{{ memoryText(r.memory_mb) }}</template></el-table-column>
+                <el-table-column label="GPU" min-width="84"><template #default="{ row: r }">{{ Number(r.gpu_count || 0) }}</template></el-table-column>
+                <el-table-column prop="command" label="命令" min-width="300" show-overflow-tooltip>
+                  <template #default="{ row: r }"><code class="command">{{ r.command || '-' }}</code></template>
+                </el-table-column>
+              </el-table>
+
+              <template v-if="detailOf(row).kills.length">
+                <div class="detail-title">处置记录</div>
+                <el-table :data="detailOf(row).kills" stripe size="small" max-height="var(--ops-table-max-height-compact)">
+                  <el-table-column label="时间" min-width="170"><template #default="{ row: k }">{{ fmtTime(k.timestamp) }}</template></el-table-column>
+                  <el-table-column prop="node_id" label="节点" min-width="104" />
+                  <el-table-column label="动作" min-width="150"><template #default="{ row: k }">{{ killActionLabel(k.action_type) }}</template></el-table-column>
+                  <el-table-column label="PID" min-width="130"><template #default="{ row: k }">{{ killPidsText(k.pids) }}</template></el-table-column>
+                  <el-table-column prop="reason" label="原因" min-width="220" show-overflow-tooltip />
+                </el-table>
+              </template>
+            </div>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="账号" min-width="168" fixed>
+          <template #default="{ row }">
+            <div class="identity">
+              <el-button v-if="row.registered" link type="primary" @click.stop="openPlatformProfile(row.billing_username)">{{ row.billing_username }}</el-button>
+              <strong v-else>未登记</strong>
+              <small>{{ row.local_username }}</small>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="节点" min-width="132">
+          <template #default="{ row }"><span class="nodes" :title="row.nodes">{{ row.nodes || '-' }}</span></template>
+        </el-table-column>
+        <el-table-column label="进程 / 采样" min-width="116" prop="record_count" sortable="custom">
+          <template #default="{ row }">
+            <div class="stacked">
+              <span><b>{{ row.distinct_processes }}</b> / {{ row.record_count }}</span>
+              <small>GPU {{ row.gpu_records }}</small>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="峰值" min-width="124" prop="peak_cpu_percent" sortable="custom">
+          <template #default="{ row }">
+            <div class="stacked">
+              <span>CPU {{ fmt1(row.peak_cpu_percent) }}%</span>
+              <small>{{ memoryText(row.peak_memory_mb) }}</small>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="积分" min-width="92" prop="total_cost" sortable="custom">
+          <template #default="{ row }">{{ fmt2(row.total_cost) }}</template>
+        </el-table-column>
+        <el-table-column label="处置" min-width="80" prop="kill_count" sortable="custom" />
+        <el-table-column label="最近出现" min-width="150" prop="last_seen_at" sortable="custom">
+          <template #default="{ row }">{{ fmtTime(row.last_seen_at) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="84" fixed="right">
+          <template #default="{ row }">
+            <el-button v-if="!row.registered" link type="danger" :loading="blacklistingKey === row.case_key" @click.stop="addUnregisteredToBlacklist(row)">拉黑</el-button>
+            <span v-else class="muted">-</span>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <div class="pagination">
+        <el-pagination v-model:current-page="page" v-model:page-size="pageSize" background layout="total, sizes, prev, pager, next" :page-sizes="[20, 50, 100]" :total="auditCases.length" />
+      </div>
+    </div>
+
+    <el-drawer v-model="dataToolsVisible" title="数据工具" size="min(680px, 94vw)" destroy-on-close append-to-body>
+      <div class="data-tools" v-loading="retentionLoading">
+        <div class="tool-block">
+          <div class="block-head">
+            <span>自动清理</span>
+            <el-tag size="small" effect="plain" :type="retention?.enabled ? 'success' : 'info'">{{ retention?.enabled ? '已开启' : '已关闭' }}</el-tag>
+          </div>
+          <div class="retention-row">
+            <span>滚动保留</span>
+            <el-input-number v-model="retentionDays" :min="0" :max="3650" :step="1" :precision="0" size="small" @change="schedulePreview" />
+            <span>天</span>
+            <el-button size="small" type="primary" :loading="retentionSaving" :disabled="!retentionDirty" @click="saveRetention">保存</el-button>
+          </div>
+          <div class="block-facts">
+            <span>当前 {{ integerText(retention?.current_records) }} 条</span>
+            <span v-if="retention?.oldest_record_at">最早 {{ fmtTime(retention.oldest_record_at) }}</span>
+            <span v-if="retentionDays > 0">窗口外 {{ integerText(retention?.preview_delete_records) }} 条</span>
           </div>
         </div>
-        <div class="row">
-          <el-button :loading="loading" type="primary" @click="reload">刷新</el-button>
-          <el-button :loading="exporting" :disabled="!canRunRangeAction" @click="exportCSV">导出区间 CSV</el-button>
+
+        <el-form label-position="top">
+          <el-form-item label="数据区间">
+            <el-date-picker v-model="toolRangeDays" type="daterange" value-format="YYYY-MM-DD" range-separator="至" start-placeholder="开始日期" end-placeholder="结束日期" :disabled-date="usageRangeDisabledDate" @change="rangeEstimate = null" />
+          </el-form-item>
+        </el-form>
+        <div class="tool-actions">
+          <el-button :loading="exporting" :disabled="!canRunRangeAction" @click="exportCSV"><el-icon><Download /></el-icon>导出 CSV</el-button>
+          <el-button :loading="estimatingRange" :disabled="!canRunRangeAction" @click="estimateRange">估算数据量</el-button>
+          <el-button type="danger" plain :loading="deletingRange" :disabled="!canRunRangeAction" @click="deleteRangeRecords"><el-icon><Delete /></el-icon>删除原始采样</el-button>
+        </div>
+        <div v-if="rangeEstimate" class="estimate">
+          <span>{{ rangeEstimate.records }} 条</span>
+          <span>CSV {{ bytesText(rangeEstimate.estimated_csv_bytes) }}</span>
+          <span>数据库 {{ bytesText(rangeEstimate.estimated_db_bytes) }}</span>
         </div>
       </div>
-    </template>
+    </el-drawer>
 
-    <div class="content-stack">
-      <el-alert v-if="error" :title="error" type="error" show-icon />
-
-      <el-form inline>
-        <el-form-item label="平台账号">
-          <el-input v-model="billingUsername" placeholder="按平台账号查询" @keyup.enter="reload" />
-        </el-form-item>
-        <el-form-item label="节点账号">
-          <el-input v-model="localUsername" placeholder="按节点账号查询" @keyup.enter="reload" />
-        </el-form-item>
-        <el-form-item>
-          <el-checkbox v-model="unregisteredOnly">仅看未注册偷跑</el-checkbox>
-        </el-form-item>
-        <el-form-item label="条数">
-          <el-input-number v-model="limit" :min="1" :max="5000" />
-        </el-form-item>
-        <el-form-item label="日期区间">
-          <el-date-picker
-            v-model="rangeDays"
-            type="daterange"
-            value-format="YYYY-MM-DD"
-            range-separator="至"
-            start-placeholder="开始日期"
-            end-placeholder="结束日期"
-            :disabled-date="usageRangeDisabledDate"
-            @change="onRangeChange"
-          />
-        </el-form-item>
-        <el-form-item>
-          <el-button :loading="estimatingRange" :disabled="!canRunRangeAction" @click="estimateRange">估算大小</el-button>
-        </el-form-item>
-        <el-form-item>
-          <el-button :loading="deletingRange" type="danger" plain :disabled="!canRunRangeAction" @click="deleteRangeRecords">删除区间记录</el-button>
-        </el-form-item>
-      </el-form>
-      <el-alert
-        v-if="availableDaysLoaded"
-        type="info"
-        :closable="false"
-        show-icon
-        :title="`已加载 ${availableDays.length} 个有记录日期；无记录日期已灰显不可选`"
-      />
-      <el-alert
-        v-if="rangeEstimate"
-        type="warning"
-        :closable="false"
-        show-icon
-        :title="`区间估算：${rangeEstimate.records} 条记录，CSV约 ${bytesText(rangeEstimate.estimated_csv_bytes)}，数据库约 ${bytesText(rangeEstimate.estimated_db_bytes)}`"
-      />
-
-      <el-card>
-        <template #header>
-          <div class="section-inline-title">进程使用记录</div>
-        </template>
-        <el-table :data="records" stripe max-height="520" :row-class-name="rowClassName">
-          <el-table-column prop="timestamp" label="时间" width="190" sortable :formatter="tableTimeFormatter" />
-          <el-table-column prop="node_id" label="节点" width="120" sortable />
-          <el-table-column prop="local_username" label="节点账号" width="150" sortable />
-          <el-table-column prop="billing_username" label="平台账号" width="170" sortable>
-            <template #default="{ row }">
-              <el-button
-                v-if="row.registered !== false && (row.billing_username || row.username)"
-                link
-                type="primary"
-                @click="openPlatformProfile(row.billing_username || row.username)"
-              >
-                {{ row.billing_username || row.username }}
-              </el-button>
-              <span v-else class="unregistered">未注册</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="CPU%" width="90" prop="cpu_percent" sortable>
-            <template #default="{ row }">{{ fmt2(row.cpu_percent) }}</template>
-          </el-table-column>
-          <el-table-column label="内存MB" width="110" prop="memory_mb" sortable>
-            <template #default="{ row }">{{ fmt2(row.memory_mb) }}</template>
-          </el-table-column>
-          <el-table-column label="积分消耗" width="100" prop="cost" sortable>
-            <template #default="{ row }">{{ fmt2(row.cost) }}</template>
-          </el-table-column>
-          <el-table-column prop="gpu_usage" label="GPU 明细" />
-        </el-table>
-      </el-card>
-
-      <el-card>
-        <template #header>
-          <div class="section-inline-title">强制终止记录</div>
-        </template>
-        <el-table :data="killRecords" stripe max-height="420">
-          <el-table-column prop="timestamp" label="时间" width="190" sortable :formatter="tableTimeFormatter" />
-          <el-table-column prop="node_id" label="节点" width="120" sortable />
-          <el-table-column prop="local_username" label="节点账号" width="150" sortable />
-          <el-table-column prop="billing_username" label="平台账号" width="170" sortable>
-            <template #default="{ row }">
-              <el-button
-                v-if="row.registered !== false && row.billing_username"
-                link
-                type="primary"
-                @click="openPlatformProfile(row.billing_username)"
-              >
-                {{ row.billing_username }}
-              </el-button>
-              <span v-else class="unregistered">{{ row.billing_username || "未注册/未知" }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column prop="action_type" label="动作" width="140" sortable>
-            <template #default="{ row }">{{ killActionLabel(row.action_type) }}</template>
-          </el-table-column>
-          <el-table-column prop="reason" label="原因" min-width="320" />
-          <el-table-column prop="pids" label="PID" min-width="160">
-            <template #default="{ row }">{{ killPidsText(row.pids) }}</template>
-          </el-table-column>
-        </el-table>
-      </el-card>
-
-      <el-card v-if="unregisteredSummary.length > 0">
-        <template #header>
-          <div class="section-inline-title">
-            <el-icon><WarningFilled /></el-icon>
-            <span>未注册偷跑汇总</span>
-          </div>
-        </template>
-        <el-table :data="unregisteredSummary" stripe max-height="260">
-          <el-table-column prop="billing_username" label="平台账号" width="180" />
-          <el-table-column prop="local_username" label="节点账号" width="160" />
-          <el-table-column prop="nodes" label="涉及节点" min-width="260" />
-          <el-table-column prop="count" label="记录数" width="100" sortable />
-          <el-table-column label="操作" width="170">
-            <template #default="{ row }">
-              <el-button
-                type="danger"
-                size="small"
-                :loading="blacklistingKey === `${row.local_username}::${row.nodes}`"
-                @click="addUnregisteredToBlacklist(row)"
-              >
-                拉黑并断开SSH
-              </el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-      </el-card>
-
-      <PlatformUserDetailDialog v-model="profileVisible" :username="selectedProfileUsername" />
-    </div>
-  </el-card>
+    <PlatformUserDetailDialog v-model="profileVisible" :username="selectedProfileUsername" />
+  </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { ApiClient, type ProcessKillRecord, type UsageRecord } from "../../lib/api";
+import { Delete, Download, Monitor, Refresh, Search, Tools, User } from "@element-plus/icons-vue";
+import { ApiClient, type ProcessAuditCase, type ProcessKillRecord, type UsageRecord, type UsageRetentionStatus } from "../../lib/api";
 import { settingsState } from "../../lib/settingsStore";
 import { authState } from "../../lib/authStore";
 import PlatformUserDetailDialog from "../../components/PlatformUserDetailDialog.vue";
-import { DataBoard, WarningFilled } from "@element-plus/icons-vue";
-import { formatServerDate, formatServerDateTime, getServerTodayDateText } from "../../lib/time";
+import { formatServerDate, formatServerDateTime, getServerTodayDateText, shiftServerDateText } from "../../lib/time";
+
+type AuditCaseRow = ProcessAuditCase & { case_key: string; kill_count: number };
+type CaseDetail = { loading: boolean; records: UsageRecord[]; kills: ProcessKillRecord[] };
+
+const PENDING_DETAIL: CaseDetail = { loading: true, records: [], kills: [] };
 
 const loading = ref(false);
 const exporting = ref(false);
-const blacklistingKey = ref("");
-const error = ref("");
-const records = ref<UsageRecord[]>([]);
-const killRecords = ref<ProcessKillRecord[]>([]);
-const availableDays = ref<Array<{ date: string; record_count: number; estimated_csv_bytes: number }>>([]);
-const availableDaysLoaded = ref(false);
 const estimatingRange = ref(false);
 const deletingRange = ref(false);
+const error = ref("");
+const auditCases = ref<AuditCaseRow[]>([]);
+const details = ref<Record<string, CaseDetail>>({});
+const expandedKeys = ref<string[]>([]);
+const availableDays = ref<Array<{ date: string; record_count: number; estimated_csv_bytes: number }>>([]);
+const availableDaysLoaded = ref(false);
 const rangeEstimate = ref<{ records: number; estimated_csv_bytes: number; estimated_db_bytes: number } | null>(null);
+const retention = ref<UsageRetentionStatus | null>(null);
+const retentionDays = ref(0);
+const retentionLoading = ref(false);
+const retentionSaving = ref(false);
+let previewTimer: ReturnType<typeof setTimeout> | null = null;
 const profileVisible = ref(false);
 const selectedProfileUsername = ref("");
+const dataToolsVisible = ref(false);
 
 const billingUsername = ref("");
 const localUsername = ref("");
 const unregisteredOnly = ref(false);
-const limit = ref(200);
 const rangeDays = ref<string[]>([]);
+const appliedRange = ref<string[]>([]);
+const toolRangeDays = ref<string[]>([]);
+const page = ref(1);
+const pageSize = ref(20);
+const sortProp = ref("");
+const sortOrder = ref<"ascending" | "descending" | null>(null);
+const blacklistingKey = ref("");
+const billingOptions = ref<string[]>([]);
+const localOptions = ref<string[]>([]);
 
-function fmt2(v: number): string {
-  return Number(v ?? 0).toFixed(2);
-}
+const availableDaySet = computed(() => new Set(availableDays.value.map((item) => String(item.date || "").trim()).filter(Boolean)));
+const canRunRangeAction = computed(() => toolRangeDays.value.length === 2 && !!toolRangeDays.value[0] && !!toolRangeDays.value[1]);
+const appliedRangeText = computed(() => (appliedRange.value.length === 2 ? `${appliedRange.value[0]} 至 ${appliedRange.value[1]}` : "全部时间"));
+const retentionDirty = computed(() => Math.round(Number(retentionDays.value || 0)) !== Number(retention.value?.retention_days || 0));
 
-function tableTimeFormatter(_: unknown, __: unknown, cellValue: unknown): string {
-  return formatServerDateTime(String(cellValue ?? ""));
-}
-
-function bytesText(n: number): string {
-  const x = Number(n || 0);
-  if (x < 1024) return `${x} B`;
-  if (x < 1024 * 1024) return `${(x / 1024).toFixed(2)} KB`;
-  if (x < 1024 * 1024 * 1024) return `${(x / 1024 / 1024).toFixed(2)} MB`;
-  return `${(x / 1024 / 1024 / 1024).toFixed(2)} GB`;
-}
-
-function dateKey(date: Date): string {
-  return formatServerDate(date);
-}
-
-const availableDaySet = computed(() => {
-  const s = new Set<string>();
-  for (const d of availableDays.value) {
-    const k = String(d.date || "").trim();
-    if (k) s.add(k);
-  }
-  return s;
+const sortedCases = computed(() => {
+  if (!sortProp.value || !sortOrder.value) return auditCases.value;
+  const direction = sortOrder.value === "ascending" ? 1 : -1;
+  const key = sortProp.value as keyof AuditCaseRow;
+  return [...auditCases.value].sort((a, b) => {
+    const left = a[key];
+    const right = b[key];
+    if (typeof left === "number" && typeof right === "number") return (left - right) * direction;
+    return String(left ?? "").localeCompare(String(right ?? "")) * direction;
+  });
 });
+const pagedCases = computed(() => sortedCases.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value));
 
-const canRunRangeAction = computed(() => Array.isArray(rangeDays.value) && rangeDays.value.length === 2 && !!rangeDays.value[0] && !!rangeDays.value[1]);
+function client() { return new ApiClient(settingsState.baseUrl, { csrfToken: authState.csrfToken }); }
+function fmt1(value: unknown): string { return Number(value || 0).toFixed(1); }
+function fmt2(value: unknown): string { return Number(value || 0).toFixed(2); }
+function fmtTime(value: unknown): string { return formatServerDateTime(String(value || "")); }
+function memoryText(value: unknown): string { const mb = Number(value || 0); return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb.toFixed(0)} MB`; }
+function bytesText(value: unknown): string { const x = Number(value || 0); if (x < 1024) return `${x} B`; if (x < 1024 ** 2) return `${(x / 1024).toFixed(2)} KB`; if (x < 1024 ** 3) return `${(x / 1024 ** 2).toFixed(2)} MB`; return `${(x / 1024 ** 3).toFixed(2)} GB`; }
+function integerText(value: unknown): string { return Math.max(0, Number(value || 0)).toLocaleString("zh-CN"); }
+function disableFutureDate(date: Date): boolean { return formatServerDate(date) > getServerTodayDateText(); }
+function usageRangeDisabledDate(date: Date): boolean { return disableFutureDate(date) || (availableDaysLoaded.value && !availableDaySet.value.has(formatServerDate(date))); }
+function killActionLabel(type: string): string { if (type === "kill_all_processes") return "终止用户全部进程"; if (type === "kill_all_user_processes") return "终止全部用户进程"; if (type === "kill_process") return "终止指定进程"; return type || "-"; }
+function killPidsText(pids: number[] | undefined): string { return Array.isArray(pids) && pids.length ? pids.join(", ") : "-"; }
+function rowClass({ row }: { row: AuditCaseRow }): string { return row.registered ? "" : "row-unregistered"; }
+function caseKey(row: Pick<ProcessAuditCase, "username" | "local_username">): string { return `${row.username || "-"}::${row.local_username || "-"}`; }
 
-function usageRangeDisabledDate(d: Date): boolean {
-  if (dateKey(d) > getServerTodayDateText()) return true;
-  if (!availableDaysLoaded.value) return false;
-  return !availableDaySet.value.has(dateKey(d));
+// A kill record and a rollup row describe the same subject when the platform
+// identity and the node account match; unregistered subjects have no platform
+// identity to compare, so the node account carries the match on its own.
+function subjectKey(registered: boolean, billing: string, local: string): string {
+  return `${registered ? billing || "" : ""}::${local || "-"}`;
 }
 
-function onRangeChange() {
-  rangeEstimate.value = null;
+function onSortChange({ prop, order }: { prop: string | null; order: "ascending" | "descending" | null }) {
+  sortProp.value = prop || "";
+  sortOrder.value = order;
+  page.value = 1;
+}
+
+function detailOf(row: AuditCaseRow): CaseDetail { return details.value[row.case_key] ?? PENDING_DETAIL; }
+
+function queryOptions(values: string[], query: string, cb: (items: Array<{ value: string }>) => void) {
+  const q = String(query || "").trim().toLowerCase();
+  cb(values.filter((value) => !q || value.toLowerCase().includes(q)).slice(0, 50).map((value) => ({ value })));
+}
+function queryBillingOptions(query: string, cb: (items: Array<{ value: string }>) => void) { queryOptions(billingOptions.value, query, cb); }
+function queryLocalOptions(query: string, cb: (items: Array<{ value: string }>) => void) { queryOptions(localOptions.value, query, cb); }
+
+function refreshAccountOptions() {
+  const billing = new Set<string>(billingOptions.value);
+  const local = new Set<string>(localOptions.value);
+  for (const row of auditCases.value) {
+    const billingName = row.registered ? String(row.billing_username || "").trim() : "";
+    const localName = String(row.local_username || "").trim();
+    if (billingName) billing.add(billingName);
+    if (localName && localName !== "-") local.add(localName);
+  }
+  billingOptions.value = Array.from(billing).sort((a, b) => a.localeCompare(b));
+  localOptions.value = Array.from(local).sort((a, b) => a.localeCompare(b));
+}
+
+async function loadAccountOptions() {
+  const [usersResult, accountsResult] = await Promise.allSettled([client().adminUsers(), client().adminAccounts()]);
+  const billing = new Set<string>(billingOptions.value);
+  const local = new Set<string>(localOptions.value);
+  if (usersResult.status === "fulfilled") {
+    for (const user of usersResult.value.users ?? []) {
+      const username = String(user.username || user.Username || "").trim();
+      if (username) billing.add(username);
+    }
+  }
+  if (accountsResult.status === "fulfilled") {
+    for (const account of accountsResult.value.accounts ?? []) {
+      const billingName = String(account.billing_username || "").trim();
+      const localName = String(account.local_username || "").trim();
+      if (billingName) billing.add(billingName);
+      if (localName) local.add(localName);
+    }
+  }
+  billingOptions.value = Array.from(billing).sort((a, b) => a.localeCompare(b));
+  localOptions.value = Array.from(local).sort((a, b) => a.localeCompare(b));
+}
+
+function applyQuickRange(days: number) {
+  if (days <= 0) rangeDays.value = [];
+  else {
+    const end = getServerTodayDateText();
+    rangeDays.value = [shiftServerDateText(end, -(days - 1)), end];
+  }
+  reload();
 }
 
 async function reload() {
   loading.value = true;
   error.value = "";
-  records.value = [];
-  killRecords.value = [];
-  availableDaysLoaded.value = false;
   try {
-    const client = new ApiClient(settingsState.baseUrl, { csrfToken: authState.csrfToken });
-    const [r, d] = await Promise.all([
-      client.adminUsage({
-        billingUsername: billingUsername.value,
-        localUsername: localUsername.value,
-        unregisteredOnly: unregisteredOnly.value,
-        limit: limit.value,
-      }),
-      client.adminUsageDays({
-        billingUsername: billingUsername.value,
-        localUsername: localUsername.value,
-        unregisteredOnly: unregisteredOnly.value,
-      }),
-    ]);
-    records.value = (r.records ?? []).map((x) => ({
-      ...x,
-      local_username: x.local_username || "-",
-      billing_username: x.registered === false ? "" : (x.billing_username || x.username || ""),
-    }));
-    killRecords.value = (r.kill_records ?? []).map((x) => ({
-      ...x,
-      local_username: x.local_username || "-",
-      billing_username: x.billing_username || "",
-      pids: Array.isArray(x.pids) ? x.pids : [],
-    }));
-    availableDays.value = d.days ?? [];
-    availableDaysLoaded.value = true;
-    if (rangeDays.value.length === 2) {
-      const a = String(rangeDays.value[0] || "");
-      const b = String(rangeDays.value[1] || "");
-      if (!availableDaySet.value.has(a) || !availableDaySet.value.has(b)) {
-        rangeDays.value = [];
-        rangeEstimate.value = null;
-      }
+    const response = await client().adminUsage({
+      billingUsername: billingUsername.value,
+      localUsername: localUsername.value,
+      unregisteredOnly: unregisteredOnly.value,
+      from: rangeDays.value[0] || undefined,
+      to: rangeDays.value[1] || undefined,
+      limit: 1,
+      includeRecords: false,
+    });
+    const killCounts = new Map<string, number>();
+    for (const item of response.kill_records ?? []) {
+      const key = subjectKey(item.registered !== false, item.billing_username || "", item.local_username || "-");
+      killCounts.set(key, (killCounts.get(key) || 0) + 1);
     }
+    auditCases.value = (response.audit_cases ?? []).map((item) => ({
+      ...item,
+      case_key: caseKey(item),
+      kill_count: killCounts.get(subjectKey(item.registered, item.billing_username, item.local_username)) || 0,
+    }));
+    details.value = {};
+    expandedKeys.value = [];
+    refreshAccountOptions();
+    appliedRange.value = [...rangeDays.value];
+    page.value = 1;
   } catch (e: any) {
     error.value = e?.message ?? String(e);
   } finally {
@@ -283,250 +358,195 @@ async function reload() {
   }
 }
 
-function killActionLabel(actionType: string): string {
-  const t = String(actionType || "").trim();
-  if (t === "kill_all_processes") return "终止用户全部进程";
-  if (t === "kill_all_user_processes") return "终止全部用户进程";
-  if (t === "kill_process") return "终止指定进程";
-  return t || "-";
-}
-
-function killPidsText(pids: number[] | undefined): string {
-  if (!Array.isArray(pids) || pids.length === 0) return "-";
-  return pids.join(", ");
-}
-
-async function exportCSV() {
-  if (!canRunRangeAction.value) {
-    ElMessage.warning("请先选择有效日期区间");
-    return;
-  }
-  exporting.value = true;
-  error.value = "";
+async function onExpandChange(row: AuditCaseRow, expanded: AuditCaseRow[] | boolean) {
+  const open = Array.isArray(expanded) ? expanded.some((item) => item.case_key === row.case_key) : !!expanded;
+  // The table keeps rows open by key across a reload, but only reports a change
+  // when one is clicked, so the open set is tracked here and cleared on reload.
+  expandedKeys.value = Array.isArray(expanded)
+    ? expanded.map((item) => item.case_key)
+    : open
+      ? Array.from(new Set([...expandedKeys.value, row.case_key]))
+      : expandedKeys.value.filter((key) => key !== row.case_key);
+  if (!open || details.value[row.case_key]) return;
+  details.value = { ...details.value, [row.case_key]: { loading: true, records: [], kills: [] } };
   try {
-    const client = new ApiClient(settingsState.baseUrl, { csrfToken: authState.csrfToken });
-    const blob = await client.adminExportUsageCSV({
-      billingUsername: billingUsername.value,
-      localUsername: localUsername.value,
-      unregisteredOnly: unregisteredOnly.value,
-      from: rangeDays.value[0],
-      to: rangeDays.value[1],
-      limit: 20000,
+    const response = await client().adminUsage({
+      billingUsername: row.username,
+      // The rollup renders a missing node account as "-"; sending that back as a
+      // filter would match nothing, so fall back to the account filter alone.
+      localUsername: row.local_username === "-" ? "" : row.local_username,
+      from: appliedRange.value[0],
+      to: appliedRange.value[1],
+      limit: 1000,
     });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "usage_export.csv";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    ElMessage.success("已开始下载 usage_export.csv");
+    details.value = { ...details.value, [row.case_key]: { loading: false, records: response.records ?? [], kills: response.kill_records ?? [] } };
   } catch (e: any) {
     error.value = e?.message ?? String(e);
-  } finally {
-    exporting.value = false;
+    details.value = { ...details.value, [row.case_key]: { loading: false, records: [], kills: [] } };
   }
-}
-
-async function estimateRange() {
-  if (!canRunRangeAction.value) {
-    ElMessage.warning("请先选择有效日期区间");
-    return;
-  }
-  estimatingRange.value = true;
-  error.value = "";
-  try {
-    const client = new ApiClient(settingsState.baseUrl, { csrfToken: authState.csrfToken });
-    const r = await client.adminUsageRangeEstimate({
-      from: rangeDays.value[0],
-      to: rangeDays.value[1],
-      billingUsername: billingUsername.value,
-      localUsername: localUsername.value,
-      unregisteredOnly: unregisteredOnly.value,
-    });
-    rangeEstimate.value = {
-      records: Number(r.records ?? 0),
-      estimated_csv_bytes: Number(r.estimated_csv_bytes ?? 0),
-      estimated_db_bytes: Number(r.estimated_db_bytes ?? 0),
-    };
-  } catch (e: any) {
-    error.value = e?.message ?? String(e);
-  } finally {
-    estimatingRange.value = false;
-  }
-}
-
-async function deleteRangeRecords() {
-  if (!canRunRangeAction.value) {
-    ElMessage.warning("请先选择有效日期区间");
-    return;
-  }
-  if (!rangeEstimate.value) {
-    await estimateRange();
-    if (!rangeEstimate.value) return;
-  }
-  try {
-    await ElMessageBox.confirm(
-      `确认删除 ${rangeDays.value[0]} 至 ${rangeDays.value[1]} 的使用记录吗？\n预计 ${rangeEstimate.value.records} 条，CSV约 ${bytesText(rangeEstimate.value.estimated_csv_bytes)}。`,
-      "二次确认",
-      {
-        type: "warning",
-        confirmButtonText: "确认删除",
-        cancelButtonText: "取消",
-      },
-    );
-  } catch {
-    return;
-  }
-  deletingRange.value = true;
-  error.value = "";
-  try {
-    const client = new ApiClient(settingsState.baseUrl, { csrfToken: authState.csrfToken });
-    const res = await client.adminUsageDeleteRange({
-      from: rangeDays.value[0],
-      to: rangeDays.value[1],
-      billing_username: billingUsername.value,
-      local_username: localUsername.value,
-      unregistered_only: unregisteredOnly.value,
-      confirm: true,
-    });
-    ElMessage.success(`删除完成：${Number(res.deleted_records ?? 0)} 条`);
-    rangeEstimate.value = null;
-    await reload();
-  } catch (e: any) {
-    error.value = e?.message ?? String(e);
-  } finally {
-    deletingRange.value = false;
-  }
-}
-
-const unregisteredSummary = computed(() => {
-  const m = new Map<string, { billing_username: string; local_username: string; nodes: Set<string>; node_ids: string[]; count: number }>();
-  for (const r of records.value) {
-    if (r.registered !== false) continue;
-    const b = "未注册";
-    const l = r.local_username || "-";
-    const key = `${r.username || "-"}::${l}`;
-    const item = m.get(key) || { billing_username: b, local_username: l, nodes: new Set<string>(), node_ids: [], count: 0 };
-    item.count += 1;
-    if (r.node_id) item.nodes.add(r.node_id);
-    m.set(key, item);
-  }
-  return Array.from(m.values()).map((x) => ({
-    billing_username: x.billing_username,
-    local_username: x.local_username,
-    node_ids: Array.from(x.nodes).sort(),
-    nodes: Array.from(x.nodes).sort().join(", "),
-    count: x.count,
-  }));
-});
-
-function rowClassName({ row }: { row: UsageRecord }) {
-  return row.registered === false ? "unregistered-row" : "";
 }
 
 function openPlatformProfile(username: string) {
   selectedProfileUsername.value = String(username || "").trim();
-  if (!selectedProfileUsername.value) return;
-  profileVisible.value = true;
+  if (selectedProfileUsername.value) profileVisible.value = true;
 }
 
-async function addUnregisteredToBlacklist(row: { local_username: string; nodes: string; node_ids?: string[] }) {
-  const local = String(row.local_username || "").trim();
-  const nodeIDs = (row.node_ids ?? [])
-    .map((x) => String(x || "").trim())
-    .filter((x) => x && x !== "-");
-  if (!local || !nodeIDs.length) {
-    ElMessage.warning("缺少可用的节点账号或节点ID，无法加入黑名单");
-    return;
-  }
+async function loadRetention(previewDays?: number) {
+  const response = await client().adminUsageRetentionGet(previewDays);
+  retention.value = response;
+  if (previewDays === undefined) retentionDays.value = Number(response.retention_days || 0);
+}
 
-  try {
-    await ElMessageBox.confirm(
-      `确认将节点账号 ${local} 加入黑名单并立刻断开SSH吗？\n涉及节点：${nodeIDs.join(", ")}`,
-      "二次确认",
-      {
-        type: "warning",
-        confirmButtonText: "确认拉黑",
-        cancelButtonText: "取消",
-      },
-    );
-  } catch {
-    return;
-  }
+function schedulePreview() {
+  if (previewTimer) clearTimeout(previewTimer);
+  previewTimer = setTimeout(() => {
+    loadRetention(Math.round(Number(retentionDays.value || 0))).catch((e: any) => { error.value = e?.message ?? String(e); });
+  }, 350);
+}
 
-  blacklistingKey.value = `${local}::${row.nodes}`;
-  error.value = "";
+async function saveRetention() {
+  const days = Math.min(3650, Math.max(0, Math.round(Number(retentionDays.value || 0))));
+  if (Number(retention.value?.preview_retention_days) !== days) {
+    try { await loadRetention(days); } catch (e: any) { error.value = e?.message ?? String(e); return; }
+  }
+  const outside = Number(retention.value?.preview_delete_records || 0);
+  if (outside > 0) {
+    try {
+      await ElMessageBox.confirm(`保留 ${days} 天后，窗口外的 ${integerText(outside)} 条采样会被后台任务清理。`, "自动清理", { type: "warning", confirmButtonText: "保存", cancelButtonText: "取消" });
+    } catch { return; }
+  }
+  retentionSaving.value = true;
   try {
-    const client = new ApiClient(settingsState.baseUrl, { csrfToken: authState.csrfToken });
-    const results = await Promise.allSettled(nodeIDs.map((id) => client.adminUpsertBlacklist(id, [local], [])));
-    const okCount = results.filter((x) => x.status === "fulfilled").length;
-    const failCount = results.length - okCount;
-    if (failCount > 0) {
-      ElMessage.warning(`黑名单已部分生效：成功 ${okCount} 个节点，失败 ${failCount} 个节点`);
-    } else {
-      ElMessage.success(`已拉黑并下发断开SSH：${okCount} 个节点`);
-    }
-    await reload();
+    retention.value = await client().adminUsageRetentionSet({ retention_days: days });
+    retentionDays.value = days;
+    ElMessage.success(days ? `滚动保留 ${days} 天` : "已关闭自动清理");
+  } catch (e: any) { error.value = e?.message ?? String(e); } finally { retentionSaving.value = false; }
+}
+
+async function openDataTools() {
+  dataToolsVisible.value = true;
+  retentionLoading.value = true;
+  try {
+    await Promise.all([
+      loadRetention(),
+      availableDaysLoaded.value
+        ? Promise.resolve()
+        : client().adminUsageDays({ billingUsername: billingUsername.value, localUsername: localUsername.value }).then((response) => {
+            availableDays.value = response.days ?? [];
+            availableDaysLoaded.value = true;
+          }),
+    ]);
   } catch (e: any) {
     error.value = e?.message ?? String(e);
   } finally {
-    blacklistingKey.value = "";
+    retentionLoading.value = false;
   }
 }
 
+async function exportCSV() {
+  if (!canRunRangeAction.value) return;
+  exporting.value = true;
+  try {
+    const blob = await client().adminExportUsageCSV({ billingUsername: billingUsername.value, localUsername: localUsername.value, from: toolRangeDays.value[0], to: toolRangeDays.value[1], limit: 20000 });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `process_audit_${toolRangeDays.value[0]}_${toolRangeDays.value[1]}.csv`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+    ElMessage.success("已开始下载");
+  } catch (e: any) { error.value = e?.message ?? String(e); } finally { exporting.value = false; }
+}
+
+async function estimateRange() {
+  if (!canRunRangeAction.value) return;
+  estimatingRange.value = true;
+  try {
+    const response = await client().adminUsageRangeEstimate({ from: toolRangeDays.value[0], to: toolRangeDays.value[1], billingUsername: billingUsername.value, localUsername: localUsername.value });
+    rangeEstimate.value = { records: Number(response.records || 0), estimated_csv_bytes: Number(response.estimated_csv_bytes || 0), estimated_db_bytes: Number(response.estimated_db_bytes || 0) };
+  } catch (e: any) { error.value = e?.message ?? String(e); } finally { estimatingRange.value = false; }
+}
+
+async function deleteRangeRecords() {
+  if (!canRunRangeAction.value) return;
+  if (!rangeEstimate.value) await estimateRange();
+  if (!rangeEstimate.value) return;
+  try {
+    await ElMessageBox.confirm(`删除 ${toolRangeDays.value[0]} 至 ${toolRangeDays.value[1]} 的 ${rangeEstimate.value.records} 条原始采样？处置记录会保留。`, "删除原始采样", { type: "warning", confirmButtonText: "删除", cancelButtonText: "取消" });
+  } catch { return; }
+  deletingRange.value = true;
+  try {
+    const response = await client().adminUsageDeleteRange({ from: toolRangeDays.value[0], to: toolRangeDays.value[1], billing_username: billingUsername.value, local_username: localUsername.value, confirm: true });
+    ElMessage.success(`已删除 ${Number(response.deleted_records || 0)} 条`);
+    rangeEstimate.value = null;
+    availableDaysLoaded.value = false;
+    await reload();
+  } catch (e: any) { error.value = e?.message ?? String(e); } finally { deletingRange.value = false; }
+}
+
+async function addUnregisteredToBlacklist(row: AuditCaseRow) {
+  const nodeIDs = String(row.nodes || "").split(",").map((item) => item.trim()).filter(Boolean);
+  if (!row.local_username || row.local_username === "-" || !nodeIDs.length) { ElMessage.warning("缺少节点账号或节点"); return; }
+  try {
+    await ElMessageBox.confirm(`将 ${row.local_username} 加入 ${nodeIDs.length} 个节点的黑名单并断开 SSH？`, "处置未登记账号", { type: "warning", confirmButtonText: "处置", cancelButtonText: "取消" });
+  } catch { return; }
+  blacklistingKey.value = row.case_key;
+  try {
+    const results = await Promise.allSettled(nodeIDs.map((nodeID) => client().adminUpsertBlacklist(nodeID, [row.local_username], [])));
+    const success = results.filter((item) => item.status === "fulfilled").length;
+    if (success === results.length) ElMessage.success(`已在 ${success} 个节点完成处置`);
+    else ElMessage.warning(`成功 ${success}，失败 ${results.length - success}`);
+    await reload();
+  } catch (e: any) { error.value = e?.message ?? String(e); } finally { blacklistingKey.value = ""; }
+}
+
 reload();
+loadAccountOptions();
 </script>
 
 <style scoped>
-.row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.content-stack {
-  width: 100%;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.title {
-  font-weight: 700;
-}
-.section-title-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-}
-.section-icon {
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: #dbeafe;
-  background: linear-gradient(135deg, #1d4ed8, #2563eb);
-  flex-shrink: 0;
-}
-.section-inline-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-.sub {
-  margin-top: 4px;
-  font-size: 12px;
-  color: #6b7280;
-}
-:deep(.unregistered-row > td) {
-  background: #fee2e2 !important;
-}
-.unregistered {
-  color: #b91c1c;
-  font-weight: 600;
+.audit-page { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+
+.page-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.page-bar h1 { margin: 0; color: var(--text-primary); font-size: 22px; letter-spacing: -.02em; }
+.bar-actions { display: flex; gap: 8px; }
+
+.filter-bar,
+.table-card { border: 1px solid var(--border-light); border-radius: var(--radius-lg); background: var(--bg-card); }
+.filter-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 14px; }
+.filter-bar :deep(.el-date-editor) { width: 248px; }
+.filter-bar :deep(.el-autocomplete) { width: 168px; }
+.quick-ranges { display: flex; align-items: center; gap: 2px; }
+
+.table-card { padding: 4px 14px 12px; }
+.table-meta { display: flex; gap: 14px; padding: 10px 2px; color: var(--text-tertiary); font-size: 12px; }
+.pagination { display: flex; justify-content: flex-end; padding-top: 10px; }
+
+.identity, .stacked { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.35; }
+.identity strong { color: var(--error-color); }
+.identity small, .stacked small { margin-top: 2px; color: var(--text-muted); font-size: 11px; }
+.nodes { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.muted { color: var(--text-muted); }
+.command { color: var(--text-secondary); font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; font-size: 12px; }
+:deep(.row-unregistered > td:first-child) { box-shadow: inset 3px 0 var(--error-color); }
+
+.detail { padding: 10px 12px 12px; }
+.detail-title { margin: 12px 0 6px; color: var(--text-secondary); font-size: 13px; font-weight: 650; }
+
+.data-tools { display: flex; flex-direction: column; gap: 12px; }
+.tool-block { padding: 12px 14px; border: 1px solid var(--border-light); border-radius: var(--radius-md); }
+.block-head { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-weight: 650; }
+.retention-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--text-secondary); font-size: 13px; }
+.retention-row :deep(.el-input-number) { width: 120px; }
+.block-facts { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 8px; color: var(--text-tertiary); font-size: 12px; }
+.tool-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.estimate { display: flex; gap: 16px; padding: 10px 12px; border-radius: var(--radius-md); color: var(--text-secondary); background: var(--bg-tertiary); font-size: 13px; }
+
+@media (max-width: 900px) {
+  .filter-bar :deep(.el-date-editor),
+  .filter-bar :deep(.el-autocomplete) { width: 100%; }
+  .quick-ranges { margin-left: 0; }
 }
 </style>

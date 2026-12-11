@@ -295,7 +295,7 @@ const userSearchEntries: FeatureSearchEntry[] = [
 
 const adminSearchEntries: FeatureSearchEntry[] = [
   searchEntry("运营看板", "总览", "/admin/board", "查看资源使用、积分消耗和用户概览", "dashboard 看板 统计 yy kb"),
-  searchEntry("数据留存与删除", "运营看板 · 数据工具", "/admin/board", "配置自动清理天数或按日期删除用量记录", "保留天数 自动删除 清理 retention delete sjlc"),
+  searchEntry("数据留存与清理", "进程审计 · 数据工具", "/admin/usage", "设置滚动保留天数，导出或删除进程采样", "保留天数 自动删除 清理 retention delete sjlc"),
   searchEntry("用量数据导出", "运营看板", "/admin/board", "按统计区间导出 CSV", "csv export 导出 运营"),
   searchEntry("集群状态", "总览", "/admin/status", "查看节点 CPU 与每张 GPU 的实时状态", "监控 显卡 温度 显存 在线 gpu cpu jc jq"),
   searchEntry("机柜功率", "总览", "/admin/racks", "管理机柜槽位、核算功率并查看 GPU 实时功耗", "机柜 功率 容量 槽位 rack power jg gl"),

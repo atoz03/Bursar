@@ -177,6 +177,23 @@ export type ProcessKillRecord = {
   timestamp: string;
 };
 
+export type ProcessAuditCase = {
+  username: string;
+  billing_username: string;
+  local_username: string;
+  registered: boolean;
+  nodes: string;
+  node_count: number;
+  record_count: number;
+  distinct_processes: number;
+  gpu_records: number;
+  peak_cpu_percent: number;
+  peak_memory_mb: number;
+  total_cost: number;
+  first_seen_at: string;
+  last_seen_at: string;
+};
+
 export type UsageUserSummary = {
   username: string;
   usage_records: number;
@@ -882,6 +899,14 @@ export type UsageRetentionStatus = {
   last_deleted_records: number;
   last_deleted_mode?: string;
   last_deleted_by?: string;
+  current_records?: number;
+  oldest_record_at?: string;
+  newest_record_at?: string;
+  preview_retention_days?: number;
+  preview_cutoff?: string;
+  preview_delete_records?: number;
+  preview_estimated_csv_bytes?: number;
+  preview_estimated_db_bytes?: number;
 };
 
 export type RegistryResolveResp = {
@@ -1903,11 +1928,14 @@ export class ApiClient {
     );
   }
 
-  async adminUsage(params: { billingUsername?: string; localUsername?: string; unregisteredOnly?: boolean; limit: number }): Promise<{ records: UsageRecord[]; kill_records: ProcessKillRecord[] }> {
+  async adminUsage(params: { billingUsername?: string; localUsername?: string; unregisteredOnly?: boolean; from?: string; to?: string; limit: number; includeRecords?: boolean }): Promise<{ records: UsageRecord[]; kill_records: ProcessKillRecord[]; audit_cases: ProcessAuditCase[] }> {
     const q = new URLSearchParams();
     if ((params.billingUsername ?? "").trim()) q.set("billing_username", (params.billingUsername ?? "").trim());
     if ((params.localUsername ?? "").trim()) q.set("local_username", (params.localUsername ?? "").trim());
     if (params.unregisteredOnly) q.set("unregistered_only", "1");
+    if (params.includeRecords === false) q.set("include_records", "0");
+    if ((params.from ?? "").trim()) q.set("from", (params.from ?? "").trim());
+    if ((params.to ?? "").trim()) q.set("to", (params.to ?? "").trim());
     q.set("limit", String(params.limit));
     return await this.getJson(`/api/admin/usage?${q.toString()}`, this.adminHeaders());
   }
@@ -1950,8 +1978,11 @@ export class ApiClient {
     return await this.getJson(`/api/admin/usage/range-estimate?${q.toString()}`, this.adminHeaders());
   }
 
-  async adminUsageRetentionGet(): Promise<UsageRetentionStatus> {
-    return await this.getJson("/api/admin/usage/retention", this.adminHeaders());
+  async adminUsageRetentionGet(previewDays?: number): Promise<UsageRetentionStatus> {
+    const q = new URLSearchParams();
+    if (Number.isFinite(previewDays) && Number(previewDays) >= 0) q.set("preview_days", String(Math.round(Number(previewDays))));
+    const suffix = q.toString() ? `?${q.toString()}` : "";
+    return await this.getJson(`/api/admin/usage/retention${suffix}`, this.adminHeaders());
   }
 
   async adminUsageRetentionSet(payload: { retention_days: number }): Promise<UsageRetentionStatus> {

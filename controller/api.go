@@ -6803,17 +6803,32 @@ func (s *Server) handleAdminUsage(c *gin.Context) {
 			limit = n
 		}
 	}
-	records, err := s.store.ListUsageAdmin(c.Request.Context(), billingUsername, localUsername, unregisteredOnly, limit)
+	from, hasFrom, to, hasTo, err := parseUsageRange(c.Query("from"), c.Query("to"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	// 概览只需要按账号汇总的结果；原始采样按账号下钻时再单独拉取，
+	// 避免为了一张看不到的列表扫描整个区间。
+	records := make([]UsageRecord, 0)
+	if strings.TrimSpace(c.Query("include_records")) != "0" {
+		records, err = s.store.ListUsageAdmin(c.Request.Context(), billingUsername, localUsername, unregisteredOnly, hasFrom, from, hasTo, to, limit)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+	}
+	auditCases, err := s.store.ListProcessAuditCases(c.Request.Context(), billingUsername, localUsername, unregisteredOnly, hasFrom, from, hasTo, to, 5000)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	killRecords, err := s.store.ListProcessKillRecordsAdmin(c.Request.Context(), billingUsername, localUsername, unregisteredOnly, limit)
+	killRecords, err := s.store.ListProcessKillRecordsAdmin(c.Request.Context(), billingUsername, localUsername, unregisteredOnly, hasFrom, from, hasTo, to, 5000)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"records": records, "kill_records": killRecords})
+	c.JSON(http.StatusOK, gin.H{"records": records, "kill_records": killRecords, "audit_cases": auditCases})
 }
 
 func (s *Server) handleAdminStatsUsers(c *gin.Context) {
@@ -9495,6 +9510,52 @@ func usageRetentionResp(cfg UsageRetentionSettings) gin.H {
 	return out
 }
 
+// usageRollingRetentionCutoff returns the inclusive upper bound of records to
+// delete. A retention of N days keeps the exact trailing N*24-hour window; the
+// nanosecond subtraction preserves a record exactly on the boundary.
+func usageRollingRetentionCutoff(now time.Time, retentionDays int) (time.Time, bool) {
+	if retentionDays <= 0 {
+		return time.Time{}, false
+	}
+	now = inBeijing(now)
+	return now.AddDate(0, 0, -retentionDays).Add(-time.Nanosecond), true
+}
+
+func (s *Server) usageRetentionStatusResp(ctx context.Context, cfg UsageRetentionSettings, previewDays int) (gin.H, error) {
+	out := usageRetentionResp(cfg)
+	stats, err := s.store.GetUsageRecordStorageStats(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out["current_records"] = stats.Records
+	if stats.OldestAt != nil {
+		out["oldest_record_at"] = formatRFC3339InBeijing(*stats.OldestAt)
+	}
+	if stats.NewestAt != nil {
+		out["newest_record_at"] = formatRFC3339InBeijing(*stats.NewestAt)
+	}
+	if previewDays < 0 {
+		previewDays = cfg.RetentionDays
+	}
+	out["preview_retention_days"] = previewDays
+	cutoff, enabled := usageRollingRetentionCutoff(nowInBeijing(), previewDays)
+	if !enabled {
+		out["preview_delete_records"] = int64(0)
+		return out, nil
+	}
+	records, estimatedCSVBytes, estimatedDBBytes, err := s.store.EstimateUsageRange(
+		ctx, "", "", false, false, time.Time{}, true, cutoff,
+	)
+	if err != nil {
+		return nil, err
+	}
+	out["preview_cutoff"] = formatRFC3339InBeijing(cutoff)
+	out["preview_delete_records"] = records
+	out["preview_estimated_csv_bytes"] = estimatedCSVBytes
+	out["preview_estimated_db_bytes"] = estimatedDBBytes
+	return out, nil
+}
+
 type adminUsageRetentionSetReq struct {
 	RetentionDays int `json:"retention_days"`
 }
@@ -9505,7 +9566,21 @@ func (s *Server) handleAdminUsageRetentionGet(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, usageRetentionResp(cfg))
+	previewDays := -1
+	if raw := strings.TrimSpace(c.Query("preview_days")); raw != "" {
+		value, convErr := strconv.Atoi(raw)
+		if convErr != nil || value < 0 || value > 3650 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "preview_days 需在 0-3650 天之间"})
+			return
+		}
+		previewDays = value
+	}
+	response, err := s.usageRetentionStatusResp(c.Request.Context(), cfg, previewDays)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 func (s *Server) handleAdminUsageRetentionSet(c *gin.Context) {
@@ -9527,7 +9602,12 @@ func (s *Server) handleAdminUsageRetentionSet(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, usageRetentionResp(cfg))
+	response, err := s.usageRetentionStatusResp(c.Request.Context(), cfg, req.RetentionDays)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 func (s *Server) runUsageDeleteWithRecord(
@@ -9596,15 +9676,8 @@ func (s *Server) runUsageAutoDeleteOnce(ctx context.Context) error {
 	if cfg.RetentionDays <= 0 {
 		return nil
 	}
-	now := nowInBeijing()
-	if cfg.LastDeletedAt != nil && !cfg.LastDeletedAt.IsZero() && strings.EqualFold(strings.TrimSpace(cfg.LastDeletedMode), "auto") {
-		if inBeijing(*cfg.LastDeletedAt).Format("2006-01-02") == now.Format("2006-01-02") {
-			return nil
-		}
-	}
-	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, beijingLocation)
-	cutoff := dayStart.AddDate(0, 0, -cfg.RetentionDays).Add(-time.Nanosecond)
-	if cutoff.IsZero() {
+	cutoff, enabled := usageRollingRetentionCutoff(nowInBeijing(), cfg.RetentionDays)
+	if !enabled {
 		return nil
 	}
 	_, deleted, estimatedCSVBytes, estimatedDBBytes, err := s.runUsageDeleteWithRecord(

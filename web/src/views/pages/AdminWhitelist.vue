@@ -122,7 +122,7 @@
       <el-form-item><el-button @click="reload(true)">查询</el-button></el-form-item>
     </el-form>
 
-    <el-table :data="currentRows" stripe>
+    <el-table max-height="var(--ops-table-max-height)" :data="currentRows" stripe>
       <el-table-column label="节点编号" width="120">
         <template #default="{ row }">{{ displayNodeID(row) }}</template>
       </el-table-column>

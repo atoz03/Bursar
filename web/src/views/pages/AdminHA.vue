@@ -195,7 +195,7 @@
     </el-form>
 
     <el-divider>同步日志</el-divider>
-    <el-table :data="syncRuns" border stripe>
+    <el-table max-height="var(--ops-table-max-height)" :data="syncRuns" border stripe>
       <el-table-column prop="run_id" label="ID" width="80" />
       <el-table-column prop="trigger_mode" label="触发方式" width="120" />
       <el-table-column prop="direction" label="方向" width="170">

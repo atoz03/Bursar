@@ -86,7 +86,7 @@
       <div class="tips">提升后，用户仍是同一平台账号，只是权限升级；可随时“取消高级”恢复普通用户。</div>
     </el-card>
 
-    <el-table :data="rows" stripe>
+    <el-table max-height="var(--ops-table-max-height)" :data="rows" stripe>
       <el-table-column prop="username" label="用户名" width="170" />
       <el-table-column label="来源" width="140">
         <template #default="{ row }">{{ row.is_platform_user ? "平台用户提升" : "独立高级账号" }}</template>

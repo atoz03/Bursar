@@ -175,6 +175,26 @@ type ProcessKillRecord struct {
 	Timestamp       time.Time `json:"timestamp"`
 }
 
+// ProcessAuditCase is an audit-oriented rollup of process samples. Raw usage
+// rows are intentionally kept as evidence, while this shape gives operators a
+// stable subject to review instead of forcing them to interpret a sample feed.
+type ProcessAuditCase struct {
+	Username          string    `json:"username"`
+	BillingUsername   string    `json:"billing_username"`
+	LocalUsername     string    `json:"local_username"`
+	Registered        bool      `json:"registered"`
+	Nodes             string    `json:"nodes"`
+	NodeCount         int       `json:"node_count"`
+	RecordCount       int64     `json:"record_count"`
+	DistinctProcesses int64     `json:"distinct_processes"`
+	GPURecords        int64     `json:"gpu_records"`
+	PeakCPUPercent    float64   `json:"peak_cpu_percent"`
+	PeakMemoryMB      float64   `json:"peak_memory_mb"`
+	TotalCost         float64   `json:"total_cost"`
+	FirstSeenAt       time.Time `json:"first_seen_at"`
+	LastSeenAt        time.Time `json:"last_seen_at"`
+}
+
 type NodeStatus struct {
 	NodeID                      string                    `json:"node_id"`
 	LastSeenAt                  time.Time                 `json:"last_seen_at"`
@@ -1039,4 +1059,10 @@ type UsageRetentionSettings struct {
 	LastDeletedRecords int64      `json:"last_deleted_records"`
 	LastDeletedMode    string     `json:"last_deleted_mode,omitempty"`
 	LastDeletedBy      string     `json:"last_deleted_by,omitempty"`
+}
+
+type UsageRecordStorageStats struct {
+	Records  int64
+	OldestAt *time.Time
+	NewestAt *time.Time
 }

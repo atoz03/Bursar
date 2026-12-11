@@ -366,7 +366,7 @@
         <span class="mini">仅在打开时加载，不影响开通页面速度。</span>
         <el-button size="small" :loading="provisionLogsLoading" @click="reloadProvisionLogs">刷新</el-button>
       </div>
-      <el-table v-loading="provisionLogsLoading" :data="provisionLogs" stripe size="small" max-height="calc(100vh - 170px)" empty-text="暂无开通记录">
+      <el-table v-loading="provisionLogsLoading" :data="provisionLogs" stripe size="small" max-height="var(--ops-table-max-height)" empty-text="暂无开通记录">
         <el-table-column label="开通时间" min-width="172" align="left" header-align="left">
           <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
         </el-table-column>
@@ -388,7 +388,7 @@
       <div class="head-actions mb">
         <el-button size="small" :loading="openRejectHistoryLoading" @click="reloadOpenRejectHistory">刷新</el-button>
       </div>
-      <el-table :data="openRejectHistoryRows" stripe size="small" max-height="460" empty-text="暂无驳回记录">
+      <el-table :data="openRejectHistoryRows" stripe size="small" max-height="var(--ops-table-max-height-compact)" empty-text="暂无驳回记录">
         <el-table-column prop="request_id" label="申请ID" width="90" />
         <el-table-column label="类型" width="110">
           <template #default="{ row }">

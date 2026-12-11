@@ -13,9 +13,6 @@
       </div>
       <div class="ops-hero-actions">
         <span v-if="lastSyncedAt" class="ops-sync-meta">更新于 {{ lastSyncedAt }}</span>
-        <el-button v-if="authState.role === 'admin'" plain @click="openRetentionTools">
-          <el-icon><Delete /></el-icon>数据工具
-        </el-button>
         <el-button v-if="authState.role === 'admin'" plain :loading="exporting" :disabled="rangeDirty" @click="exportRangeCSV">
           <el-icon><Download /></el-icon>导出当前区间
         </el-button>
@@ -143,7 +140,7 @@
         </div>
       </header>
       <div class="table-wrap">
-        <el-table :data="pagedUserRows" stripe table-layout="auto" v-loading="loading" empty-text="当前条件下暂无用户">
+        <el-table max-height="var(--ops-table-max-height)" :data="pagedUserRows" stripe table-layout="auto" v-loading="loading" empty-text="当前条件下暂无用户">
           <el-table-column label="平台账号" min-width="150">
             <template #default="{ row }">
               <el-button class="user-link" link @click="openUserDrawer(row.platform_username)">{{ row.platform_username }}</el-button>
@@ -171,7 +168,7 @@
         <el-input v-model="pointsKeyword" clearable placeholder="搜索平台账号" class="keyword-input" />
       </header>
       <div class="table-wrap">
-        <el-table :data="filteredRechargeRows" stripe table-layout="auto" empty-text="当前区间暂无积分变动">
+        <el-table max-height="var(--ops-table-max-height)" :data="filteredRechargeRows" stripe table-layout="auto" empty-text="当前区间暂无积分变动">
           <el-table-column label="平台账号" min-width="150"><template #default="{ row }"><el-button class="user-link" link @click="openUserDrawer(row.username)">{{ row.username }}</el-button></template></el-table-column>
           <el-table-column label="发放" min-width="126"><template #default="{ row }"><span class="points-positive">+{{ fmt2(row.increase_total) }}</span><small class="cell-note">{{ row.increase_count }} 次</small></template></el-table-column>
           <el-table-column label="扣减" min-width="126"><template #default="{ row }"><span class="points-negative">-{{ fmt2(row.decrease_total) }}</span><small class="cell-note">{{ row.decrease_count }} 次</small></template></el-table-column>
@@ -203,7 +200,7 @@
         <span>消耗 <b>{{ fmt2(monthlyTotalCost) }}</b> 积分</span>
       </div>
       <div class="table-wrap">
-        <el-table :data="pagedMonthlyRows" stripe table-layout="auto" v-loading="monthlyLoading" empty-text="该自然月暂无用户数据">
+        <el-table max-height="var(--ops-table-max-height)" :data="pagedMonthlyRows" stripe table-layout="auto" v-loading="monthlyLoading" empty-text="该自然月暂无用户数据">
           <el-table-column prop="month" label="月份" width="100" />
           <el-table-column label="平台账号" min-width="140"><template #default="{ row }"><el-button class="user-link" link @click="openUserDrawer(row.username)">{{ row.username }}</el-button></template></el-table-column>
           <el-table-column label="状态" width="92"><template #default="{ row }"><el-tag size="small" :type="row.usage_records > 0 ? 'success' : 'info'">{{ row.usage_records > 0 ? '有使用' : '无使用' }}</el-tag></template></el-table-column>
@@ -227,7 +224,7 @@
       </div>
       <div class="drawer-actions" v-if="canOpenProfile"><el-button plain @click="openSelectedProfile">查看账号资料</el-button></div>
       <div class="table-wrap">
-        <el-table :data="nodeRows" stripe table-layout="auto" v-loading="nodeLoading" empty-text="该区间无节点使用记录">
+        <el-table max-height="var(--ops-table-max-height)" :data="nodeRows" stripe table-layout="auto" v-loading="nodeLoading" empty-text="该区间无节点使用记录">
           <el-table-column prop="node_id" label="节点" min-width="90" />
           <el-table-column prop="gpu_model" label="GPU" min-width="160" />
           <el-table-column prop="gpu_count" label="卡数" width="68" />
@@ -239,46 +236,20 @@
       </div>
     </el-drawer>
 
-    <el-drawer v-if="authState.role === 'admin'" v-model="retentionVisible" title="数据留存与删除" size="760px" destroy-on-close class="glass-drawer">
-      <div v-loading="retentionLoading" class="retention-drawer-content">
-        <el-form inline>
-          <el-form-item label="自动删除保留天数"><el-input-number v-model="retentionDaysDraft" :min="0" :max="3650" :step="1" :precision="0" /></el-form-item>
-          <el-form-item><el-button type="primary" :loading="retentionSaving" @click="saveRetentionDays">保存设置</el-button></el-form-item>
-          <el-form-item><span class="retention-tip">0 表示关闭自动删除。</span></el-form-item>
-        </el-form>
-        <div class="retention-meta">
-          <span>上次删除：{{ retentionStatus?.last_deleted_at ? tableTimeFormatter(null, null, retentionStatus.last_deleted_at) : '暂无' }}</span>
-          <span>模式：{{ retentionModeText(retentionStatus?.last_deleted_mode) }}</span>
-          <span>删除 {{ Number(retentionStatus?.last_deleted_records || 0) }} 条</span>
-        </div>
-        <el-form inline class="delete-form">
-          <el-form-item label="立即删除区间">
-            <el-date-picker v-model="deleteRangeDays" type="daterange" value-format="YYYY-MM-DD" range-separator="至" start-placeholder="开始日期" end-placeholder="结束日期" :disabled-date="usageDeleteDisabledDate" @change="onDeleteRangeChange" />
-          </el-form-item>
-          <el-form-item><el-button :loading="deleteRangeEstimating" :disabled="!canDeleteRangeAction" @click="estimateDeleteRange">估算大小</el-button></el-form-item>
-          <el-form-item><el-button type="danger" plain :loading="deleteRangeDeleting" :disabled="!canDeleteRangeAction" @click="deleteRangeNow">立即删除</el-button></el-form-item>
-        </el-form>
-        <el-alert v-if="availableUsageDaysLoaded" type="info" :closable="false" show-icon :title="`有记录日期 ${availableUsageDays.length} 天；无记录日期不可选`" />
-        <el-alert v-if="deleteRangeEstimate" class="estimate-alert" type="warning" :closable="false" show-icon :title="`删除估算：${deleteRangeEstimate.records} 条，CSV约 ${bytesText(deleteRangeEstimate.estimated_csv_bytes)}，数据库约 ${bytesText(deleteRangeEstimate.estimated_db_bytes)}`" />
-      </div>
-    </el-drawer>
-
     <PlatformUserDetailDialog v-model="profileVisible" :username="selectedProfileUsername" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
-import { ElMessage, ElMessageBox } from "element-plus";
-import { Coin, DataBoard, Delete, Download, Refresh } from "@element-plus/icons-vue";
+import { ElMessage } from "element-plus";
+import { Coin, DataBoard, Download, Refresh } from "@element-plus/icons-vue";
 import type {
   PlatformUsageNodeDetail,
   PlatformUsageUserSummary,
   RechargeSummary,
   UsageDailyOverview,
-  UsageDayStat,
   UsageMonthlySummary,
-  UsageRetentionStatus,
 } from "../../lib/api";
 import { ApiClient } from "../../lib/api";
 import { settingsState } from "../../lib/settingsStore";
@@ -326,18 +297,6 @@ const nodeLoading = ref(false);
 let nodeLoadSeq = 0;
 const profileVisible = ref(false);
 const selectedProfileUsername = ref("");
-
-const retentionVisible = ref(false);
-const retentionLoading = ref(false);
-const retentionDaysDraft = ref(0);
-const retentionStatus = ref<UsageRetentionStatus | null>(null);
-const retentionSaving = ref(false);
-const deleteRangeDays = ref<string[]>([]);
-const deleteRangeEstimating = ref(false);
-const deleteRangeDeleting = ref(false);
-const deleteRangeEstimate = ref<{ records: number; estimated_csv_bytes: number; estimated_db_bytes: number } | null>(null);
-const availableUsageDays = ref<UsageDayStat[]>([]);
-const availableUsageDaysLoaded = ref(false);
 
 const quickRangeOptions = [
   { label: "7 天", days: 7 },
@@ -396,8 +355,6 @@ const trendTotalText = computed(() => trendMetric.value === "cost" ? fmt2(trendT
 const trendAverageText = computed(() => trendMetric.value === "cost" ? fmt2(trendAverage.value) : `${trendAverage.value.toFixed(1)} 人`);
 const trendPeakText = computed(() => trendMetric.value === "cost" ? fmt2(trendMax.value) : `${Math.round(trendMax.value)} 人`);
 
-const availableUsageDaySet = computed(() => new Set(availableUsageDays.value.map((row) => String(row.date || "").trim()).filter(Boolean)));
-const canDeleteRangeAction = computed(() => authState.role === "admin" && deleteRangeDays.value.length === 2 && !!deleteRangeDays.value[0] && !!deleteRangeDays.value[1]);
 
 function apiClient(): ApiClient { return new ApiClient(settingsState.baseUrl, { csrfToken: authState.csrfToken }); }
 function fmt2(value: number): string { return Number(value || 0).toFixed(2); }
@@ -569,73 +526,6 @@ async function exportRangeCSV(): Promise<void> {
   finally { exporting.value = false; }
 }
 
-function bytesText(value: number): string {
-  const size = Number(value || 0);
-  if (size < 1024) return `${size} B`;
-  if (size < 1024 ** 2) return `${(size / 1024).toFixed(2)} KB`;
-  if (size < 1024 ** 3) return `${(size / 1024 ** 2).toFixed(2)} MB`;
-  return `${(size / 1024 ** 3).toFixed(2)} GB`;
-}
-function retentionModeText(value?: string): string { return value === "auto" ? "自动" : value === "manual" ? "手动" : "-"; }
-function applyRetentionStatus(response: UsageRetentionStatus): void {
-  retentionStatus.value = response;
-  retentionDaysDraft.value = Math.min(3650, Math.max(0, Math.round(Number(response?.retention_days || 0))));
-}
-async function refreshRetentionStatus(client = apiClient()): Promise<void> { if (authState.role === "admin") applyRetentionStatus(await client.adminUsageRetentionGet()); }
-async function refreshUsageDayStats(client = apiClient(), force = false): Promise<void> {
-  if (authState.role !== "admin" || (availableUsageDaysLoaded.value && !force)) return;
-  const response = await client.adminUsageDays({});
-  availableUsageDays.value = response.days ?? [];
-  availableUsageDaysLoaded.value = true;
-}
-async function openRetentionTools(): Promise<void> {
-  if (authState.role !== "admin") return;
-  retentionVisible.value = true;
-  retentionLoading.value = true;
-  try { const client = apiClient(); await Promise.all([refreshRetentionStatus(client), refreshUsageDayStats(client)]); }
-  catch (e: any) { error.value = e?.message ?? String(e); }
-  finally { retentionLoading.value = false; }
-}
-async function saveRetentionDays(): Promise<void> {
-  retentionSaving.value = true;
-  try {
-    const days = Math.min(3650, Math.max(0, Math.round(Number(retentionDaysDraft.value || 0))));
-    applyRetentionStatus(await apiClient().adminUsageRetentionSet({ retention_days: days }));
-    ElMessage.success(days ? `已设置保留 ${days} 天` : "已关闭自动删除");
-  } catch (e: any) { error.value = e?.message ?? String(e); }
-  finally { retentionSaving.value = false; }
-}
-function getDeleteRangeSafe(): [string, string] {
-  if (deleteRangeDays.value.length !== 2) throw new Error("请先选择完整删除区间");
-  const safe = normalizeRange(deleteRangeDays.value);
-  deleteRangeDays.value = [...safe];
-  return safe;
-}
-function usageDeleteDisabledDate(date: Date): boolean { return disableFutureDate(date) || (availableUsageDaysLoaded.value && !availableUsageDaySet.value.has(formatServerDate(date))); }
-function onDeleteRangeChange(): void { deleteRangeEstimate.value = null; }
-async function estimateDeleteRange(): Promise<void> {
-  if (!canDeleteRangeAction.value) return;
-  deleteRangeEstimating.value = true;
-  try {
-    const [from, to] = getDeleteRangeSafe();
-    const response = await apiClient().adminUsageRangeEstimate({ from, to });
-    deleteRangeEstimate.value = { records: Number(response.records || 0), estimated_csv_bytes: Number(response.estimated_csv_bytes || 0), estimated_db_bytes: Number(response.estimated_db_bytes || 0) };
-  } catch (e: any) { error.value = e?.message ?? String(e); }
-  finally { deleteRangeEstimating.value = false; }
-}
-async function deleteRangeNow(): Promise<void> {
-  if (!canDeleteRangeAction.value) return;
-  deleteRangeDeleting.value = true;
-  try {
-    const [from, to] = getDeleteRangeSafe();
-    await ElMessageBox.confirm(`将删除 ${from} 至 ${to} 的全部使用记录，此操作不可恢复。`, "确认删除", { type: "warning", confirmButtonText: "确认删除", cancelButtonText: "取消" });
-    const client = apiClient();
-    const response = await client.adminUsageDeleteRange({ from, to, confirm: true });
-    ElMessage.success(`删除完成：${response.deleted_records} 条记录`);
-    await Promise.all([refreshRetentionStatus(client), refreshUsageDayStats(client, true), loadDashboard(true)]);
-  } catch (e: any) { if (String(e?.message || "") !== "cancel") error.value = e?.message ?? String(e); }
-  finally { deleteRangeDeleting.value = false; }
-}
 
 watch([userKeyword, userActivityFilter, userPageSize], () => { userPage.value = 1; });
 watch([monthlyKeyword, monthlyUsageFilter, monthlyPageSize], () => { monthlyPage.value = 1; });
@@ -707,10 +597,6 @@ onMounted(() => { void loadDashboard(true); });
 .drawer-metrics span { color: #94a3b8; font-size: 9px; }
 .drawer-metrics b { margin-top: 4px; color: #334155; font-size: 16px; }
 .drawer-actions { display: flex; justify-content: flex-end; margin-bottom: 8px; }
-.retention-tip { color: #64748b; font-size: 12px; }
-.retention-meta { display: flex; flex-wrap: wrap; gap: 10px 18px; margin-bottom: 10px; color: #64748b; font-size: 12px; }
-.delete-form { margin-top: 12px; }
-.estimate-alert { margin-top: 10px; }
 
 @media (max-width: 1100px) {
   .range-panel { grid-template-columns: 1fr; }

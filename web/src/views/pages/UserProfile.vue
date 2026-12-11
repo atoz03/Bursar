@@ -64,7 +64,7 @@
 
       <el-divider class="user-fun-divider" />
       <h3 class="record-title">关键信息变更申请记录</h3>
-      <el-table :data="requests" stripe>
+      <el-table max-height="var(--ops-table-max-height)" :data="requests" stripe>
         <el-table-column prop="request_id" label="ID" width="90" />
         <el-table-column prop="status" label="状态" width="120" />
         <el-table-column prop="old_username" label="原用户名" width="130" />

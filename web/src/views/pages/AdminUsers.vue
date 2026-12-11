@@ -58,7 +58,7 @@
         class="mb"
       />
 
-      <el-table :data="filteredRows" stripe height="520" empty-text="暂无数据" @sort-change="onAdminUserSortChange">
+      <el-table :data="filteredRows" stripe max-height="var(--ops-table-max-height)" empty-text="暂无数据" @sort-change="onAdminUserSortChange">
         <el-table-column type="expand">
           <template #default="{ row }">
             <div class="expand-wrap">

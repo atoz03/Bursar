@@ -53,7 +53,7 @@
         </el-form-item>
       </el-form>
 
-      <el-table :data="filteredRecords" stripe height="520">
+      <el-table :data="filteredRecords" stripe max-height="var(--ops-table-max-height)">
         <el-table-column prop="timestamp" label="时间" width="190" :formatter="tableTimeFormatter" />
         <el-table-column prop="node_id" label="节点" width="120" />
         <el-table-column prop="local_username" label="节点账号" width="160" />
