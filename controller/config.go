@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -85,6 +86,96 @@ type Config struct {
 	// NFS 共享工作目录（控制器本机直接管理服务端真实路径，避免计算节点 NFS root_squash 导致 mkdir/chown 失败）
 	SharedNodeRoot    string `yaml:"shared_node_root"`
 	SharedClusterRoot string `yaml:"shared_cluster_root"`
+
+	// MetricsMaxReportAgeHours：/api/metrics 以 422 拒收上报时间早于该小时数的报告（含补报）。
+	// 未配置时为 168（7 天）；0 表示不限制（仅在 telemetry_retention_days=0 时允许）。
+	// metric_reports 只保留 telemetry_retention_days 天，更早的报告已无法按 report_id 去重，必须拒收。
+	MetricsMaxReportAgeHours *int `yaml:"metrics_max_report_age_hours"`
+	// TelemetryRetentionDays：node_runtime_snapshots 与 metric_reports 的保留天数，每天定时分批清理。
+	// 未配置时为 30；0 表示不清理。
+	TelemetryRetentionDays *int `yaml:"telemetry_retention_days"`
+	// TelemetryPruneTime：每日清理时间（北京时间 HH:MM），默认 04:30。
+	// 不允许落在 02:00–03:59：每日备份从 02:00 开始，03:00 有主备同步窗口。
+	TelemetryPruneTime string `yaml:"telemetry_prune_time"`
+	// TelemetryPruneBatchSize：每批删除的行数，默认 5000。
+	TelemetryPruneBatchSize int `yaml:"telemetry_prune_batch_size"`
+}
+
+const (
+	defaultMetricsMaxReportAgeHours = 7 * 24
+	defaultTelemetryRetentionDays   = 30
+	defaultTelemetryPruneTime       = "04:30"
+	defaultTelemetryPruneBatchSize  = 5000
+)
+
+// metricsMaxReportAge 返回 /api/metrics 接受的最大上报时间差；0 表示不限制。
+func (c Config) metricsMaxReportAge() time.Duration {
+	hours := defaultMetricsMaxReportAgeHours
+	if c.MetricsMaxReportAgeHours != nil {
+		hours = *c.MetricsMaxReportAgeHours
+	}
+	if hours <= 0 {
+		return 0
+	}
+	return time.Duration(hours) * time.Hour
+}
+
+// telemetryRetentionDays 返回遥测表保留天数；0 表示不清理。
+func (c Config) telemetryRetentionDays() int {
+	if c.TelemetryRetentionDays == nil {
+		return defaultTelemetryRetentionDays
+	}
+	return max(*c.TelemetryRetentionDays, 0)
+}
+
+func (c Config) telemetryPruneBatchSize() int {
+	if c.TelemetryPruneBatchSize <= 0 {
+		return defaultTelemetryPruneBatchSize
+	}
+	return c.TelemetryPruneBatchSize
+}
+
+// telemetryPruneClock 解析每日清理时间（北京时间）。
+func (c Config) telemetryPruneClock() (int, int, error) {
+	raw := strings.TrimSpace(c.TelemetryPruneTime)
+	if raw == "" {
+		raw = defaultTelemetryPruneTime
+	}
+	t, err := time.Parse("15:04", raw)
+	if err != nil {
+		return 0, 0, fmt.Errorf("telemetry_prune_time 必须是 HH:MM：%q", raw)
+	}
+	return t.Hour(), t.Minute(), nil
+}
+
+func (c *Config) validateTelemetryRetention() error {
+	if c.MetricsMaxReportAgeHours != nil && *c.MetricsMaxReportAgeHours < 0 {
+		return errors.New("metrics_max_report_age_hours 不能为负数（0 表示不限制）")
+	}
+	if c.TelemetryRetentionDays != nil && *c.TelemetryRetentionDays < 0 {
+		return errors.New("telemetry_retention_days 不能为负数（0 表示不清理）")
+	}
+	if days := c.telemetryRetentionDays(); days > 0 {
+		maxAge := c.metricsMaxReportAge()
+		if maxAge <= 0 {
+			return errors.New("启用 telemetry_retention_days 时必须限制 metrics_max_report_age_hours，否则已清理的 metric_reports 无法再去重补报")
+		}
+		// 至少留一天余量：拒收线必须早于清理线。
+		if maxAge > time.Duration(days-1)*24*time.Hour {
+			return fmt.Errorf("metrics_max_report_age_hours（%d 小时）必须比 telemetry_retention_days（%d 天）至少短 1 天", int(maxAge/time.Hour), days)
+		}
+	}
+	hour, _, err := c.telemetryPruneClock()
+	if err != nil {
+		return err
+	}
+	if hour == 2 || hour == 3 {
+		return errors.New("telemetry_prune_time 不能落在 02:00–03:59（02:00 起的每日备份、03:00 主备同步窗口）")
+	}
+	if c.TelemetryPruneBatchSize < 0 || c.TelemetryPruneBatchSize > 100000 {
+		return errors.New("telemetry_prune_batch_size 必须在 [0, 100000]（0 表示默认 5000）")
+	}
+	return nil
 }
 
 func (c *Config) Validate() error {
@@ -213,6 +304,9 @@ func (c *Config) Validate() error {
 	}
 	if strings.TrimSpace(c.SharedClusterRoot) == "" {
 		c.SharedClusterRoot = filepath.FromSlash("/srv/gpu-ops/cluster")
+	}
+	if err := c.validateTelemetryRetention(); err != nil {
+		return err
 	}
 	return nil
 }

@@ -14932,7 +14932,7 @@ WHERE username=$1`, r.OldUsername, r.NewUsername, strings.ToLower(r.NewEmail), r
 			if _, err := tx.ExecContext(ctx, `UPDATE usage_records SET username=$2 WHERE username=$1`, r.OldUsername, r.NewUsername); err != nil {
 				return ProfileChangeRequest{}, err
 			}
-			if err := rebuildUsageDailySummariesForUsernameTx(ctx, tx, r.OldUsername, r.NewUsername); err != nil {
+			if err := mergeUsageDailySummariesForUsernameTx(ctx, tx, r.OldUsername, r.NewUsername); err != nil {
 				return ProfileChangeRequest{}, err
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE recharge_records SET username=$2 WHERE username=$1`, r.OldUsername, r.NewUsername); err != nil {
@@ -15653,6 +15653,12 @@ FROM usage_records ur
 	return records, estimatedCSVBytes, estimatedDBBytes, nil
 }
 
+// DeleteUsageRange 删除 usage_records 中的原始用量记录。
+//
+// usage_daily_summaries 永久保留：
+//   - keepSummaries=true（按保留天数自动清理原始记录）：只删原始记录，日汇总原样保留；
+//   - keepSummaries=false（管理员手动删除某段用量）：从受影响的日汇总里精确减去被删记录的量，
+//     不按剩余原始记录重建，因此早已清理掉原始记录的日期不会被清空。
 func (s *Store) DeleteUsageRange(
 	ctx context.Context,
 	billingUsername string,
@@ -15662,6 +15668,7 @@ func (s *Store) DeleteUsageRange(
 	from time.Time,
 	hasTo bool,
 	to time.Time,
+	keepSummaries bool,
 ) (int64, error) {
 	args := make([]any, 0, 8)
 	addArg := func(v any) string {
@@ -15678,19 +15685,24 @@ func (s *Store) DeleteUsageRange(
 	if len(conds) == 0 {
 		return 0, errors.New("删除范围为空，至少需要日期范围")
 	}
-	query := `
-WITH deleted AS (
-  DELETE FROM usage_records ur
-  WHERE ` + strings.Join(conds, " AND ") + `
-  RETURNING 1
-)
-SELECT COUNT(1) FROM deleted`
+	where := strings.Join(conds, " AND ")
 	var deleted int64
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
-		if err := tx.QueryRowContext(ctx, query, args...).Scan(&deleted); err != nil {
+		if keepSummaries {
+			return tx.QueryRowContext(ctx, `
+WITH deleted AS (
+  DELETE FROM usage_records ur
+  WHERE `+where+`
+  RETURNING 1
+)
+SELECT COUNT(1) FROM deleted`, args...).Scan(&deleted)
+		}
+		if err := tx.QueryRowContext(ctx, usageDeleteSubtractSummariesSQL(where), args...).Scan(&deleted); err != nil {
 			return err
 		}
-		return rebuildUsageDailySummariesRangeTx(ctx, tx, hasFrom, from, hasTo, to)
+		// 被减到 0 条记录的日汇总已没有任何用量，删除。
+		_, err := tx.ExecContext(ctx, `DELETE FROM usage_daily_summaries WHERE usage_records <= 0`)
+		return err
 	})
 	if err != nil {
 		return 0, err
@@ -15698,72 +15710,84 @@ SELECT COUNT(1) FROM deleted`
 	return deleted, nil
 }
 
-func usageDailySummaryInsertSQL(whereClause string) string {
+// usageDeleteSubtractSummariesSQL 删除命中的原始记录，并按（日期, 节点, 计费账号）从日汇总中减去它们的量。
+// 活跃秒数按节点当前上报间隔估算（原始记录里没有保存当时的上报间隔）。
+func usageDeleteSubtractSummariesSQL(where string) string {
 	return `
+WITH deleted AS (
+  DELETE FROM usage_records ur
+  WHERE ` + where + `
+  RETURNING ur.timestamp, ur.node_id, ur.username, ur.gpu_count, ur.cpu_percent, ur.memory_mb, ur.cost
+), agg AS (
+  SELECT
+    d.timestamp::date AS usage_date,
+    d.node_id,
+    d.username,
+    COUNT(1) AS usage_records,
+    SUM(CASE WHEN d.gpu_count > 0 THEN 1 ELSE 0 END) AS gpu_process_records,
+    SUM(CASE WHEN d.gpu_count = 0 THEN 1 ELSE 0 END) AS cpu_process_records,
+    SUM(CASE WHEN d.cpu_percent > 0 THEN GREATEST(COALESCE(n.interval_seconds, 1), 1) ELSE 0 END) AS cpu_active_seconds,
+    SUM(CASE WHEN d.gpu_count > 0 THEN GREATEST(COALESCE(n.interval_seconds, 1), 1) ELSE 0 END) AS gpu_active_seconds,
+    COALESCE(SUM(d.cpu_percent), 0) AS total_cpu_percent,
+    COALESCE(SUM(d.memory_mb), 0) AS total_memory_mb,
+    COALESCE(SUM(CASE WHEN d.gpu_count = 0 THEN d.cost ELSE 0 END), 0) AS cpu_cost,
+    COALESCE(SUM(CASE WHEN d.gpu_count > 0 THEN d.cost ELSE 0 END), 0) AS gpu_cost,
+    COALESCE(SUM(d.cost), 0) AS total_cost
+  FROM deleted d
+  LEFT JOIN nodes n ON n.node_id = d.node_id
+  GROUP BY d.timestamp::date, d.node_id, d.username
+), updated AS (
+  UPDATE usage_daily_summaries s
+  SET usage_records = s.usage_records - a.usage_records,
+      gpu_process_records = GREATEST(s.gpu_process_records - a.gpu_process_records, 0),
+      cpu_process_records = GREATEST(s.cpu_process_records - a.cpu_process_records, 0),
+      cpu_active_seconds = GREATEST(s.cpu_active_seconds - a.cpu_active_seconds, 0),
+      gpu_active_seconds = GREATEST(s.gpu_active_seconds - a.gpu_active_seconds, 0),
+      total_cpu_percent = GREATEST(s.total_cpu_percent - a.total_cpu_percent, 0),
+      total_memory_mb = GREATEST(s.total_memory_mb - a.total_memory_mb, 0),
+      cpu_cost = GREATEST(s.cpu_cost - a.cpu_cost, 0),
+      gpu_cost = GREATEST(s.gpu_cost - a.gpu_cost, 0),
+      total_cost = GREATEST(s.total_cost - a.total_cost, 0)
+  FROM agg a
+  WHERE s.usage_date = a.usage_date AND s.node_id = a.node_id AND s.username = a.username
+  RETURNING 1
+)
+SELECT COALESCE(SUM(usage_records), 0)::bigint FROM agg`
+}
+
+// mergeUsageDailySummariesForUsernameTx 在改名时把旧用户名的日汇总并入新用户名。
+// 日汇总永久保留，原始记录只保留一段时间，因此不能按剩余原始记录重建。
+func mergeUsageDailySummariesForUsernameTx(ctx context.Context, tx *sql.Tx, oldUsername string, newUsername string) error {
+	if oldUsername == newUsername {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `
 INSERT INTO usage_daily_summaries (
   usage_date, node_id, username,
   usage_records, gpu_process_records, cpu_process_records,
   cpu_active_seconds, gpu_active_seconds,
   total_cpu_percent, total_memory_mb, cpu_cost, gpu_cost, total_cost, last_usage_at
 )
-SELECT
-  ur.timestamp::date,
-  ur.node_id,
-  ur.username,
-  COUNT(1),
-  SUM(CASE WHEN ur.gpu_count > 0 THEN 1 ELSE 0 END),
-  SUM(CASE WHEN ur.gpu_count = 0 THEN 1 ELSE 0 END),
-  SUM(CASE WHEN ur.cpu_percent > 0 THEN GREATEST(COALESCE(n.interval_seconds, 1), 1) ELSE 0 END),
-  SUM(CASE WHEN ur.gpu_count > 0 THEN GREATEST(COALESCE(n.interval_seconds, 1), 1) ELSE 0 END),
-  COALESCE(SUM(ur.cpu_percent), 0),
-  COALESCE(SUM(ur.memory_mb), 0),
-  COALESCE(SUM(CASE WHEN ur.gpu_count = 0 THEN ur.cost ELSE 0 END), 0),
-  COALESCE(SUM(CASE WHEN ur.gpu_count > 0 THEN ur.cost ELSE 0 END), 0),
-  COALESCE(SUM(ur.cost), 0),
-  MAX(ur.timestamp)
-FROM usage_records ur
-LEFT JOIN nodes n ON n.node_id = ur.node_id
-` + whereClause + `
-GROUP BY ur.timestamp::date, ur.node_id, ur.username`
-}
-
-func rebuildUsageDailySummariesForUsernameTx(ctx context.Context, tx *sql.Tx, oldUsername string, newUsername string) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM usage_daily_summaries WHERE username=$1 OR username=$2`, oldUsername, newUsername); err != nil {
+SELECT usage_date, node_id, $2,
+       usage_records, gpu_process_records, cpu_process_records,
+       cpu_active_seconds, gpu_active_seconds,
+       total_cpu_percent, total_memory_mb, cpu_cost, gpu_cost, total_cost, last_usage_at
+FROM usage_daily_summaries
+WHERE username = $1
+ON CONFLICT (usage_date, node_id, username) DO UPDATE
+SET usage_records = usage_daily_summaries.usage_records + EXCLUDED.usage_records,
+    gpu_process_records = usage_daily_summaries.gpu_process_records + EXCLUDED.gpu_process_records,
+    cpu_process_records = usage_daily_summaries.cpu_process_records + EXCLUDED.cpu_process_records,
+    cpu_active_seconds = usage_daily_summaries.cpu_active_seconds + EXCLUDED.cpu_active_seconds,
+    gpu_active_seconds = usage_daily_summaries.gpu_active_seconds + EXCLUDED.gpu_active_seconds,
+    total_cpu_percent = usage_daily_summaries.total_cpu_percent + EXCLUDED.total_cpu_percent,
+    total_memory_mb = usage_daily_summaries.total_memory_mb + EXCLUDED.total_memory_mb,
+    cpu_cost = usage_daily_summaries.cpu_cost + EXCLUDED.cpu_cost,
+    gpu_cost = usage_daily_summaries.gpu_cost + EXCLUDED.gpu_cost,
+    total_cost = usage_daily_summaries.total_cost + EXCLUDED.total_cost,
+    last_usage_at = GREATEST(usage_daily_summaries.last_usage_at, EXCLUDED.last_usage_at)`, oldUsername, newUsername); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, usageDailySummaryInsertSQL(`WHERE ur.username=$1`), newUsername)
-	return err
-}
-
-func rebuildUsageDailySummariesRangeTx(ctx context.Context, tx *sql.Tx, hasFrom bool, from time.Time, hasTo bool, to time.Time) error {
-	deleteConds := make([]string, 0, 2)
-	insertConds := make([]string, 0, 2)
-	args := make([]any, 0, 2)
-	if hasFrom {
-		args = append(args, from)
-		pos := fmt.Sprintf("$%d", len(args))
-		deleteConds = append(deleteConds, "usage_date >= "+pos+"::timestamp::date")
-		// 删除可能从一天的中间开始。汇总表按自然日聚合，因此必须把
-		// 整个受影响日期用剩余原始记录重建，不能只重建精确时间范围。
-		insertConds = append(insertConds, "ur.timestamp::date >= "+pos+"::timestamp::date")
-	}
-	if hasTo {
-		args = append(args, to)
-		pos := fmt.Sprintf("$%d", len(args))
-		deleteConds = append(deleteConds, "usage_date <= "+pos+"::timestamp::date")
-		insertConds = append(insertConds, "ur.timestamp::date <= "+pos+"::timestamp::date")
-	}
-	deleteSQL := `DELETE FROM usage_daily_summaries`
-	if len(deleteConds) > 0 {
-		deleteSQL += ` WHERE ` + strings.Join(deleteConds, " AND ")
-	}
-	if _, err := tx.ExecContext(ctx, deleteSQL, args...); err != nil {
-		return err
-	}
-	whereSQL := ""
-	if len(insertConds) > 0 {
-		whereSQL = `WHERE ` + strings.Join(insertConds, " AND ")
-	}
-	_, err := tx.ExecContext(ctx, usageDailySummaryInsertSQL(whereSQL), args...)
+	_, err := tx.ExecContext(ctx, `DELETE FROM usage_daily_summaries WHERE username = $1`, oldUsername)
 	return err
 }

@@ -96,3 +96,12 @@ backup_verify_status_file: "/var/lib/gpu-controller/backup-verify-status.json"
 # 共享工作目录（控制器直接在 NFS 服务端本地路径创建/chown 用户目录）
 shared_node_root: "/srv/gpu-ops/nodes"
 shared_cluster_root: "/srv/gpu-ops/cluster"
+
+# 遥测保留：/api/metrics 以 422 拒收上报时间早于该小时数的报告（含补报）；
+# 必须比 telemetry_retention_days 至少短 1 天，0 表示不限制（仅在保留天数为 0 时允许）
+metrics_max_report_age_hours: 168
+# node_runtime_snapshots 与 metric_reports 的保留天数，每天分批清理；0 表示不清理
+telemetry_retention_days: 30
+# 每日清理时间（北京时间 HH:MM），不能落在 02:00–03:59（每日备份与主备同步窗口）
+telemetry_prune_time: "04:30"
+telemetry_prune_batch_size: 5000

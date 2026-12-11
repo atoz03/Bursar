@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS metric_reports (
     interval_seconds INT NOT NULL,
     received_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
+CREATE INDEX IF NOT EXISTS idx_metric_reports_timestamp ON metric_reports(timestamp);
 
 -- 节点状态表：用于运维查看在线/上报情况
 CREATE TABLE IF NOT EXISTS nodes (

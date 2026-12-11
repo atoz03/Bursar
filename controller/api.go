@@ -9900,6 +9900,7 @@ func (s *Server) runUsageDeleteWithRecord(
 	if err != nil {
 		return 0, 0, 0, 0, err
 	}
+	// 按保留天数自动清理只删原始记录，日汇总永久保留；手动删除会从日汇总中减去被删的量。
 	deleted, err := s.store.DeleteUsageRange(
 		ctx,
 		billingUsername,
@@ -9909,6 +9910,7 @@ func (s *Server) runUsageDeleteWithRecord(
 		from,
 		hasTo,
 		to,
+		mode == "auto",
 	)
 	if err != nil {
 		return 0, 0, 0, 0, err
@@ -10320,10 +10322,38 @@ func (s *Server) handleMetrics(c *gin.Context) {
 
 	reportTS, err := time.Parse(time.RFC3339, strings.TrimSpace(data.Timestamp))
 	if err != nil {
+		// 补报必须带有效的上报时间：否则无法判断它是否早于 metric_reports 的保留期，可能重复入账。
+		if data.Replay && s.cfg.metricsMaxReportAge() > 0 {
+			s.metr.observeReportTooOld()
+			log.Printf("[warn] /api/metrics 拒收没有有效上报时间的补报：node=%s report_id=%s timestamp=%q", data.NodeID, data.ReportID, data.Timestamp)
+			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "补报缺少有效的上报时间（RFC3339），已拒收（不再入账）"})
+			return
+		}
 		// 允许 Agent 不传或传错时间，控制器兜底为当前时间
 		reportTS = nowInBeijing()
 	}
 	reportTS = inBeijing(reportTS)
+	// 过旧的上报（通常是离线很久后的补报）直接 422 拒收，agent 会把它移入死信队列不再重试。
+	// metric_reports 只保留 telemetry_retention_days 天，更早的 report_id 已无法去重，入账会重复扣费。
+	if maxAge := s.cfg.metricsMaxReportAge(); maxAge > 0 {
+		if age := nowInBeijing().Sub(reportTS); age > maxAge {
+			s.metr.observeReportTooOld()
+			log.Printf(
+				"[warn] /api/metrics 拒收过旧上报：node=%s report_id=%s replay=%v replay_attempts=%d report_ts=%s age=%s max_age=%s",
+				data.NodeID,
+				data.ReportID,
+				data.Replay,
+				data.ReplayAttempts,
+				formatRFC3339InBeijing(reportTS),
+				age.Round(time.Minute),
+				maxAge,
+			)
+			c.JSON(http.StatusUnprocessableEntity, gin.H{
+				"error": fmt.Sprintf("上报时间 %s 距今超过 %d 小时，已拒收（不再入账）", formatRFC3339InBeijing(reportTS), int(maxAge/time.Hour)),
+			})
+			return
+		}
+	}
 
 	// 先做轻量清洗：去掉无效记录，避免污染账单
 	cleaned := make([]UserProcess, 0, len(data.Users))

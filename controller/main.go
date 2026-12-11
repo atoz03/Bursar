@@ -77,6 +77,7 @@ func main() {
 	srv.StartPointsMonthlyResetScheduler(context.Background())
 	srv.StartPointsBalanceEmailAlertScheduler(context.Background())
 	srv.StartUsageAutoDeleteScheduler(context.Background())
+	srv.StartTelemetryPruneScheduler(context.Background())
 	srv.StartHASyncScheduler(context.Background())
 	go func() {
 		syncCtx, syncCancel := context.WithTimeout(context.Background(), 5*time.Minute)

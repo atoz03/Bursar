@@ -28,6 +28,8 @@ type controllerMetrics struct {
 	replayUsageRecordsTotal     atomic.Int64
 	reportsRejected4xxTotal     atomic.Int64
 	reportsFailed5xxTotal       atomic.Int64
+	// reportsTooOldTotal 统计因上报时间超过 metrics_max_report_age、或补报没有有效上报时间而被 422 拒收的上报（也计入 rejected_4xx）。
+	reportsTooOldTotal atomic.Int64
 	// systemAccountProcessesDroppedTotal 统计上报中被丢弃、不计费的系统账号进程数。
 	systemAccountProcessesDroppedTotal atomic.Int64
 
@@ -58,6 +60,14 @@ func (m *controllerMetrics) observeReportFailure(status int) {
 		m.reportsFailed5xxTotal.Add(1)
 		return
 	}
+	m.reportsRejected4xxTotal.Add(1)
+}
+
+func (m *controllerMetrics) observeReportTooOld() {
+	if m == nil {
+		return
+	}
+	m.reportsTooOldTotal.Add(1)
 	m.reportsRejected4xxTotal.Add(1)
 }
 
@@ -132,6 +142,7 @@ func (m *controllerMetrics) render() string {
 	write("gpuops_controller_replay_usage_records_total", m.replayUsageRecordsTotal.Load())
 	write("gpuops_controller_reports_rejected_4xx_total", m.reportsRejected4xxTotal.Load())
 	write("gpuops_controller_reports_failed_5xx_total", m.reportsFailed5xxTotal.Load())
+	write("gpuops_controller_reports_too_old_total", m.reportsTooOldTotal.Load())
 	write("gpuops_controller_system_account_processes_dropped_total", m.systemAccountProcessesDroppedTotal.Load())
 
 	write("gpuops_controller_agent_auth_missing_token_total", m.agentAuthMissingTokenTotal.Load())
