@@ -6,6 +6,11 @@
 # - 本地编译 node-agent
 # - 安装 systemd 服务并启动
 # - 检查控制器健康状态与服务运行状态
+#
+# 另有三种只做一件事的模式（不改 env/unit/sshd/PAM/fail2ban/user.slice，不需要 token）：
+# - AGENT_BINARY_ONLY=1：安装预编译二进制（校验 sha256、备份、原子替换、只重启 gpu-node-agent，失败自动回滚）
+# - ROLLBACK_AGENT_BACKUP=<备份路径>：把 /var/backups/gpu-node-agent 下的某个备份换回去
+# - TIME_SYNC_ONLY=1：调用 scripts/configure_time_sync_local.sh 配置/检查时间同步
 
 set -euo pipefail
 
@@ -116,6 +121,40 @@ CLEAR_USER_LIMITS="${CLEAR_USER_LIMITS:-}"
 NODE_ID="${NODE_ID:-}"
 CONTROLLER_URL="${CONTROLLER_URL:-}"
 AGENT_TOKEN="${AGENT_TOKEN:-}"
+# token 不要放在 sudo 参数里（会写进 auth.log、可被 ps 看到）：
+# AGENT_TOKEN_STDIN=1 从标准输入读第一行；AGENT_TOKEN_FILE=<路径> 从文件读第一行。
+AGENT_TOKEN_STDIN="${AGENT_TOKEN_STDIN:-0}"
+AGENT_TOKEN_FILE="${AGENT_TOKEN_FILE:-}"
+AGENT_BINARY_ONLY="${AGENT_BINARY_ONLY:-0}"
+PREBUILT_AGENT_BIN="${PREBUILT_AGENT_BIN:-}"
+PREBUILT_AGENT_SHA256="${PREBUILT_AGENT_SHA256:-}"
+ROLLBACK_AGENT_BACKUP="${ROLLBACK_AGENT_BACKUP:-}"
+TIME_SYNC_ONLY="${TIME_SYNC_ONLY:-0}"
+# 节点未同步 NTP 且与控制器偏差超过 2 秒时，默认只告警；设为 1 才用 date -s 直接跳变时钟。
+SYNC_TIME_ALLOW_STEP="${SYNC_TIME_ALLOW_STEP:-0}"
+AGENT_BIN_PATH="/usr/local/bin/node-agent"
+AGENT_BACKUP_DIR="/var/backups/gpu-node-agent"
+
+if [[ "${AGENT_TOKEN_STDIN}" == "1" ]]; then
+  stdin_token=""
+  IFS= read -r stdin_token || true
+  stdin_token="${stdin_token//$'\r'/}"
+  stdin_token="$(printf '%s' "${stdin_token}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  if [[ -n "${stdin_token}" ]]; then
+    AGENT_TOKEN="${stdin_token}"
+    echo "已从标准输入读取 AGENT_TOKEN（sha256 前 8 位 $(printf '%s' "${AGENT_TOKEN}" | sha256sum | cut -c1-8)）"
+  else
+    echo "提示：AGENT_TOKEN_STDIN=1 但标准输入为空，沿用节点现有配置里的 token" >&2
+  fi
+  unset stdin_token
+fi
+if [[ -n "${AGENT_TOKEN_FILE}" ]]; then
+  if [[ ! -f "${AGENT_TOKEN_FILE}" || -L "${AGENT_TOKEN_FILE}" ]]; then
+    echo "AGENT_TOKEN_FILE 不存在或是符号链接：${AGENT_TOKEN_FILE}" >&2
+    exit 2
+  fi
+  AGENT_TOKEN="$(head -n 1 "${AGENT_TOKEN_FILE}" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+fi
 
 load_existing_service_env() {
   local svc=""
@@ -473,7 +512,14 @@ usage() {
   GPU_INVENTORY_CACHE_SECONDS=1800 GPU 型号/数量缓存（秒，默认 1800）
   GPU_COMMAND_TIMEOUT_SECONDS=4    单次 nvidia-smi 超时（秒，默认 4）
   SKIP_CONTROLLER_HEALTHCHECK=1    跳过控制器健康检查
-  SYNC_TIME_WITH_CONTROLLER=1      与控制器时间对齐（默认 1）
+  SYNC_TIME_WITH_CONTROLLER=1      检查与控制器的时间偏差（默认 1；NTP 已同步时跳过）
+  SYNC_TIME_ALLOW_STEP=0|1         偏差超过 2 秒且未同步 NTP 时是否用 date -s 跳变对时（默认 0，只告警）
+  AGENT_TOKEN_STDIN=1              从标准输入第一行读取 AGENT_TOKEN（推荐，token 不进 sudo 参数/auth.log）
+  AGENT_TOKEN_FILE=...             从文件第一行读取 AGENT_TOKEN
+  AGENT_BINARY_ONLY=1              只安装预编译二进制：需 PREBUILT_AGENT_BIN 与 PREBUILT_AGENT_SHA256；
+                                   校验、备份到 /var/backups/gpu-node-agent、原子替换、只重启服务，失败自动回滚
+  ROLLBACK_AGENT_BACKUP=...        把 /var/backups/gpu-node-agent 下的指定备份换回并重启服务
+  TIME_SYNC_ONLY=1                 只配置/检查时间同步（见 scripts/configure_time_sync_local.sh）
   PROJECT_ROOT=...                 项目根目录（默认脚本自动推断）
   ENABLE_SSH_GUARD=1|0             是否安装 SSH 登录拦截（默认 1）
   SSH_GUARD_EXCLUDE_USERS=\"...\"    拦截排除用户（默认 root）
@@ -507,6 +553,225 @@ usage() {
 USAGE
 }
 
+# 输出文件 sha256；读不到时输出空（不让 set -e 在比较前中止脚本）。
+sha256_of() {
+  local out
+  out="$(sha256sum -- "$1" 2>/dev/null)" || return 0
+  printf '%s\n' "${out%% *}"
+}
+
+agent_service_state() {
+  # 输出：ActiveState MainPID NRestarts
+  local state pid nrestarts
+  state="$(systemctl show -p ActiveState --value "${SERVICE_NAME}" 2>/dev/null || true)"
+  pid="$(systemctl show -p MainPID --value "${SERVICE_NAME}" 2>/dev/null || true)"
+  nrestarts="$(systemctl show -p NRestarts --value "${SERVICE_NAME}" 2>/dev/null || true)"
+  printf '%s %s %s\n' "${state:-unknown}" "${pid:-0}" "${nrestarts:-0}"
+}
+
+# 等待服务以期望的二进制稳定运行：active、MainPID 的 exe 与期望 sha256 一致，并且 10 秒内没有退出或自动重启。
+wait_agent_running_sha() {
+  local want_sha="$1"
+  local deadline=$((SECONDS + 40))
+  local state pid nr exe_sha state2 pid2 nr2
+  while (( SECONDS < deadline )); do
+    read -r state pid nr < <(agent_service_state)
+    if [[ "${state}" == "active" && "${pid}" =~ ^[1-9][0-9]*$ ]]; then
+      exe_sha="$(sha256_of "/proc/${pid}/exe")"
+      if [[ "${exe_sha}" == "${want_sha}" ]]; then
+        sleep 10
+        read -r state2 pid2 nr2 < <(agent_service_state)
+        if [[ "${state2}" == "active" && "${pid2}" == "${pid}" && "${nr2}" == "${nr}" ]]; then
+          return 0
+        fi
+      fi
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+# 把 src 原子地安装到 AGENT_BIN_PATH：先复制成同目录临时文件并校验 sha256，再 rename。
+atomic_install_agent_binary() {
+  local src="$1" want_sha="$2" tmp got
+  tmp="$(mktemp "${AGENT_BIN_PATH}.new.XXXXXX")"
+  if ! install -m 0755 -o root -g root -- "${src}" "${tmp}"; then
+    rm -f -- "${tmp}"
+    return 1
+  fi
+  got="$(sha256_of "${tmp}")"
+  if [[ "${got}" != "${want_sha}" ]]; then
+    echo "复制后的二进制 sha256 不符：got=${got} want=${want_sha}" >&2
+    rm -f -- "${tmp}"
+    return 1
+  fi
+  mv -f -- "${tmp}" "${AGENT_BIN_PATH}"
+}
+
+backup_current_agent_binary() {
+  # 输出备份路径；当前没有二进制时输出空。
+  local cur_sha stamp backup
+  if [[ ! -f "${AGENT_BIN_PATH}" ]]; then
+    return 0
+  fi
+  cur_sha="$(sha256_of "${AGENT_BIN_PATH}")"
+  install -d -m 0700 -o root -g root "${AGENT_BACKUP_DIR}"
+  stamp="$(date -u '+%Y%m%dT%H%M%SZ')"
+  backup="${AGENT_BACKUP_DIR}/node-agent.${stamp}.${cur_sha:0:12}"
+  cp -p -- "${AGENT_BIN_PATH}" "${backup}"
+  if [[ "$(sha256_of "${backup}")" != "${cur_sha}" ]]; then
+    echo "备份校验失败：${backup}" >&2
+    return 1
+  fi
+  printf '%s\n' "${backup}"
+}
+
+# 只对确认支持 -version 的新二进制调用；用 env -i 清空环境，旧二进制不认识该参数时会因缺少配置立即退出，
+# 不会多起一个 agent 实例去上报。
+agent_binary_version_label() {
+  env -i timeout 5 "$1" -version 2>/dev/null | head -n 1 || true
+}
+
+# 正在运行的 agent 的版本标签，取自它启动时打印的日志（不执行二进制）。
+running_agent_label() {
+  journalctl -u "${SERVICE_NAME}" -n 300 --no-pager -o cat 2>/dev/null \
+    | grep -o '启动：version=[^ ]*' | tail -n 1 | sed 's/^启动：version=//' || true
+}
+
+print_agent_result() {
+  local result="$1" detail="${2:-}"
+  local state pid nr exe_sha label
+  read -r state pid nr < <(agent_service_state)
+  exe_sha=""
+  if [[ "${pid}" =~ ^[1-9][0-9]*$ ]]; then
+    exe_sha="$(sha256_of "/proc/${pid}/exe")"
+  fi
+  label="$(running_agent_label)"
+  echo "AGENT_DEPLOY_RESULT=${result} node=$(hostname) label=${label:-unknown} bin_sha256=$(sha256_of "${AGENT_BIN_PATH}") running_sha256=${exe_sha:-none} state=${state} main_pid=${pid} nrestarts=${nr}${detail:+ ${detail}}"
+}
+
+require_agent_service_unit() {
+  if ! systemctl cat "${SERVICE_NAME}" >/dev/null 2>&1; then
+    echo "节点没有安装 ${SERVICE_NAME} 服务；仅替换二进制的模式不负责首次安装" >&2
+    exit 2
+  fi
+}
+
+install_prebuilt_agent_binary() {
+  if [[ "$(id -u)" -ne 0 ]]; then
+    echo "AGENT_BINARY_ONLY 需要 root（sudo -n /bin/bash .../install_agent_local.sh ...）" >&2
+    exit 2
+  fi
+  if [[ -z "${PREBUILT_AGENT_BIN}" || ! -f "${PREBUILT_AGENT_BIN}" || -L "${PREBUILT_AGENT_BIN}" ]]; then
+    echo "PREBUILT_AGENT_BIN 必须是存在的普通文件：${PREBUILT_AGENT_BIN}" >&2
+    exit 2
+  fi
+  PREBUILT_AGENT_SHA256="$(printf '%s' "${PREBUILT_AGENT_SHA256}" | tr 'A-F' 'a-f')"
+  if [[ ! "${PREBUILT_AGENT_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "PREBUILT_AGENT_SHA256 必须是 64 位十六进制 sha256" >&2
+    exit 2
+  fi
+  require_agent_service_unit
+
+  # 先在 root 目录里复制并校验，之后只使用这份副本（源文件在普通用户目录，可能被改动）。
+  local staged_sha new_label backup old_sha
+  AGENT_STAGED_FILE="$(mktemp "${AGENT_BIN_PATH}.staged.XXXXXX")"
+  trap 'rm -f -- "${AGENT_STAGED_FILE:-}"' EXIT
+  install -m 0755 -o root -g root -- "${PREBUILT_AGENT_BIN}" "${AGENT_STAGED_FILE}"
+  staged_sha="$(sha256_of "${AGENT_STAGED_FILE}")"
+  if [[ "${staged_sha}" != "${PREBUILT_AGENT_SHA256}" ]]; then
+    echo "预编译二进制 sha256 不符：got=${staged_sha} want=${PREBUILT_AGENT_SHA256}" >&2
+    exit 4
+  fi
+  new_label="$(agent_binary_version_label "${AGENT_STAGED_FILE}")"
+  if [[ ! "${new_label}" =~ ^v[0-9]+\.[0-9]+ ]]; then
+    echo "预编译二进制无法输出版本（-version）：'${new_label}'" >&2
+    exit 4
+  fi
+  echo "预编译二进制校验通过：label=${new_label} sha256=${staged_sha}"
+
+  local running_sha="" state pid nr
+  read -r state pid nr < <(agent_service_state)
+  if [[ "${pid}" =~ ^[1-9][0-9]*$ ]]; then
+    running_sha="$(sha256_of "/proc/${pid}/exe")"
+  fi
+  old_sha="$(sha256_of "${AGENT_BIN_PATH}")"
+  if [[ "${old_sha}" == "${staged_sha}" && "${running_sha}" == "${staged_sha}" && "${state}" == "active" ]]; then
+    print_agent_result "unchanged" "note=already_running_this_binary"
+    return 0
+  fi
+
+  backup="$(backup_current_agent_binary)"
+  echo "已备份当前二进制：${backup:-<无>}（sha256=${old_sha:-none}）"
+  echo "服务替换前：state=${state} main_pid=${pid} nrestarts=${nr} label=$(running_agent_label)"
+  # 暂存文件与目标在同一目录、root 所有且已校验，直接 rename 即为原子替换。
+  mv -f -- "${AGENT_STAGED_FILE}" "${AGENT_BIN_PATH}"
+  AGENT_STAGED_FILE=""
+  echo "已原子替换 ${AGENT_BIN_PATH}，只重启 ${SERVICE_NAME}"
+  systemctl restart "${SERVICE_NAME}"
+  if wait_agent_running_sha "${staged_sha}"; then
+    print_agent_result "ok" "backup=${backup:-none}"
+    return 0
+  fi
+
+  echo "新二进制未能稳定运行，自动回滚到 ${backup:-<无备份>}" >&2
+  journalctl -u "${SERVICE_NAME}" -n 30 --no-pager 2>/dev/null | tail -n 30 >&2 || true
+  if [[ -n "${backup}" ]]; then
+    atomic_install_agent_binary "${backup}" "${old_sha}"
+    systemctl restart "${SERVICE_NAME}"
+    if wait_agent_running_sha "${old_sha}"; then
+      print_agent_result "rolled_back" "backup=${backup}"
+    else
+      print_agent_result "rollback_unhealthy" "backup=${backup}"
+    fi
+  else
+    print_agent_result "failed_no_backup"
+  fi
+  exit 5
+}
+
+rollback_agent_binary() {
+  if [[ "$(id -u)" -ne 0 ]]; then
+    echo "ROLLBACK_AGENT_BACKUP 需要 root" >&2
+    exit 2
+  fi
+  local target dir want_sha backup cur_sha candidate
+  if [[ "${ROLLBACK_AGENT_BACKUP}" == "latest" ]]; then
+    # 最近一份与当前二进制不同的备份。
+    cur_sha="$(sha256_of "${AGENT_BIN_PATH}")"
+    ROLLBACK_AGENT_BACKUP=""
+    while IFS= read -r candidate; do
+      if [[ -f "${candidate}" && "$(sha256_of "${candidate}")" != "${cur_sha}" ]]; then
+        ROLLBACK_AGENT_BACKUP="${candidate}"
+        break
+      fi
+    done < <(ls -1t "${AGENT_BACKUP_DIR}"/node-agent.* 2>/dev/null || true)
+    if [[ -z "${ROLLBACK_AGENT_BACKUP}" ]]; then
+      echo "${AGENT_BACKUP_DIR} 下没有与当前二进制不同的备份" >&2
+      exit 2
+    fi
+    echo "ROLLBACK_AGENT_BACKUP=latest -> ${ROLLBACK_AGENT_BACKUP}"
+  fi
+  target="$(readlink -f -- "${ROLLBACK_AGENT_BACKUP}" 2>/dev/null || true)"
+  dir="$(dirname -- "${target}")"
+  if [[ -z "${target}" || "${dir}" != "${AGENT_BACKUP_DIR}" || ! -f "${target}" ]]; then
+    echo "ROLLBACK_AGENT_BACKUP 必须是 ${AGENT_BACKUP_DIR} 下的备份文件：${ROLLBACK_AGENT_BACKUP}" >&2
+    exit 2
+  fi
+  require_agent_service_unit
+  want_sha="$(sha256_of "${target}")"
+  backup="$(backup_current_agent_binary)"
+  echo "回滚前已备份当前二进制：${backup:-<无>}"
+  atomic_install_agent_binary "${target}" "${want_sha}"
+  systemctl restart "${SERVICE_NAME}"
+  if wait_agent_running_sha "${want_sha}"; then
+    print_agent_result "rolled_back" "from=${target} previous_backup=${backup:-none}"
+    return 0
+  fi
+  print_agent_result "rollback_unhealthy" "from=${target} previous_backup=${backup:-none}"
+  exit 5
+}
+
 if [[ -n "${CLI_INVALID_ARG}" ]]; then
   echo "未知参数：${CLI_INVALID_ARG}" >&2
   usage
@@ -522,6 +787,19 @@ if [[ "$(id -u)" -ne 0 ]]; then
   SUDO="sudo"
 else
   SUDO=""
+fi
+
+if [[ "${AGENT_BINARY_ONLY}" == "1" ]]; then
+  install_prebuilt_agent_binary
+  exit 0
+fi
+if [[ -n "${ROLLBACK_AGENT_BACKUP}" ]]; then
+  rollback_agent_binary
+  exit 0
+fi
+if [[ "${TIME_SYNC_ONLY}" == "1" ]]; then
+  # 参数（TIME_SYNC_ACTION、TIME_SYNC_SERVER 等）已由上面的 KEY=VALUE 解析导出为环境变量。
+  exec /bin/bash "${PROJECT_ROOT}/scripts/configure_time_sync_local.sh"
 fi
 
 if [[ -n "${CLEAR_USER_LIMITS}" ]]; then
@@ -622,17 +900,36 @@ echo "GOPROXY=$(go env GOPROXY)"
 echo "GOSUMDB=$(go env GOSUMDB)"
 
 if [[ "${SYNC_TIME_WITH_CONTROLLER}" == "1" ]]; then
-  echo "[5/9] 与控制器时间对齐"
+  echo "[5/9] 检查与控制器的时间偏差"
+  # 在跑任务的节点上直接 date -s 会让时钟跳变。默认只在偏差明显且未同步 NTP 时告警；
+  # 时间同步请用 TIME_SYNC_ONLY=1（configure_time_sync_local.sh，按已安装的守护进程平滑校正）。
+  ntp_synced="$(timedatectl show -p NTPSynchronized --value 2>/dev/null || true)"
   # 某些服务对 HEAD /healthz 返回 404，这里改用 GET 读取响应头更稳妥。
   date_header="$(curl -fsS -D - -o /dev/null --max-time 3 "${CONTROLLER_URL}/healthz" | awk -F': ' 'tolower($1)=="date"{print $2}' | tr -d '\r' | tail -n 1 || true)"
-  if [[ -z "${date_header}" ]]; then
+  if [[ "${ntp_synced}" == "yes" ]]; then
+    echo "NTP 已同步，不按控制器 Date 头对时"
+  elif [[ -z "${date_header}" ]]; then
     echo "未获取到控制器 Date 头，跳过对时（可检查控制器连通性）"
   else
-    if ${SUDO} date -u -s "${date_header}" >/dev/null 2>&1; then
-      echo "已对时到控制器时间：${date_header}"
-      ${SUDO} hwclock -w >/dev/null 2>&1 || true
+    controller_epoch="$(date -u -d "${date_header}" +%s 2>/dev/null || echo "")"
+    local_epoch="$(date -u +%s)"
+    if [[ -z "${controller_epoch}" ]]; then
+      echo "控制器 Date 头无法解析（${date_header}），跳过对时"
     else
-      echo "对时失败（date -s），继续执行后续步骤"
+      skew=$(( local_epoch - controller_epoch ))
+      abs_skew=${skew#-}
+      if (( abs_skew <= 2 )); then
+        echo "与控制器偏差 ${skew}s（Date 头精度 1 秒），不调整"
+      elif [[ "${SYNC_TIME_ALLOW_STEP}" == "1" ]]; then
+        if ${SUDO} date -u -s "${date_header}" >/dev/null 2>&1; then
+          echo "已按 SYNC_TIME_ALLOW_STEP=1 跳变对时到控制器时间：${date_header}（原偏差 ${skew}s）"
+          ${SUDO} hwclock -w >/dev/null 2>&1 || true
+        else
+          echo "对时失败（date -s），继续执行后续步骤"
+        fi
+      else
+        echo "警告：与控制器偏差 ${skew}s 且未同步 NTP；为避免时钟跳变未调整。请用 TIME_SYNC_ONLY=1 配置时间同步，或显式设置 SYNC_TIME_ALLOW_STEP=1" >&2
+      fi
     fi
   fi
   echo "当前系统时间：$(date -u '+%F %T UTC')"
