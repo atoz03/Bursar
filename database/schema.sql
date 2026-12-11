@@ -3,8 +3,9 @@
 CREATE TABLE IF NOT EXISTS users (
     user_id SERIAL PRIMARY KEY,
     username VARCHAR(50) UNIQUE NOT NULL,
-    balance DECIMAL(10,2) NOT NULL DEFAULT 100.0,
-    carryover_balance DOUBLE PRECISION NOT NULL DEFAULT 0,
+    balance NUMERIC(14,4) NOT NULL DEFAULT 100.0, -- 月度额度（可为负，表示欠费）
+    carryover_balance DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (carryover_balance >= 0),
+    topup_balance NUMERIC(14,4) NOT NULL DEFAULT 0 CONSTRAINT users_topup_balance_check CHECK (topup_balance >= 0), -- 管理员充值，不随月初重置过期
     status VARCHAR(20) NOT NULL DEFAULT 'normal', -- normal, warning, limited, blocked
     blocked_at TIMESTAMP NULL,
     last_charge_time TIMESTAMP NOT NULL DEFAULT NOW(),
@@ -59,7 +60,7 @@ CREATE TABLE IF NOT EXISTS process_kill_records (
 CREATE TABLE IF NOT EXISTS recharge_records (
     recharge_id SERIAL PRIMARY KEY,
     username VARCHAR(50) NOT NULL,
-    amount DECIMAL(10,2) NOT NULL,
+    amount NUMERIC(14,4) NOT NULL,
     method VARCHAR(50) NOT NULL,
     reason TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMP NOT NULL DEFAULT NOW()
@@ -845,6 +846,7 @@ CREATE TABLE IF NOT EXISTS deleted_user_accounts (
     account_updated_at TIMESTAMP NULL,
     balance DOUBLE PRECISION NOT NULL DEFAULT 0,
     carryover_balance DOUBLE PRECISION NOT NULL DEFAULT 0,
+    topup_balance DOUBLE PRECISION NOT NULL DEFAULT 0,
     user_status VARCHAR(20) NOT NULL DEFAULT 'normal',
     blocked_at TIMESTAMP NULL,
     deleted_at TIMESTAMP NOT NULL DEFAULT NOW(),

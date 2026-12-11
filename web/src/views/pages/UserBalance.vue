@@ -39,7 +39,7 @@
       />
       <el-alert
         v-if="resp && resp.status === 'warning'"
-        :title="`积分已进入预警区：当前积分 ${fmt2(resp.general_balance ?? resp.balance)}，预警阈值 ${fmt2(resp.warning_threshold_points ?? 0)}。请尽快充值，避免触发限速。`"
+        :title="`积分已进入预警区：当前可用积分 ${fmt2(usableBalance)}，预警阈值 ${fmt2(resp.warning_threshold_points ?? 0)}。请尽快充值，避免触发限速。`"
         type="warning"
         show-icon
         :closable="false"
@@ -47,7 +47,7 @@
       />
       <el-alert
         v-if="resp && resp.status === 'limited'"
-        :title="`已触发限速：当前积分 ${fmt2(resp.general_balance ?? resp.balance)}。当前仅可进行轻量操作。`"
+        :title="`已触发限速：当前可用积分 ${fmt2(usableBalance)}。当前仅可进行轻量操作。`"
         type="error"
         show-icon
         :closable="false"
@@ -117,8 +117,9 @@
         <el-descriptions-item label="用户名">{{ resp.username }}</el-descriptions-item>
         <el-descriptions-item label="通用积分">{{ fmt2(resp.general_balance ?? resp.balance) }}</el-descriptions-item>
         <el-descriptions-item label="结转积分">{{ fmt2(resp.carryover_balance ?? 0) }}</el-descriptions-item>
+        <el-descriptions-item label="充值积分（不过期）">{{ fmt2(resp.topup_balance ?? 0) }}</el-descriptions-item>
         <el-descriptions-item label="节点专属积分">{{ fmt2(resp.exclusive_balance ?? 0) }}</el-descriptions-item>
-        <el-descriptions-item label="总可用积分">{{ fmt2(resp.total_balance ?? ((resp.general_balance ?? resp.balance) + (resp.carryover_balance ?? 0) + (resp.exclusive_balance ?? 0))) }}</el-descriptions-item>
+        <el-descriptions-item label="总可用积分">{{ fmt2(resp.total_balance ?? (usableBalance + (resp.exclusive_balance ?? 0))) }}</el-descriptions-item>
         <el-descriptions-item label="状态">
           <el-tag :type="tagType(resp.status)">{{ statusLabel(resp.status) }}</el-tag>
         </el-descriptions-item>
@@ -181,15 +182,20 @@ function pointsMethodLabel(method: string): string {
   if (m === "points_adjust_plus") return "管理员单用户加分";
   if (m === "points_adjust_carry_plus") return "管理员单用户结转加分";
   if (m === "points_adjust_node_plus") return "管理员单用户节点专属加分";
+  if (m === "points_adjust_topup_plus") return "管理员充值（不过期）";
+  if (m === "topup_debt_repay") return "充值抵扣欠费";
   if (m === "points_batch_plus" || m === "points_batch_grant") return "管理员全体加分";
   if (m === "points_batch_carry_plus") return "管理员全体结转加分";
   if (m === "points_batch_node_plus") return "管理员全体节点专属加分";
+  if (m === "points_batch_topup_plus") return "管理员全体充值（不过期）";
   if (m === "points_batch_filtered_plus") return "管理员筛选批量加分";
   if (m === "points_batch_filtered_carry_plus") return "管理员筛选批量结转加分";
   if (m === "points_batch_filtered_node_plus") return "管理员筛选批量节点专属加分";
+  if (m === "points_batch_filtered_topup_plus") return "管理员筛选批量充值（不过期）";
   if (m === "points_batch_filtered_set") return "管理员筛选批量设定通用积分";
   if (m === "points_batch_filtered_set_carry") return "管理员筛选批量设定结转积分";
   if (m === "points_batch_filtered_set_node") return "管理员筛选批量设定节点专属积分";
+  if (m === "points_batch_filtered_set_topup") return "管理员筛选批量设定充值积分";
   return m || "-";
 }
 
@@ -270,6 +276,12 @@ const statusReason = computed(() => {
 });
 
 const exclusiveRows = computed(() => resp.value?.exclusive_balances ?? []);
+// 限速与预警按可用积分（通用 + 结转 + 充值）判定，节点专属积分只在对应节点计入。
+const usableBalance = computed(() => {
+  const r = resp.value;
+  if (!r) return 0;
+  return Number(r.general_balance ?? r.balance ?? 0) + Number(r.carryover_balance ?? 0) + Number(r.topup_balance ?? 0);
+});
 
 const totalUsedPointsLabel = computed(() => {
   const from = formatServerDate(resp.value?.account_created_at || "");

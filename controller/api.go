@@ -995,13 +995,20 @@ func (s *Server) refreshCPUQuotaForBillingUser(ctx context.Context, billingUsern
 		return 0, err
 	}
 	maxOverdraftLimit := normalizeMonthlyMaxOverdraftLimit(monthlyCfg.MaxOverdraftLimit)
-	overdraftExceeded := isOverdraftExceeded(effectiveBalance, maxOverdraftLimit)
+	exclusiveByNode, err := s.store.NodeExclusiveBalancesByNode(ctx, billingUsername)
+	if err != nil {
+		return 0, err
+	}
+	globalBalance := effectiveBalance
 	queued := 0
 	for _, t := range targets {
 		node, ok := nodeByID[t.NodeID]
 		if !ok {
 			continue
 		}
+		// 节点专属积分只在本节点上计入可用积分。
+		effectiveBalance := round4(globalBalance + exclusiveByNode[t.NodeID])
+		overdraftExceeded := isOverdraftExceeded(effectiveBalance, maxOverdraftLimit)
 		enabled, threshold, limitedQuota, blockedQuota := s.resolveNodeQuotaPolicyFromStatus(node)
 		quota := 0.0
 		reason := reasonPrefix
@@ -1059,23 +1066,9 @@ func (s *Server) refreshGPUAccessForBillingUser(ctx context.Context, billingUser
 		return 0, err
 	}
 	maxOverdraftLimit := normalizeMonthlyMaxOverdraftLimit(monthlyCfg.MaxOverdraftLimit)
-	blockGPU := isOverdraftExceeded(effectiveBalance, maxOverdraftLimit)
-	actionType := "unblock_user"
-	actionReason := fmt.Sprintf(
-		"%s：余额 %.2f 未超过欠费上限 %.2f，恢复 GPU 可见性",
-		reasonPrefix,
-		effectiveBalance,
-		maxOverdraftLimit,
-	)
-	if blockGPU {
-		actionType = "block_user"
-		actionReason = fmt.Sprintf(
-			"%s：余额 %.2f 已超过每月欠费上限 %.2f（欠费阈值 %.2f），加入欠费 GPU 限制组并隐藏 GPU",
-			reasonPrefix,
-			effectiveBalance,
-			maxOverdraftLimit,
-			killAllProcessBalanceThreshold(maxOverdraftLimit),
-		)
+	exclusiveByNode, err := s.store.NodeExclusiveBalancesByNode(ctx, billingUsername)
+	if err != nil {
+		return 0, err
 	}
 
 	queued := 0
@@ -1084,8 +1077,24 @@ func (s *Server) refreshGPUAccessForBillingUser(ctx context.Context, billingUser
 		if !ok {
 			continue
 		}
-		blocked := actionType == "block_user"
-		reason := actionReason
+		// 节点专属积分只在本节点上计入可用积分。
+		nodeBalance := round4(effectiveBalance + exclusiveByNode[t.NodeID])
+		blocked := isOverdraftExceeded(nodeBalance, maxOverdraftLimit)
+		reason := fmt.Sprintf(
+			"%s：余额 %.2f 未超过欠费上限 %.2f，恢复 GPU 可见性",
+			reasonPrefix,
+			nodeBalance,
+			maxOverdraftLimit,
+		)
+		if blocked {
+			reason = fmt.Sprintf(
+				"%s：余额 %.2f 已超过每月欠费上限 %.2f（欠费阈值 %.2f），加入欠费 GPU 限制组并隐藏 GPU",
+				reasonPrefix,
+				nodeBalance,
+				maxOverdraftLimit,
+				killAllProcessBalanceThreshold(maxOverdraftLimit),
+			)
+		}
 		if !node.PointsInterceptEnabled {
 			blocked = false
 			reason = reasonPrefix + "：节点积分拦截关闭，恢复 GPU 可见性"
@@ -1197,13 +1206,20 @@ func (s *Server) refreshMemoryLimitForBillingUser(ctx context.Context, billingUs
 		return 0, err
 	}
 	maxOverdraftLimit := normalizeMonthlyMaxOverdraftLimit(monthlyCfg.MaxOverdraftLimit)
-	overdraftExceeded := isOverdraftExceeded(effectiveBalance, maxOverdraftLimit)
+	exclusiveByNode, err := s.store.NodeExclusiveBalancesByNode(ctx, billingUsername)
+	if err != nil {
+		return 0, err
+	}
+	globalBalance := effectiveBalance
 	queued := 0
 	for _, t := range targets {
 		node, ok := nodeByID[t.NodeID]
 		if !ok {
 			continue
 		}
+		// 节点专属积分只在本节点上计入可用积分。
+		effectiveBalance := round4(globalBalance + exclusiveByNode[t.NodeID])
+		overdraftExceeded := isOverdraftExceeded(effectiveBalance, maxOverdraftLimit)
 		nodePolicyEnabled, effectiveMemoryLimitGB := s.resolveNodeMemoryPolicyFromStatus(node)
 		targetLimitGB := 0.0
 		actionReason := reasonPrefix + "：节点积分拦截关闭，解除内存限额"
@@ -2102,7 +2118,7 @@ func (s *Server) handleBalance(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	effectiveBalance := u.Balance + u.CarryoverBalance
+	effectiveBalance := u.UsableBalance()
 	effectiveStatus := EffectiveStatusForBalance(u.Status, manualBlocked, effectiveBalance, s.cfg.WarningThreshold, s.cfg.LimitedThreshold)
 	currentOverdraft := 0.0
 	if effectiveBalance < 0 {
@@ -2115,8 +2131,9 @@ func (s *Server) handleBalance(c *gin.Context) {
 		"balance":                     u.Balance,
 		"general_balance":             u.Balance,
 		"carryover_balance":           u.CarryoverBalance,
+		"topup_balance":               u.TopupBalance,
 		"exclusive_balance":           exclusiveTotal,
-		"total_balance":               u.Balance + u.CarryoverBalance + exclusiveTotal,
+		"total_balance":               round4(effectiveBalance + exclusiveTotal),
 		"status":                      effectiveStatus,
 		"warning_threshold_points":    s.cfg.WarningThreshold,
 		"limited_threshold_points":    s.cfg.LimitedThreshold,
@@ -2172,24 +2189,30 @@ func (s *Server) handleRecharge(c *gin.Context) {
 	ctx := c.Request.Context()
 	now := time.Now()
 	var res BalanceUpdateResult
+	// 充值进入不过期的充值积分池（先抵扣欠费）；负数是扣减更正，从月度额度扣。
+	scope := "topup"
+	if req.Amount < 0 {
+		scope = "general"
+	}
 	if err := s.store.WithTx(ctx, func(tx *sql.Tx) error {
 		var err error
 		if req.Amount == 0 {
 			return errors.New("amount 不能为 0")
 		}
-		res, err = s.store.AdjustBalanceTx(ctx, tx, username, req.Amount, req.Method, now, s.cfg)
+		res, err = s.store.AdjustUserPointsScopeTx(ctx, tx, username, scope, req.Amount, req.Method, now, s.cfg)
 		return err
 	}); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	usableBalance := res.User.UsableBalance()
 	quotaRefreshTargets := 0
 	quotaRefreshError := ""
 	if s.cfg.EnableCPUControl {
 		n, err := s.refreshCPUQuotaForBillingUser(
 			ctx,
 			username,
-			res.User.Balance+res.User.CarryoverBalance,
+			usableBalance,
 			fmt.Sprintf("管理员积分调整后重算限速（%s）", username),
 		)
 		if err != nil {
@@ -2206,7 +2229,7 @@ func (s *Server) handleRecharge(c *gin.Context) {
 	n, err := s.refreshGPUAccessForBillingUser(
 		ctx,
 		username,
-		res.User.Balance+res.User.CarryoverBalance,
+		usableBalance,
 		fmt.Sprintf("管理员积分调整后同步 GPU 限制（%s）", username),
 	)
 	if err != nil {
@@ -2218,7 +2241,7 @@ func (s *Server) handleRecharge(c *gin.Context) {
 	n, err = s.refreshMemoryLimitForBillingUser(
 		ctx,
 		username,
-		res.User.Balance+res.User.CarryoverBalance,
+		usableBalance,
 		fmt.Sprintf("管理员积分调整后同步内存限额（%s）", username),
 	)
 	if err != nil {
@@ -2228,13 +2251,19 @@ func (s *Server) handleRecharge(c *gin.Context) {
 		memoryRefreshTargets = n
 	}
 
+	exclusiveTotal, err := s.store.GetUserExclusiveBalanceTotal(ctx, username)
+	if err != nil {
+		log.Printf("充值后读取专属积分失败 username=%s err=%v", username, err)
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"username":               res.User.Username,
+		"scope":                  scope,
 		"balance":                res.User.Balance,
 		"general_balance":        res.User.Balance,
 		"carryover_balance":      res.User.CarryoverBalance,
-		"exclusive_balance":      0,
-		"total_balance":          res.User.Balance + res.User.CarryoverBalance,
+		"topup_balance":          res.User.TopupBalance,
+		"exclusive_balance":      exclusiveTotal,
+		"total_balance":          round4(usableBalance + exclusiveTotal),
 		"status":                 res.User.Status,
 		"quota_refresh_targets":  quotaRefreshTargets,
 		"quota_refresh_error":    quotaRefreshError,
@@ -2309,6 +2338,7 @@ func platformUserCSVHeaders() []string {
 		"can_points_special_rules",
 		"can_review_requests",
 		"can_manage_platform_users",
+		"topup_balance",
 	}
 }
 
@@ -2450,6 +2480,16 @@ func parsePlatformUserBackupCSVRow(header map[string]int, record []string) (Plat
 	if out.CarryoverBalance, err = parseCSVFloat(csvFieldValue(record, header, "carryover_balance")); err != nil {
 		return PlatformUserBackupRow{}, fmt.Errorf("carryover_balance 解析失败：%w", err)
 	}
+	// topup_balance 是 0088 之后新增的列；旧备份没有这一列：已有用户保留现有充值积分，新建用户为 0。
+	if _, ok := header["topup_balance"]; ok {
+		out.TopupBalanceSet = true
+		if out.TopupBalance, err = parseCSVFloat(csvFieldValue(record, header, "topup_balance")); err != nil {
+			return PlatformUserBackupRow{}, fmt.Errorf("topup_balance 解析失败：%w", err)
+		}
+		if out.TopupBalance < 0 {
+			return PlatformUserBackupRow{}, errors.New("topup_balance 不能为负数")
+		}
+	}
 	out.Status = csvFieldValue(record, header, "status")
 	if out.BlockedAt, err = parseCSVTimePtr(csvFieldValue(record, header, "blocked_at")); err != nil {
 		return PlatformUserBackupRow{}, fmt.Errorf("blocked_at 解析失败：%w", err)
@@ -2584,6 +2624,7 @@ func (s *Server) handleAdminUsersExportCSV(c *gin.Context) {
 			strconv.FormatBool(row.CanPointsSpecialRules),
 			strconv.FormatBool(row.CanReviewRequests),
 			strconv.FormatBool(row.CanManagePlatformUsers),
+			strconv.FormatFloat(row.TopupBalance, 'f', -1, 64),
 		}
 		if err := w.Write(record); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -2765,10 +2806,12 @@ func (s *Server) handleAdminUserProfile(c *gin.Context) {
 	}
 	balance := s.cfg.DefaultBalance
 	carryoverBalance := 0.0
+	topupBalance := 0.0
 	status := "normal"
 	if err == nil {
 		balance = u.Balance
 		carryoverBalance = u.CarryoverBalance
+		topupBalance = u.TopupBalance
 		status = u.Status
 	}
 	exclusiveTotal, err := s.store.GetUserExclusiveBalanceTotal(ctx, username)
@@ -2842,8 +2885,9 @@ func (s *Server) handleAdminUserProfile(c *gin.Context) {
 			"balance":                   balance,
 			"general_balance":           balance,
 			"carryover_balance":         carryoverBalance,
+			"topup_balance":             topupBalance,
 			"exclusive_balance":         exclusiveTotal,
-			"total_balance":             balance + carryoverBalance + exclusiveTotal,
+			"total_balance":             round4(balance + carryoverBalance + topupBalance + exclusiveTotal),
 			"exclusive_balances":        exclusiveRows,
 			"month_used_points":         monthUsedPoints,
 			"total_used_points":         totalUsedPoints,
@@ -3687,6 +3731,7 @@ func (s *Server) handleUserMyBalance(c *gin.Context) {
 	username := strings.TrimSpace(fmt.Sprintf("%v", c.MustGet("auth_user")))
 	balance := s.cfg.DefaultBalance
 	carryoverBalance := 0.0
+	topupBalance := 0.0
 	status := "normal"
 	u, err := s.store.GetUser(c.Request.Context(), username)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -3696,6 +3741,7 @@ func (s *Server) handleUserMyBalance(c *gin.Context) {
 	if err == nil {
 		balance = u.Balance
 		carryoverBalance = u.CarryoverBalance
+		topupBalance = u.TopupBalance
 		status = u.Status
 	}
 	exclusiveTotal, err := s.store.GetUserExclusiveBalanceTotal(c.Request.Context(), username)
@@ -3728,19 +3774,20 @@ func (s *Server) handleUserMyBalance(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	effectiveBalance := balance + carryoverBalance
+	effectiveBalance := round4(balance + carryoverBalance + topupBalance)
 	effectiveStatus := EffectiveStatusForBalance(status, manualBlocked, effectiveBalance, s.cfg.WarningThreshold, s.cfg.LimitedThreshold)
 	currentOverdraft := 0.0
 	if effectiveBalance < 0 {
 		currentOverdraft = -effectiveBalance
 	}
 	maxOverdraftLimit := normalizeMonthlyMaxOverdraftLimit(monthlyCfg.MaxOverdraftLimit)
-	totalBalance := balance + carryoverBalance + exclusiveTotal
+	totalBalance := round4(effectiveBalance + exclusiveTotal)
 	c.JSON(http.StatusOK, gin.H{
 		"username":                    username,
 		"balance":                     balance,
 		"general_balance":             balance,
 		"carryover_balance":           carryoverBalance,
+		"topup_balance":               topupBalance,
 		"exclusive_balance":           exclusiveTotal,
 		"total_balance":               totalBalance,
 		"exclusive_balances":          exclusiveRows,
@@ -3774,24 +3821,34 @@ func userPointsRecordReason(row PointsOperationRecord) string {
 		return "管理员手动增加结转积分"
 	case "points_adjust_node_plus":
 		return "管理员手动增加节点专属积分"
+	case "points_adjust_topup_plus":
+		return "管理员充值（不过期）"
+	case topupDebtRepayMethod:
+		return "充值抵扣欠费"
 	case "points_batch_plus", "points_batch_grant":
 		return "管理员全体加分"
 	case "points_batch_carry_plus":
 		return "管理员全体增加结转积分"
 	case "points_batch_node_plus":
 		return "管理员全体增加节点专属积分"
+	case "points_batch_topup_plus":
+		return "管理员全体充值（不过期）"
 	case "points_batch_filtered_plus":
 		return "管理员按筛选结果批量加分"
 	case "points_batch_filtered_carry_plus":
 		return "管理员按筛选结果批量增加结转积分"
 	case "points_batch_filtered_node_plus":
 		return "管理员按筛选结果批量增加节点专属积分"
+	case "points_batch_filtered_topup_plus":
+		return "管理员按筛选结果批量充值（不过期）"
 	case "points_batch_filtered_set":
 		return "管理员按筛选结果设定通用积分"
 	case "points_batch_filtered_set_carry":
 		return "管理员按筛选结果设定结转积分"
 	case "points_batch_filtered_set_node":
 		return "管理员按筛选结果设定节点专属积分"
+	case "points_batch_filtered_set_topup":
+		return "管理员按筛选结果设定充值积分"
 	default:
 		return ""
 	}
@@ -4028,8 +4085,9 @@ func (s *Server) buildUserMappedNodeInfos(ctx context.Context, rows []UserNodeAc
 			continue
 		}
 		info := UserMappedNodeInfo{
-			NodeID:        nodeID,
-			LocalUsername: localUsername,
+			NodeID:         nodeID,
+			LocalUsername:  localUsername,
+			BillingEnabled: true,
 		}
 
 		nodeStatus, seen := statusCache[nodeID]
@@ -4051,6 +4109,7 @@ func (s *Server) buildUserMappedNodeInfos(ctx context.Context, rows []UserNodeAc
 			info.CPUCount = nodeStatus.CPUCount
 			info.GPUModel = strings.TrimSpace(nodeStatus.GPUModel)
 			info.GPUCount = nodeStatus.GPUCount
+			info.BillingEnabled = nodeStatus.PointsInterceptEnabled
 		}
 
 		policy, seen := pricePolicyCache[nodeID]
@@ -7966,7 +8025,12 @@ func (s *Server) handleAdminNodePointsInterceptSet(c *gin.Context) {
 				if err != nil {
 					continue
 				}
-				effectiveBalance := pu.Balance + pu.CarryoverBalance
+				exclusiveByNode, err := s.store.NodeExclusiveBalancesByNode(c.Request.Context(), billing)
+				if err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				effectiveBalance := round4(pu.UsableBalance() + exclusiveByNode[nodeID])
 				overdraftExceeded := isOverdraftExceeded(effectiveBalance, monthlyCfg.MaxOverdraftLimit)
 				switch {
 				case overdraftExceeded:
@@ -10263,9 +10327,16 @@ func (s *Server) handleMetrics(c *gin.Context) {
 
 	// 先做轻量清洗：去掉无效记录，避免污染账单
 	cleaned := make([]UserProcess, 0, len(data.Users))
+	regularAccounts := reportedRegularAccounts(data.LocalUsers)
+	droppedSystem := 0
 	for _, p := range data.Users {
 		p.Username = strings.TrimSpace(p.Username)
 		if p.Username == "" || p.PID <= 0 {
+			continue
+		}
+		// 系统账号（守护进程）的进程不计费，也不会因此自动创建 users 积分行。
+		if isNodeSystemAccount(p.Username, regularAccounts) {
+			droppedSystem++
 			continue
 		}
 		p.Command = sanitizeProcessCommand(p.Command)
@@ -10273,6 +10344,7 @@ func (s *Server) handleMetrics(c *gin.Context) {
 		cleaned = append(cleaned, p)
 	}
 	data.Users = cleaned
+	s.metr.observeSystemAccountProcessesDropped(droppedSystem)
 
 	ctx := c.Request.Context()
 	actions, err := s.processMetrics(ctx, data, reportTS)
@@ -11008,16 +11080,23 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 				// 补报只扣积分；限速/欠费动作由下一次实时上报按最新余额生成。
 				continue
 			}
-			effectiveBalance := res.EffectiveBalance
-			prevOverdraftExceeded := isOverdraftExceeded(res.PrevEffectiveBalance, monthlyCfg.MaxOverdraftLimit)
+			// 本节点上的可用积分 = 通用可用积分（月度 + 结转 + 充值）+ 本节点专属积分。
+			effectiveBalance := res.NodeEffectiveBalance
+			prevOverdraftExceeded := isOverdraftExceeded(res.PrevNodeEffectiveBalance, monthlyCfg.MaxOverdraftLimit)
 			nowOverdraftExceeded := isOverdraftExceeded(effectiveBalance, monthlyCfg.MaxOverdraftLimit)
+			nodeStatus, prevNodeStatus := res.User.Status, res.PrevStatus
+			if res.NodeEffectiveBalance != res.EffectiveBalance || res.PrevNodeEffectiveBalance != res.PrevEffectiveBalance {
+				nodeStatus = StatusForBalance(res.NodeEffectiveBalance, s.cfg.WarningThreshold, s.cfg.LimitedThreshold)
+				prevNodeStatus = StatusForBalance(res.PrevNodeEffectiveBalance, s.cfg.WarningThreshold, s.cfg.LimitedThreshold)
+			}
 
 			// 注意：扣费与余额状态以“计费账号”为准；但下发动作必须针对“节点本地账号”，否则 Agent 无法生效。
 			for localUsername := range b.locals {
 				uLocal := res.User
 				uLocal.Username = localUsername
 				uLocal.Balance = effectiveBalance
-				actions = append(actions, DecideActions(res.PrevStatus, uLocal, s.cfg.WarningThreshold, s.cfg.LimitedThreshold, monthlyCfg.MaxOverdraftLimit)...)
+				uLocal.Status = nodeStatus
+				actions = append(actions, DecideActions(prevNodeStatus, uLocal, s.cfg.WarningThreshold, s.cfg.LimitedThreshold, monthlyCfg.MaxOverdraftLimit)...)
 				gpuReason := fmt.Sprintf("余额 %.2f 未超过欠费阈值 %.2f，恢复 GPU 可见性", effectiveBalance, killAllProcessBalanceThreshold(monthlyCfg.MaxOverdraftLimit))
 				if nowOverdraftExceeded {
 					gpuReason = fmt.Sprintf("余额 %.2f 已超过欠费上限 %.2f（欠费阈值 %.2f），加入欠费 GPU 限制组并隐藏 GPU", effectiveBalance, normalizeMonthlyMaxOverdraftLimit(monthlyCfg.MaxOverdraftLimit), killAllProcessBalanceThreshold(monthlyCfg.MaxOverdraftLimit))
@@ -11148,9 +11227,13 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 				}
 				return balanceSnapshot{}, err
 			}
+			nodeExclusive, err := s.store.GetNodeExclusiveBalanceTx(ctx, tx, billingUsername, data.NodeID)
+			if err != nil {
+				return balanceSnapshot{}, err
+			}
 			v := balanceSnapshot{
 				storedStatus:     u.Status,
-				effectiveBalance: u.Balance + u.CarryoverBalance,
+				effectiveBalance: round4(u.UsableBalance() + nodeExclusive),
 			}
 			balanceByBilling[billingUsername] = v
 			return v, nil
@@ -11159,9 +11242,11 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 		for localUsername := range billedLocalUsers {
 			syncedRuntimeUsers[localUsername] = struct{}{}
 		}
+		regularAccounts := reportedRegularAccounts(data.LocalUsers)
 		syncRuntimeUserState := func(localUsername string, reasonPrefix string, allowUnmappedFallback bool) error {
 			localUsername = strings.TrimSpace(localUsername)
-			if localUsername == "" || strings.EqualFold(localUsername, "root") {
+			if localUsername == "" || isNodeSystemAccount(localUsername, regularAccounts) {
+				// root 与系统账号不参与积分余额驱动的限速/欠费动作。
 				return nil
 			}
 			pointsBypassed, err := isPointsBypassLocal(localUsername)
@@ -11454,11 +11539,6 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 	actions = append(actions, s.popNodeActions(data.NodeID)...)
 	s.metr.observeReport(now, false, usageRecords, actions)
 	return actions, nil
-}
-
-func round4(v float64) float64 {
-	// 避免引入更多依赖，使用 billing.go 同样的舍入策略
-	return float64(int64(v*10000+0.5)) / 10000
 }
 
 func detectMiningIndicators(command string) []string {

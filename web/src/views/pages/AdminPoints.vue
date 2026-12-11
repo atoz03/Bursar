@@ -73,13 +73,16 @@
           </template>
         </el-table-column>
         <el-table-column prop="total_balance" label="总积分" width="120" sortable="custom">
-          <template #default="{ row }">{{ fmt2(row.total_balance ?? ((row.general_balance ?? row.balance) + (row.carryover_balance ?? 0) + (row.exclusive_balance ?? 0))) }}</template>
+          <template #default="{ row }">{{ fmt2(pointsUserTotalBalance(row)) }}</template>
         </el-table-column>
         <el-table-column prop="general_balance" label="通用积分" width="120" sortable="custom">
           <template #default="{ row }">{{ fmt2(row.general_balance ?? row.balance) }}</template>
         </el-table-column>
         <el-table-column prop="carryover_balance" label="结转积分" width="120" sortable="custom">
           <template #default="{ row }">{{ fmt2(row.carryover_balance ?? 0) }}</template>
+        </el-table-column>
+        <el-table-column prop="topup_balance" label="充值积分" width="120" sortable="custom">
+          <template #default="{ row }">{{ fmt2(row.topup_balance ?? 0) }}</template>
         </el-table-column>
         <el-table-column prop="exclusive_balance" label="专属积分" width="120" sortable="custom">
           <template #default="{ row }">{{ fmt2(row.exclusive_balance ?? 0) }}</template>
@@ -121,7 +124,8 @@
           <el-checkbox v-model="filteredBatchOnlyRegular">仅普通用户</el-checkbox>
         </el-form-item>
         <el-form-item label="积分类别">
-          <el-select v-model="filteredBatchScope" style="width: 160px">
+          <el-select v-model="filteredBatchScope" style="width: 190px">
+            <el-option label="充值积分（不过期）" value="topup" />
             <el-option label="通用积分" value="general" />
             <el-option label="结转积分" value="carryover" />
             <el-option label="节点专属积分" value="node_exclusive" />
@@ -174,7 +178,8 @@
       </template>
       <el-form inline>
         <el-form-item label="积分类别">
-          <el-select v-model="batchScope" style="width: 160px">
+          <el-select v-model="batchScope" style="width: 190px">
+            <el-option label="充值积分（不过期）" value="topup" />
             <el-option label="通用积分" value="general" />
             <el-option label="结转积分" value="carryover" />
             <el-option label="节点专属积分" value="node_exclusive" />
@@ -295,6 +300,9 @@
         </el-form-item>
       </el-form>
       <div class="sub">
+        月初重置只把通用积分重置为当月额度，结转积分按上限封顶；充值积分不过期，不受重置影响。扣费顺序：节点专属 → 结转 → 通用 → 充值。
+      </div>
+      <div class="sub">
         上次发放时间：{{ fmtDateTime(monthlyStatus.last_run?.run_at || "") }}
       </div>
       <div v-if="monthlyStatus.run?.run_at" class="sub">
@@ -375,6 +383,7 @@
           <div class="adjust-balance-wrap">
             <el-tag type="success" effect="plain">通用 {{ fmt2(adjustCurrentGeneralBalance) }}</el-tag>
             <el-tag type="info" effect="plain">结转 {{ fmt2(adjustCurrentCarryoverBalance) }}</el-tag>
+            <el-tag type="danger" effect="plain">充值 {{ fmt2(adjustCurrentTopupBalance) }}</el-tag>
             <el-tag type="warning" effect="plain">专属 {{ fmt2(adjustCurrentExclusiveBalance) }}</el-tag>
             <el-tag type="primary" effect="plain">总计 {{ fmt2(adjustCurrentTotalBalance) }}</el-tag>
           </div>
@@ -393,10 +402,12 @@
         </el-form-item>
         <el-form-item label="积分类型">
           <el-radio-group v-model="adjustScope">
+            <el-radio-button label="topup">充值积分</el-radio-button>
             <el-radio-button label="general">通用积分</el-radio-button>
             <el-radio-button label="carryover">结转积分</el-radio-button>
             <el-radio-button label="node_exclusive">节点专属积分</el-radio-button>
           </el-radio-group>
+          <div v-if="adjustScope === 'topup'" class="sub">充值积分不过期，月初重置不清零；加分时先抵扣通用积分欠费。</div>
         </el-form-item>
         <el-form-item v-if="adjustScope === 'node_exclusive'" label="节点编号">
           <el-input v-model="adjustNodeId" placeholder="例如 node-01" />
@@ -427,12 +438,13 @@ import PlatformUserDetailDialog from "../../components/PlatformUserDetailDialog.
 import { Clock, Coin, DataBoard, Document, UserFilled } from "@element-plus/icons-vue";
 
 type PointsKeywordField = "all" | "username" | "real_name" | "student_id" | "advisor" | "email" | "phone";
-type PointsScope = "general" | "carryover" | "node_exclusive";
+type PointsScope = "general" | "carryover" | "topup" | "node_exclusive";
 type SortOrder = "ascending" | "descending" | null;
 type PointsUserSortKey =
   | "total_balance"
   | "general_balance"
   | "carryover_balance"
+  | "topup_balance"
   | "exclusive_balance"
   | "username"
   | "role"
@@ -467,12 +479,12 @@ const monthlyStatus = reactive<{ month_key: string; has_run: boolean; run: Month
 
 const batchAmount = ref(50);
 const batchReason = ref("");
-const batchScope = ref<PointsScope>("general");
+const batchScope = ref<PointsScope>("topup");
 const batchNodeId = ref("");
 const filteredBatchAmount = ref(30);
 const filteredBatchSetValue = ref(0);
 const filteredBatchReason = ref("");
-const filteredBatchScope = ref<PointsScope>("general");
+const filteredBatchScope = ref<PointsScope>("topup");
 const filteredBatchNodeId = ref("");
 const filteredBatchLoading = ref(false);
 const filteredBatchSetLoading = ref(false);
@@ -494,12 +506,13 @@ const adjustVisible = ref(false);
 const adjustUsername = ref("");
 const adjustDelta = ref(100);
 const adjustReason = ref("");
-const adjustScope = ref<"general" | "carryover" | "node_exclusive">("general");
+const adjustScope = ref<PointsScope>("topup");
 const adjustNodeId = ref("");
 const adjustBalanceLoading = ref(false);
 const adjustBalanceError = ref("");
 const adjustCurrentGeneralBalance = ref(0);
 const adjustCurrentCarryoverBalance = ref(0);
+const adjustCurrentTopupBalance = ref(0);
 const adjustCurrentExclusiveBalance = ref(0);
 const adjustCurrentTotalBalance = ref(0);
 const adjustNodeBalances = ref<Array<{ node_id: string; balance: number }>>([]);
@@ -582,7 +595,7 @@ function roleSortWeight(role?: string): number {
 }
 
 function pointsUserTotalBalance(row: PointsUser): number {
-  return Number(row.total_balance ?? ((row.general_balance ?? row.balance) + (row.carryover_balance ?? 0) + (row.exclusive_balance ?? 0)));
+  return Number(row.total_balance ?? ((row.general_balance ?? row.balance) + (row.carryover_balance ?? 0) + (row.topup_balance ?? 0) + (row.exclusive_balance ?? 0)));
 }
 
 function compareNumberLike(a: number, b: number): number {
@@ -597,6 +610,7 @@ function pointsUserSortValue(row: PointsUser, key: PointsUserSortKey): number | 
   if (key === "total_balance") return pointsUserTotalBalance(row);
   if (key === "general_balance") return Number(row.general_balance ?? row.balance ?? 0);
   if (key === "carryover_balance") return Number(row.carryover_balance ?? 0);
+  if (key === "topup_balance") return Number(row.topup_balance ?? 0);
   if (key === "exclusive_balance") return Number(row.exclusive_balance ?? 0);
   if (key === "role") return roleSortWeight(row.role);
   return String((row as any)?.[key] ?? "").trim();
@@ -768,25 +782,33 @@ function opLabel(method: string): string {
   if (m === "points_adjust_minus") return "单用户扣分";
   if (m === "points_adjust_carry_plus") return "单用户结转加分";
   if (m === "points_adjust_carry_minus") return "单用户结转扣分";
+  if (m === "points_adjust_topup_plus") return "单用户充值";
+  if (m === "points_adjust_topup_minus") return "单用户充值扣减";
   if (m === "points_adjust_node_plus") return "单用户节点专属加分";
   if (m === "points_adjust_node_minus") return "单用户节点专属扣分";
   if (m === "points_batch_plus" || m === "points_batch_grant") return "全体加分";
   if (m === "points_batch_minus") return "全体扣分";
   if (m === "points_batch_carry_plus") return "全体结转加分";
   if (m === "points_batch_carry_minus") return "全体结转扣分";
+  if (m === "points_batch_topup_plus") return "全体充值";
+  if (m === "points_batch_topup_minus") return "全体充值扣减";
   if (m === "points_batch_node_plus") return "全体节点专属加分";
   if (m === "points_batch_node_minus") return "全体节点专属扣分";
   if (m === "points_batch_filtered_plus") return "筛选批量加分";
   if (m === "points_batch_filtered_minus") return "筛选批量扣分";
   if (m === "points_batch_filtered_carry_plus") return "筛选批量结转加分";
   if (m === "points_batch_filtered_carry_minus") return "筛选批量结转扣分";
+  if (m === "points_batch_filtered_topup_plus") return "筛选批量充值";
+  if (m === "points_batch_filtered_topup_minus") return "筛选批量充值扣减";
   if (m === "points_batch_filtered_node_plus") return "筛选批量节点专属加分";
   if (m === "points_batch_filtered_node_minus") return "筛选批量节点专属扣分";
   if (m === "points_batch_filtered_set") return "筛选批量设定通用积分";
   if (m === "points_batch_filtered_set_carry") return "筛选批量设定结转积分";
+  if (m === "points_batch_filtered_set_topup") return "筛选批量设定充值积分";
   if (m === "points_batch_filtered_set_node") return "筛选批量设定节点专属积分";
   if (m === "monthly_reset") return "月初重置";
   if (m === "monthly_carryover_reset") return "月初结转重置";
+  if (m === "topup_debt_repay") return "充值抵扣欠费";
   return m || "-";
 }
 
@@ -794,11 +816,13 @@ function pointsScopeLabel(scope: string): string {
   const s = String(scope || "").trim();
   if (s === "node_exclusive") return "节点专属";
   if (s === "carryover") return "结转";
+  if (s === "topup") return "充值";
   return "通用";
 }
 
 function pointsScopeText(scope: PointsScope, nodeID?: string): string {
   if (scope === "carryover") return "结转积分";
+  if (scope === "topup") return "充值积分";
   if (scope === "node_exclusive") return `节点专属积分（节点 ${String(nodeID || "").trim() || "-"})`;
   return "通用积分";
 }
@@ -813,6 +837,8 @@ function targetAccountLabel(row: PointsOperationRecord): string {
     method === "points_batch_grant" ||
     method === "points_batch_carry_plus" ||
     method === "points_batch_carry_minus" ||
+    method === "points_batch_topup_plus" ||
+    method === "points_batch_topup_minus" ||
     method === "points_batch_node_plus" ||
     method === "points_batch_node_minus"
   ) {
@@ -823,10 +849,13 @@ function targetAccountLabel(row: PointsOperationRecord): string {
     method === "points_batch_filtered_minus" ||
     method === "points_batch_filtered_carry_plus" ||
     method === "points_batch_filtered_carry_minus" ||
+    method === "points_batch_filtered_topup_plus" ||
+    method === "points_batch_filtered_topup_minus" ||
     method === "points_batch_filtered_node_plus" ||
     method === "points_batch_filtered_node_minus" ||
     method === "points_batch_filtered_set" ||
     method === "points_batch_filtered_set_carry" ||
+    method === "points_batch_filtered_set_topup" ||
     method === "points_batch_filtered_set_node"
   ) {
     return "筛选用户组";
@@ -837,16 +866,19 @@ function targetAccountLabel(row: PointsOperationRecord): string {
 function setAdjustCurrentBalances(
   generalBalance: number,
   carryoverBalance: number,
+  topupBalance: number,
   exclusiveBalance: number,
   totalBalance?: number,
 ) {
   const g = Number(generalBalance || 0);
   const c = Number(carryoverBalance || 0);
+  const t = Number(topupBalance || 0);
   const e = Number(exclusiveBalance || 0);
   adjustCurrentGeneralBalance.value = g;
   adjustCurrentCarryoverBalance.value = c;
+  adjustCurrentTopupBalance.value = t;
   adjustCurrentExclusiveBalance.value = e;
-  adjustCurrentTotalBalance.value = Number(totalBalance ?? (g + c + e));
+  adjustCurrentTotalBalance.value = Number(totalBalance ?? (g + c + t + e));
 }
 
 async function loadAdjustCurrentBalances(username: string) {
@@ -861,9 +893,10 @@ async function loadAdjustCurrentBalances(username: string) {
     const user = r.user;
     const general = Number(user.general_balance ?? user.balance ?? 0);
     const carryover = Number(user.carryover_balance ?? 0);
+    const topup = Number(user.topup_balance ?? 0);
     const exclusive = Number(user.exclusive_balance ?? 0);
-    const total = Number(user.total_balance ?? (general + carryover + exclusive));
-    setAdjustCurrentBalances(general, carryover, exclusive, total);
+    const total = Number(user.total_balance ?? (general + carryover + topup + exclusive));
+    setAdjustCurrentBalances(general, carryover, topup, exclusive, total);
     adjustNodeBalances.value = (user.exclusive_balances ?? []).map((x) => ({
       node_id: String(x.node_id || "").trim(),
       balance: Number(x.balance || 0),
@@ -1008,15 +1041,16 @@ function openAdjust(row: PointsUser) {
   adjustUsername.value = row.username;
   adjustDelta.value = 100;
   adjustReason.value = "";
-  adjustScope.value = "general";
+  adjustScope.value = "topup";
   adjustNodeId.value = "";
   adjustBalanceError.value = "";
   adjustBalanceLoading.value = false;
   const general = Number(row.general_balance ?? row.balance ?? 0);
   const carryover = Number(row.carryover_balance ?? 0);
+  const topup = Number(row.topup_balance ?? 0);
   const exclusive = Number(row.exclusive_balance ?? 0);
-  const total = Number(row.total_balance ?? (general + carryover + exclusive));
-  setAdjustCurrentBalances(general, carryover, exclusive, total);
+  const total = Number(row.total_balance ?? (general + carryover + topup + exclusive));
+  setAdjustCurrentBalances(general, carryover, topup, exclusive, total);
   adjustNodeBalances.value = [];
   adjustVisible.value = true;
   void loadAdjustCurrentBalances(row.username);
@@ -1052,9 +1086,7 @@ async function submitAdjust() {
       node_id: adjustNodeId.value.trim(),
     });
     adjustVisible.value = false;
-    const label = r.scope === "node_exclusive"
-      ? `节点专属积分（节点 ${r.node_id || "-"})`
-      : (r.scope === "carryover" ? "结转积分" : "通用积分");
+    const label = pointsScopeText((r.scope as PointsScope) || adjustScope.value, r.node_id);
     if ((r.interrupt_targets || 0) > 0) {
       success.value = `${label}调整成功，已下发 ${r.interrupt_targets} 个节点账号的强制中断`;
     } else {
@@ -1133,8 +1165,8 @@ async function runFilteredBatchSet() {
     error.value = "节点专属积分模式下必须填写节点编号";
     return;
   }
-  if ((scope === "carryover" || scope === "node_exclusive") && value < 0) {
-    error.value = "结转积分和节点专属积分不能设为负数";
+  if ((scope === "carryover" || scope === "topup" || scope === "node_exclusive") && value < 0) {
+    error.value = "结转积分、充值积分和节点专属积分不能设为负数";
     return;
   }
   const targets = filteredBatchTargetUsernames.value;

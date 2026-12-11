@@ -17,14 +17,14 @@ type adminPointsAdjustReq struct {
 	Username string  `json:"username"`
 	Delta    float64 `json:"delta"`
 	Reason   string  `json:"reason"`
-	Scope    string  `json:"scope"`   // general | carryover | node_exclusive
+	Scope    string  `json:"scope"`   // general | carryover | topup | node_exclusive
 	NodeID   string  `json:"node_id"` // scope=node_exclusive 时必填
 }
 
 type adminPointsBatchGrantReq struct {
 	Amount float64 `json:"amount"`
 	Reason string  `json:"reason"`
-	Scope  string  `json:"scope"`   // general | carryover | node_exclusive
+	Scope  string  `json:"scope"`   // general | carryover | topup | node_exclusive
 	NodeID string  `json:"node_id"` // scope=node_exclusive 时必填
 }
 
@@ -32,7 +32,7 @@ type adminPointsBatchAdjustUsersReq struct {
 	Amount    float64  `json:"amount"`
 	Reason    string   `json:"reason"`
 	Usernames []string `json:"usernames"`
-	Scope     string   `json:"scope"`   // general | carryover | node_exclusive
+	Scope     string   `json:"scope"`   // general | carryover | topup | node_exclusive
 	NodeID    string   `json:"node_id"` // scope=node_exclusive 时必填
 }
 
@@ -40,7 +40,7 @@ type adminPointsBatchSetUsersReq struct {
 	Value     float64  `json:"value"`
 	Reason    string   `json:"reason"`
 	Usernames []string `json:"usernames"`
-	Scope     string   `json:"scope"`   // general | carryover | node_exclusive
+	Scope     string   `json:"scope"`   // general | carryover | topup | node_exclusive
 	NodeID    string   `json:"node_id"` // scope=node_exclusive 时必填
 }
 
@@ -97,8 +97,8 @@ func normalizePointsAdjustScope(scope string) (string, error) {
 	if scope == "" {
 		scope = "general"
 	}
-	if scope != "general" && scope != "carryover" && scope != "node_exclusive" {
-		return "", errors.New("scope 仅支持 general、carryover 或 node_exclusive")
+	if !isUserLedgerPointsScope(scope) && scope != "node_exclusive" {
+		return "", errors.New("scope 仅支持 general、carryover、topup 或 node_exclusive")
 	}
 	return scope, nil
 }
@@ -177,29 +177,78 @@ func (s *Server) listBillingUserTargets(ctx context.Context, billingUsername str
 	return out, nil
 }
 
-func (s *Server) enqueueHardInterruptForBillingUser(ctx context.Context, billingUsername string, maxOverdraftLimit float64, reason string) (int, error) {
+// overdraftChange 描述一次管理员积分变动：通用可用积分（月度 + 结转 + 充值）变动前后的值。
+// 变动的是某个节点的专属积分时，ExclusiveNodeID/PrevExclusive 给出该节点变动前的专属积分。
+type overdraftChange struct {
+	PrevUsable      float64
+	NextUsable      float64
+	ExclusiveNodeID string
+	PrevExclusive   float64
+}
+
+// mayCrossOverdraft：只有可用积分减少（或扣减了某节点的专属积分）才可能在某个节点上越过欠费上限。
+func (c overdraftChange) mayCrossOverdraft() bool {
+	return c.NextUsable < c.PrevUsable || strings.TrimSpace(c.ExclusiveNodeID) != ""
+}
+
+// enqueueHardInterruptForBillingUser 按节点判断：这次变动让该节点上的可用积分（通用可用积分 + 本节点专属积分）
+// 首次越过欠费上限时，才在该节点下发 kill_all_processes，与每分钟计费和限速刷新的口径一致。
+// 积分拦截关闭的节点不扣分、不限速，也不强制中断。返回下发中断的节点账号数。
+func (s *Server) enqueueHardInterruptForBillingUser(ctx context.Context, billingUsername string, change overdraftChange, maxOverdraftLimit float64, reason string) (int, error) {
 	billingUsername = strings.TrimSpace(billingUsername)
 	if billingUsername == "" {
 		return 0, errors.New("billing_username 不能为空")
+	}
+	if !change.mayCrossOverdraft() {
+		return 0, nil
 	}
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
 		reason = fmt.Sprintf("欠费超过 %.2f 积分上限，强制中断所有进程", normalizeMonthlyMaxOverdraftLimit(maxOverdraftLimit))
 	}
 	targets, err := s.listBillingUserTargets(ctx, billingUsername)
+	if err != nil || len(targets) == 0 {
+		return 0, err
+	}
+	nodes, err := s.store.ListNodes(ctx, 5000)
 	if err != nil {
 		return 0, err
 	}
+	interceptEnabled := make(map[string]bool, len(nodes))
+	for _, n := range nodes {
+		interceptEnabled[n.NodeID] = n.PointsInterceptEnabled
+	}
+	exclusiveByNode, err := s.store.NodeExclusiveBalancesByNode(ctx, billingUsername)
+	if err != nil {
+		return 0, err
+	}
+	exclusiveNodeID := strings.TrimSpace(change.ExclusiveNodeID)
+	queued := 0
 	for _, t := range targets {
-		nodeID := t.NodeID
-		localUsername := t.LocalUsername
-		s.enqueueNodeAction(nodeID, Action{
+		if !interceptEnabled[t.NodeID] {
+			continue
+		}
+		nextExclusive := exclusiveByNode[t.NodeID]
+		prevExclusive := nextExclusive
+		if exclusiveNodeID != "" && t.NodeID == exclusiveNodeID {
+			prevExclusive = change.PrevExclusive
+			if prevExclusive < 0 {
+				prevExclusive = 0
+			}
+		}
+		prev := round4(change.PrevUsable + prevExclusive)
+		next := round4(change.NextUsable + nextExclusive)
+		if !shouldTriggerOverdraftInterrupt(prev, next, maxOverdraftLimit) {
+			continue
+		}
+		s.enqueueNodeAction(t.NodeID, Action{
 			Type:     "kill_all_processes",
-			Username: localUsername,
+			Username: t.LocalUsername,
 			Reason:   reason,
 		})
+		queued++
 	}
-	return len(targets), nil
+	return queued, nil
 }
 
 func (s *Server) applyMonthlyPointsReset(ctx context.Context, runBy string, force bool) (pointsMonthlyResetSummary, error) {
@@ -228,16 +277,10 @@ func (s *Server) applyMonthlyPointsReset(ctx context.Context, runBy string, forc
 	}
 	out.TotalUsers = len(users)
 
-	interruptUsers := map[string]struct{}{}
+	interruptUsers := map[string]overdraftChange{}
 	stateRecheckUsers := map[string]float64{}
 	changedUsers := 0
-	monthlyCfg := MonthlyPointsConfig{
-		DoctorPoints:      200,
-		MasterPoints:      100,
-		OtherPoints:       50,
-		CarryoverLimit:    500,
-		MaxOverdraftLimit: 500,
-	}
+	monthlyCfg := defaultMonthlyPointsConfig()
 	method := "monthly_reset"
 	carryMethod := "monthly_carryover_reset"
 	if err := s.store.WithTx(ctx, func(tx *sql.Tx) error {
@@ -267,20 +310,13 @@ func (s *Server) applyMonthlyPointsReset(ctx context.Context, runBy string, forc
 			if v, ok := specialMap[u.Username]; ok {
 				target = v
 			}
-			prevUsable := u.GeneralBalance + u.CarryoverBalance
-			targetCarry := prevUsable
-			if targetCarry < 0 {
-				targetCarry = 0
-			}
-			if targetCarry > monthlyCfg.CarryoverLimit {
-				targetCarry = monthlyCfg.CarryoverLimit
-			}
-			res, deltaGeneral, deltaCarryover, err := s.store.SetGeneralAndCarryoverBalanceTx(
+			// 结转按事务内锁定的最新余额计算；充值积分（topup）不参与重置。
+			res, deltaGeneral, deltaCarryover, err := s.store.ResetMonthlyGrantTx(
 				ctx,
 				tx,
 				u.Username,
 				target,
-				targetCarry,
+				monthlyCfg.CarryoverLimit,
 				method,
 				carryMethod,
 				now,
@@ -291,10 +327,10 @@ func (s *Server) applyMonthlyPointsReset(ctx context.Context, runBy string, forc
 			}
 			if deltaGeneral != 0 || deltaCarryover != 0 {
 				changedUsers++
-				stateRecheckUsers[u.Username] = res.User.Balance + res.User.CarryoverBalance
+				stateRecheckUsers[u.Username] = res.User.UsableBalance()
 			}
-			if shouldTriggerOverdraftInterrupt(res.PrevEffectiveBalance, res.EffectiveBalance, monthlyCfg.MaxOverdraftLimit) {
-				interruptUsers[u.Username] = struct{}{}
+			if change := (overdraftChange{PrevUsable: res.PrevEffectiveBalance, NextUsable: res.EffectiveBalance}); change.mayCrossOverdraft() {
+				interruptUsers[u.Username] = change
 			}
 		}
 
@@ -313,10 +349,11 @@ func (s *Server) applyMonthlyPointsReset(ctx context.Context, runBy string, forc
 	out.ChangedUsers = changedUsers
 	interruptedTargets := 0
 	killThreshold := killAllProcessBalanceThreshold(monthlyCfg.MaxOverdraftLimit)
-	for username := range interruptUsers {
+	for username, change := range interruptUsers {
 		n, err := s.enqueueHardInterruptForBillingUser(
 			ctx,
 			username,
+			change,
 			monthlyCfg.MaxOverdraftLimit,
 			fmt.Sprintf("月初重置后余额低于 %.2f 积分，已超过每月最大欠费上限，强制中断", killThreshold),
 		)
@@ -479,6 +516,13 @@ func (s *Server) handleAdminPointsAdjust(c *gin.Context) {
 			method = "points_adjust_node_plus"
 		}
 	}
+	if req.Scope == "topup" {
+		if req.Delta < 0 {
+			method = "points_adjust_topup_minus"
+		} else {
+			method = "points_adjust_topup_plus"
+		}
+	}
 	now := time.Now()
 	actionCtx := withRechargeReason(c.Request.Context(), req.Reason)
 	var res BalanceUpdateResult
@@ -517,11 +561,7 @@ func (s *Server) handleAdminPointsAdjust(c *gin.Context) {
 			}
 			return nil
 		}
-		if req.Scope == "carryover" {
-			res, err = s.store.AdjustCarryoverBalanceTx(actionCtx, tx, req.Username, req.Delta, method, now, s.cfg)
-		} else {
-			res, err = s.store.AdjustBalanceTx(actionCtx, tx, req.Username, req.Delta, method, now, s.cfg)
-		}
+		res, err = s.store.AdjustUserPointsScopeTx(actionCtx, tx, req.Username, req.Scope, req.Delta, method, now, s.cfg)
 		if err != nil {
 			return err
 		}
@@ -534,20 +574,24 @@ func (s *Server) handleAdminPointsAdjust(c *gin.Context) {
 	}
 
 	interruptTargets := 0
-	maxOverdraftLimit := 0.0
-	if req.Scope == "general" || req.Scope == "carryover" {
-		limit, err := s.getMonthlyMaxOverdraftLimit(c.Request.Context())
+	var change overdraftChange
+	if isUserLedgerPointsScope(req.Scope) {
+		change = overdraftChange{PrevUsable: res.PrevEffectiveBalance, NextUsable: res.EffectiveBalance}
+	} else if req.Delta < 0 {
+		usable := res.User.UsableBalance()
+		change = overdraftChange{PrevUsable: usable, NextUsable: usable, ExclusiveNodeID: req.NodeID, PrevExclusive: round4(nodeExclusiveCurrent - req.Delta)}
+	}
+	if change.mayCrossOverdraft() {
+		maxOverdraftLimit, err := s.getMonthlyMaxOverdraftLimit(c.Request.Context())
 		if err != nil {
 			c.JSON(500, gin.H{"error": "积分已调整，但读取欠费上限失败: " + err.Error()})
 			return
 		}
-		maxOverdraftLimit = limit
-	}
-	if (req.Scope == "general" || req.Scope == "carryover") && shouldTriggerOverdraftInterrupt(res.PrevEffectiveBalance, res.EffectiveBalance, maxOverdraftLimit) {
 		killThreshold := killAllProcessBalanceThreshold(maxOverdraftLimit)
 		n, err := s.enqueueHardInterruptForBillingUser(
 			c.Request.Context(),
 			req.Username,
+			change,
 			maxOverdraftLimit,
 			fmt.Sprintf("管理员调整后余额低于 %.2f 积分，已超过每月最大欠费上限，强制中断", killThreshold),
 		)
@@ -563,11 +607,13 @@ func (s *Server) handleAdminPointsAdjust(c *gin.Context) {
 	gpuRefreshError := ""
 	memoryRefreshTargets := 0
 	memoryRefreshError := ""
-	if req.Scope == "general" || req.Scope == "carryover" {
+	// 节点专属积分也计入该节点上的可用积分，调整任何积分池后都要重算限制。
+	usableBalance := res.User.UsableBalance()
+	{
 		n, err := s.refreshCPUQuotaForBillingUser(
 			c.Request.Context(),
 			req.Username,
-			res.User.Balance+carryoverBalance,
+			usableBalance,
 			fmt.Sprintf("管理员积分调整后重算限速（%s）", req.Username),
 		)
 		if err != nil {
@@ -579,7 +625,7 @@ func (s *Server) handleAdminPointsAdjust(c *gin.Context) {
 		n, err = s.refreshGPUAccessForBillingUser(
 			c.Request.Context(),
 			req.Username,
-			res.User.Balance+carryoverBalance,
+			usableBalance,
 			fmt.Sprintf("管理员积分调整后同步 GPU 限制（%s）", req.Username),
 		)
 		if err != nil {
@@ -591,7 +637,7 @@ func (s *Server) handleAdminPointsAdjust(c *gin.Context) {
 		n, err = s.refreshMemoryLimitForBillingUser(
 			c.Request.Context(),
 			req.Username,
-			res.User.Balance+carryoverBalance,
+			usableBalance,
 			fmt.Sprintf("管理员积分调整后同步内存限额（%s）", req.Username),
 		)
 		if err != nil {
@@ -601,7 +647,7 @@ func (s *Server) handleAdminPointsAdjust(c *gin.Context) {
 			memoryRefreshTargets = n
 		}
 	}
-	totalBalance := res.User.Balance + carryoverBalance + exclusiveBalance
+	totalBalance := round4(usableBalance + exclusiveBalance)
 
 	c.JSON(200, gin.H{
 		"ok":                             true,
@@ -611,6 +657,7 @@ func (s *Server) handleAdminPointsAdjust(c *gin.Context) {
 		"balance":                        res.User.Balance,
 		"general_balance":                res.User.Balance,
 		"carryover_balance":              carryoverBalance,
+		"topup_balance":                  res.User.TopupBalance,
 		"exclusive_balance":              exclusiveBalance,
 		"total_balance":                  totalBalance,
 		"node_exclusive_balance_current": nodeExclusiveCurrent,
@@ -651,24 +698,27 @@ func (s *Server) handleAdminPointsBatchGrant(c *gin.Context) {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
-	maxOverdraftLimit := 0.0
-	if req.Scope == "general" || req.Scope == "carryover" {
-		maxOverdraftLimit, err = s.getMonthlyMaxOverdraftLimit(c.Request.Context())
-		if err != nil {
-			c.JSON(500, gin.H{"error": err.Error()})
-			return
-		}
+	// 扣减节点专属积分也可能让该节点上的可用积分越过欠费上限，因此所有积分类别都读取上限。
+	maxOverdraftLimit, err := s.getMonthlyMaxOverdraftLimit(c.Request.Context())
+	if err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
 	}
 	killThreshold := killAllProcessBalanceThreshold(maxOverdraftLimit)
 	now := time.Now()
 	changed := 0
-	interruptUsers := map[string]struct{}{}
+	interruptUsers := map[string]overdraftChange{}
 	stateRecheckUsers := map[string]float64{}
 	method := "points_batch_plus"
 	if req.Scope == "carryover" {
 		method = "points_batch_carry_plus"
 		if req.Amount < 0 {
 			method = "points_batch_carry_minus"
+		}
+	} else if req.Scope == "topup" {
+		method = "points_batch_topup_plus"
+		if req.Amount < 0 {
+			method = "points_batch_topup_minus"
 		}
 	} else if req.Scope == "node_exclusive" {
 		method = "points_batch_node_plus"
@@ -683,7 +733,7 @@ func (s *Server) handleAdminPointsBatchGrant(c *gin.Context) {
 	if err := s.store.WithTx(actionCtx, func(tx *sql.Tx) error {
 		for _, u := range users {
 			if req.Scope == "node_exclusive" {
-				if _, err := s.store.AdjustNodeExclusiveBalanceTx(
+				row, err := s.store.AdjustNodeExclusiveBalanceTx(
 					actionCtx,
 					tx,
 					u.Username,
@@ -692,26 +742,29 @@ func (s *Server) handleAdminPointsBatchGrant(c *gin.Context) {
 					method,
 					operator,
 					s.cfg,
-				); err != nil {
+				)
+				if err != nil {
 					return err
 				}
 				changed++
+				usable, err := s.usableBalanceTx(actionCtx, tx, u.Username)
+				if err != nil {
+					return err
+				}
+				stateRecheckUsers[u.Username] = usable
+				if req.Amount < 0 {
+					interruptUsers[u.Username] = overdraftChange{PrevUsable: usable, NextUsable: usable, ExclusiveNodeID: req.NodeID, PrevExclusive: round4(row.Balance - req.Amount)}
+				}
 				continue
 			}
-			var res BalanceUpdateResult
-			var err error
-			if req.Scope == "carryover" {
-				res, err = s.store.AdjustCarryoverBalanceTx(actionCtx, tx, u.Username, req.Amount, method, now, s.cfg)
-			} else {
-				res, err = s.store.AdjustBalanceTx(actionCtx, tx, u.Username, req.Amount, method, now, s.cfg)
-			}
+			res, err := s.store.AdjustUserPointsScopeTx(actionCtx, tx, u.Username, req.Scope, req.Amount, method, now, s.cfg)
 			if err != nil {
 				return err
 			}
 			changed++
-			stateRecheckUsers[u.Username] = res.User.Balance + res.User.CarryoverBalance
-			if shouldTriggerOverdraftInterrupt(res.PrevEffectiveBalance, res.EffectiveBalance, maxOverdraftLimit) {
-				interruptUsers[u.Username] = struct{}{}
+			stateRecheckUsers[u.Username] = res.User.UsableBalance()
+			if change := (overdraftChange{PrevUsable: res.PrevEffectiveBalance, NextUsable: res.EffectiveBalance}); change.mayCrossOverdraft() {
+				interruptUsers[u.Username] = change
 			}
 		}
 		return nil
@@ -722,11 +775,12 @@ func (s *Server) handleAdminPointsBatchGrant(c *gin.Context) {
 
 	interruptedUsers := 0
 	interruptedNodes := 0
-	if req.Scope == "general" || req.Scope == "carryover" {
-		for username := range interruptUsers {
+	if len(interruptUsers) > 0 {
+		for username, change := range interruptUsers {
 			n, err := s.enqueueHardInterruptForBillingUser(
 				c.Request.Context(),
 				username,
+				change,
 				maxOverdraftLimit,
 				fmt.Sprintf("全体积分调整后余额低于 %.2f 积分，已超过每月最大欠费上限，强制中断", killThreshold),
 			)
@@ -749,7 +803,7 @@ func (s *Server) handleAdminPointsBatchGrant(c *gin.Context) {
 	memoryRefreshUsers := 0
 	memoryRefreshNodes := 0
 	memoryRefreshErrs := 0
-	if (req.Scope == "general" || req.Scope == "carryover") && len(stateRecheckUsers) > 0 {
+	if len(stateRecheckUsers) > 0 {
 		usernames := make([]string, 0, len(stateRecheckUsers))
 		for username := range stateRecheckUsers {
 			usernames = append(usernames, username)
@@ -864,25 +918,28 @@ func (s *Server) handleAdminPointsBatchAdjustUsers(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "筛选结果为空或用户不存在"})
 		return
 	}
-	maxOverdraftLimit := 0.0
-	if req.Scope == "general" || req.Scope == "carryover" {
-		maxOverdraftLimit, err = s.getMonthlyMaxOverdraftLimit(c.Request.Context())
-		if err != nil {
-			c.JSON(500, gin.H{"error": err.Error()})
-			return
-		}
+	// 扣减节点专属积分也可能让该节点上的可用积分越过欠费上限，因此所有积分类别都读取上限。
+	maxOverdraftLimit, err := s.getMonthlyMaxOverdraftLimit(c.Request.Context())
+	if err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
 	}
 	killThreshold := killAllProcessBalanceThreshold(maxOverdraftLimit)
 
 	now := time.Now()
 	changed := 0
-	interruptUsers := map[string]struct{}{}
+	interruptUsers := map[string]overdraftChange{}
 	stateRecheckUsers := map[string]float64{}
 	method := "points_batch_filtered_plus"
 	if req.Scope == "carryover" {
 		method = "points_batch_filtered_carry_plus"
 		if req.Amount < 0 {
 			method = "points_batch_filtered_carry_minus"
+		}
+	} else if req.Scope == "topup" {
+		method = "points_batch_filtered_topup_plus"
+		if req.Amount < 0 {
+			method = "points_batch_filtered_topup_minus"
 		}
 	} else if req.Scope == "node_exclusive" {
 		method = "points_batch_filtered_node_plus"
@@ -897,7 +954,7 @@ func (s *Server) handleAdminPointsBatchAdjustUsers(c *gin.Context) {
 	if err := s.store.WithTx(actionCtx, func(tx *sql.Tx) error {
 		for _, username := range existingUsernames {
 			if req.Scope == "node_exclusive" {
-				if _, err := s.store.AdjustNodeExclusiveBalanceTx(
+				row, err := s.store.AdjustNodeExclusiveBalanceTx(
 					actionCtx,
 					tx,
 					username,
@@ -906,26 +963,29 @@ func (s *Server) handleAdminPointsBatchAdjustUsers(c *gin.Context) {
 					method,
 					operator,
 					s.cfg,
-				); err != nil {
+				)
+				if err != nil {
 					return err
 				}
 				changed++
+				usable, err := s.usableBalanceTx(actionCtx, tx, username)
+				if err != nil {
+					return err
+				}
+				stateRecheckUsers[username] = usable
+				if req.Amount < 0 {
+					interruptUsers[username] = overdraftChange{PrevUsable: usable, NextUsable: usable, ExclusiveNodeID: req.NodeID, PrevExclusive: round4(row.Balance - req.Amount)}
+				}
 				continue
 			}
-			var res BalanceUpdateResult
-			var err error
-			if req.Scope == "carryover" {
-				res, err = s.store.AdjustCarryoverBalanceTx(actionCtx, tx, username, req.Amount, method, now, s.cfg)
-			} else {
-				res, err = s.store.AdjustBalanceTx(actionCtx, tx, username, req.Amount, method, now, s.cfg)
-			}
+			res, err := s.store.AdjustUserPointsScopeTx(actionCtx, tx, username, req.Scope, req.Amount, method, now, s.cfg)
 			if err != nil {
 				return err
 			}
 			changed++
-			stateRecheckUsers[username] = res.User.Balance + res.User.CarryoverBalance
-			if shouldTriggerOverdraftInterrupt(res.PrevEffectiveBalance, res.EffectiveBalance, maxOverdraftLimit) {
-				interruptUsers[username] = struct{}{}
+			stateRecheckUsers[username] = res.User.UsableBalance()
+			if change := (overdraftChange{PrevUsable: res.PrevEffectiveBalance, NextUsable: res.EffectiveBalance}); change.mayCrossOverdraft() {
+				interruptUsers[username] = change
 			}
 		}
 		return nil
@@ -936,11 +996,12 @@ func (s *Server) handleAdminPointsBatchAdjustUsers(c *gin.Context) {
 
 	interruptedUsers := 0
 	interruptedNodes := 0
-	if req.Scope == "general" || req.Scope == "carryover" {
-		for username := range interruptUsers {
+	if len(interruptUsers) > 0 {
+		for username, change := range interruptUsers {
 			n, err := s.enqueueHardInterruptForBillingUser(
 				c.Request.Context(),
 				username,
+				change,
 				maxOverdraftLimit,
 				fmt.Sprintf("批量积分调整后余额低于 %.2f 积分，已超过每月最大欠费上限，强制中断", killThreshold),
 			)
@@ -963,7 +1024,7 @@ func (s *Server) handleAdminPointsBatchAdjustUsers(c *gin.Context) {
 	memoryRefreshUsers := 0
 	memoryRefreshNodes := 0
 	memoryRefreshErrs := 0
-	if (req.Scope == "general" || req.Scope == "carryover") && len(stateRecheckUsers) > 0 {
+	if len(stateRecheckUsers) > 0 {
 		usernames := make([]string, 0, len(stateRecheckUsers))
 		for username := range stateRecheckUsers {
 			usernames = append(usernames, username)
@@ -1057,8 +1118,8 @@ func (s *Server) handleAdminPointsBatchSetUsers(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "node_exclusive 模式下 node_id 不能为空"})
 		return
 	}
-	if (req.Scope == "carryover" || req.Scope == "node_exclusive") && req.Value < 0 {
-		c.JSON(400, gin.H{"error": "结转积分和节点专属积分不能设为负数"})
+	if (req.Scope == "carryover" || req.Scope == "topup" || req.Scope == "node_exclusive") && req.Value < 0 {
+		c.JSON(400, gin.H{"error": "结转积分、充值积分和节点专属积分不能设为负数"})
 		return
 	}
 
@@ -1081,24 +1142,24 @@ func (s *Server) handleAdminPointsBatchSetUsers(c *gin.Context) {
 		return
 	}
 
-	maxOverdraftLimit := 0.0
-	if req.Scope == "general" || req.Scope == "carryover" {
-		maxOverdraftLimit, err = s.getMonthlyMaxOverdraftLimit(c.Request.Context())
-		if err != nil {
-			c.JSON(500, gin.H{"error": err.Error()})
-			return
-		}
+	// 扣减节点专属积分也可能让该节点上的可用积分越过欠费上限，因此所有积分类别都读取上限。
+	maxOverdraftLimit, err := s.getMonthlyMaxOverdraftLimit(c.Request.Context())
+	if err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
 	}
 	killThreshold := killAllProcessBalanceThreshold(maxOverdraftLimit)
 
 	now := time.Now()
 	changed := 0
 	totalDelta := 0.0
-	interruptUsers := map[string]struct{}{}
+	interruptUsers := map[string]overdraftChange{}
 	stateRecheckUsers := map[string]float64{}
 	method := "points_batch_filtered_set"
 	if req.Scope == "carryover" {
 		method = "points_batch_filtered_set_carry"
+	} else if req.Scope == "topup" {
+		method = "points_batch_filtered_set_topup"
 	} else if req.Scope == "node_exclusive" {
 		method = "points_batch_filtered_set_node"
 	}
@@ -1107,7 +1168,7 @@ func (s *Server) handleAdminPointsBatchSetUsers(c *gin.Context) {
 	if err := s.store.WithTx(actionCtx, func(tx *sql.Tx) error {
 		for _, username := range existingUsernames {
 			if req.Scope == "node_exclusive" {
-				_, delta, err := s.store.SetNodeExclusiveBalanceTx(
+				row, delta, err := s.store.SetNodeExclusiveBalanceTx(
 					actionCtx,
 					tx,
 					username,
@@ -1123,18 +1184,19 @@ func (s *Server) handleAdminPointsBatchSetUsers(c *gin.Context) {
 				totalDelta += delta
 				if delta != 0 {
 					changed++
+					usable, err := s.usableBalanceTx(actionCtx, tx, username)
+					if err != nil {
+						return err
+					}
+					stateRecheckUsers[username] = usable
+					if delta < 0 {
+						interruptUsers[username] = overdraftChange{PrevUsable: usable, NextUsable: usable, ExclusiveNodeID: req.NodeID, PrevExclusive: round4(row.Balance - delta)}
+					}
 				}
 				continue
 			}
 
-			var res BalanceUpdateResult
-			var delta float64
-			var err error
-			if req.Scope == "carryover" {
-				res, delta, err = s.store.SetCarryoverBalanceTx(actionCtx, tx, username, req.Value, method, now, s.cfg)
-			} else {
-				res, delta, err = s.store.SetBalanceTx(actionCtx, tx, username, req.Value, method, now, s.cfg)
-			}
+			res, delta, err := s.store.SetUserPointsScopeTx(actionCtx, tx, username, req.Scope, req.Value, method, now, s.cfg)
 			if err != nil {
 				return err
 			}
@@ -1143,9 +1205,9 @@ func (s *Server) handleAdminPointsBatchSetUsers(c *gin.Context) {
 				continue
 			}
 			changed++
-			stateRecheckUsers[username] = res.User.Balance + res.User.CarryoverBalance
-			if shouldTriggerOverdraftInterrupt(res.PrevEffectiveBalance, res.EffectiveBalance, maxOverdraftLimit) {
-				interruptUsers[username] = struct{}{}
+			stateRecheckUsers[username] = res.User.UsableBalance()
+			if change := (overdraftChange{PrevUsable: res.PrevEffectiveBalance, NextUsable: res.EffectiveBalance}); change.mayCrossOverdraft() {
+				interruptUsers[username] = change
 			}
 		}
 		return nil
@@ -1156,11 +1218,12 @@ func (s *Server) handleAdminPointsBatchSetUsers(c *gin.Context) {
 
 	interruptedUsers := 0
 	interruptedNodes := 0
-	if req.Scope == "general" || req.Scope == "carryover" {
-		for username := range interruptUsers {
+	if len(interruptUsers) > 0 {
+		for username, change := range interruptUsers {
 			n, err := s.enqueueHardInterruptForBillingUser(
 				c.Request.Context(),
 				username,
+				change,
 				maxOverdraftLimit,
 				fmt.Sprintf("批量积分设定后余额低于 %.2f 积分，已超过每月最大欠费上限，强制中断", killThreshold),
 			)
@@ -1184,7 +1247,7 @@ func (s *Server) handleAdminPointsBatchSetUsers(c *gin.Context) {
 	memoryRefreshUsers := 0
 	memoryRefreshNodes := 0
 	memoryRefreshErrs := 0
-	if (req.Scope == "general" || req.Scope == "carryover") && len(stateRecheckUsers) > 0 {
+	if len(stateRecheckUsers) > 0 {
 		usernames := make([]string, 0, len(stateRecheckUsers))
 		for username := range stateRecheckUsers {
 			usernames = append(usernames, username)
@@ -1394,4 +1457,16 @@ func (s *Server) handleAdminPointsMonthlyReset(c *gin.Context) {
 		"quota_refresh_errors": res.QuotaRefreshErrs,
 		"run":                  res.Run,
 	})
+}
+
+// usableBalanceTx 读取账号当前的通用可用积分（月度额度 + 结转 + 充值），账号不存在时按默认余额。
+func (s *Server) usableBalanceTx(ctx context.Context, tx *sql.Tx, username string) (float64, error) {
+	u, err := s.store.GetUserTx(ctx, tx, username)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return s.cfg.DefaultBalance, nil
+		}
+		return 0, err
+	}
+	return u.UsableBalance(), nil
 }

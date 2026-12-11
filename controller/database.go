@@ -518,26 +518,126 @@ ON CONFLICT (report_id) DO NOTHING`, reportID, nodeID, ts, intervalSeconds)
 func (s *Store) GetUser(ctx context.Context, username string) (User, error) {
 	var u User
 	err := s.db.QueryRowContext(ctx, `
-SELECT username, balance, carryover_balance, status, blocked_at
+SELECT username, balance, carryover_balance, topup_balance, status, blocked_at
 FROM users
-WHERE username=$1`, username).Scan(&u.Username, &u.Balance, &u.CarryoverBalance, &u.Status, &u.BlockedAt)
+WHERE username=$1`, username).Scan(&u.Username, &u.Balance, &u.CarryoverBalance, &u.TopupBalance, &u.Status, &u.BlockedAt)
 	return u, err
 }
 
 func (s *Store) GetUserTx(ctx context.Context, tx *sql.Tx, username string) (User, error) {
 	var u User
 	err := tx.QueryRowContext(ctx, `
-SELECT username, balance, carryover_balance, status, blocked_at
+SELECT username, balance, carryover_balance, topup_balance, status, blocked_at
 FROM users
-WHERE username=$1`, username).Scan(&u.Username, &u.Balance, &u.CarryoverBalance, &u.Status, &u.BlockedAt)
+WHERE username=$1`, username).Scan(&u.Username, &u.Balance, &u.CarryoverBalance, &u.TopupBalance, &u.Status, &u.BlockedAt)
 	return u, err
 }
 
 type BalanceUpdateResult struct {
-	PrevStatus           string
+	PrevStatus string
+	// PrevEffectiveBalance/EffectiveBalance 是通用可用积分（月度额度 + 结转 + 充值）。
 	PrevEffectiveBalance float64
 	EffectiveBalance     float64
-	User                 User
+	// PrevNodeEffectiveBalance/NodeEffectiveBalance 只在按节点扣费时填写：
+	// 通用可用积分再加上该节点的专属积分，用于该节点上的限速、欠费与清理判断。
+	PrevNodeEffectiveBalance float64
+	NodeEffectiveBalance     float64
+	User                     User
+}
+
+// pointsLedgerScopes 是 users 表上的三个积分池；节点专属积分单独存放在 user_node_exclusive_points。
+func isUserLedgerPointsScope(scope string) bool {
+	switch scope {
+	case "general", "carryover", "topup":
+		return true
+	}
+	return false
+}
+
+// lockUserLedgerTx 以 FOR UPDATE 锁定并读取账号的积分行（调用方需先保证该行存在）。
+func lockUserLedgerTx(ctx context.Context, tx *sql.Tx, username string) (User, error) {
+	u := User{Username: username}
+	err := tx.QueryRowContext(ctx, `
+SELECT balance, carryover_balance, topup_balance, status, blocked_at
+FROM users
+WHERE username=$1
+FOR UPDATE`, username).Scan(&u.Balance, &u.CarryoverBalance, &u.TopupBalance, &u.Status, &u.BlockedAt)
+	return u, err
+}
+
+// writeUserLedgerTx 按 next 的三个积分池重算账号状态并写回 users。
+// adminChange=true 表示管理员或月初重置引起的变动，会同时刷新 last_charge_time。
+func (s *Store) writeUserLedgerTx(ctx context.Context, tx *sql.Tx, prev User, next User, now time.Time, adminChange bool, cfg Config) (BalanceUpdateResult, error) {
+	next.Balance = round4(next.Balance)
+	next.CarryoverBalance = round4(next.CarryoverBalance)
+	next.TopupBalance = round4(next.TopupBalance)
+	if next.CarryoverBalance < 0 {
+		return BalanceUpdateResult{}, errors.New("结转积分不能为负数")
+	}
+	if next.TopupBalance < 0 {
+		return BalanceUpdateResult{}, errors.New("充值积分不能为负数")
+	}
+	prevUsable := prev.UsableBalance()
+	usable := next.UsableBalance()
+	next.Status = StatusForBalance(usable, cfg.WarningThreshold, cfg.LimitedThreshold)
+	next.BlockedAt = nil
+	if next.Status == "blocked" {
+		next.BlockedAt = prev.BlockedAt
+		if next.BlockedAt == nil {
+			next.BlockedAt = &now
+		}
+	}
+	query := `
+UPDATE users
+SET balance=$2, carryover_balance=$3, topup_balance=$4, status=$5, blocked_at=$6
+WHERE username=$1`
+	if adminChange {
+		query = `
+UPDATE users
+SET balance=$2, carryover_balance=$3, topup_balance=$4, status=$5, blocked_at=$6, last_charge_time=NOW()
+WHERE username=$1`
+	}
+	if _, err := tx.ExecContext(ctx, query, next.Username, next.Balance, next.CarryoverBalance, next.TopupBalance, next.Status, next.BlockedAt); err != nil {
+		return BalanceUpdateResult{}, err
+	}
+	if err := s.queuePointsBalanceEmailAlertTx(ctx, tx, next.Username, prevUsable, usable, now, cfg); err != nil {
+		log.Printf("积分预警邮件告警入队失败：username=%s err=%v", next.Username, err)
+	}
+	return BalanceUpdateResult{
+		PrevStatus:           prev.Status,
+		PrevEffectiveBalance: prevUsable,
+		EffectiveBalance:     usable,
+		User:                 next,
+	}, nil
+}
+
+// pointsDeduction 是一次扣费在各积分池上的拆分。
+type pointsDeduction struct {
+	Exclusive float64
+	Carryover float64
+	General   float64 // 含欠费部分
+	Topup     float64
+}
+
+// splitPointsDeduction 按扣费顺序拆分：节点专属 → 结转 → 月度额度 → 充值；
+// 都不够时剩余部分记入月度额度，月度额度变为负数即欠费。
+func splitPointsDeduction(amount float64, nodeExclusive float64, u User) pointsDeduction {
+	var d pointsDeduction
+	remaining := round4(amount)
+	take := func(available float64) float64 {
+		if remaining <= 0 || available <= 0 {
+			return 0
+		}
+		t := math.Min(available, remaining)
+		remaining = round4(remaining - t)
+		return t
+	}
+	d.Exclusive = take(nodeExclusive)
+	d.Carryover = take(u.CarryoverBalance)
+	d.General = take(u.Balance)
+	d.Topup = take(u.TopupBalance)
+	d.General = round4(d.General + remaining)
+	return d
 }
 
 type rechargeReasonCtxKey struct{}
@@ -572,7 +672,7 @@ func (s *Store) insertRechargeRecordTx(ctx context.Context, tx *sql.Tx, username
 	if pointsScope == "" {
 		pointsScope = "general"
 	}
-	if pointsScope != "general" && pointsScope != "carryover" && pointsScope != "node_exclusive" {
+	if !isUserLedgerPointsScope(pointsScope) && pointsScope != "node_exclusive" {
 		return errors.New("points_scope 不合法")
 	}
 	if pointsScope != "node_exclusive" {
@@ -581,7 +681,7 @@ func (s *Store) insertRechargeRecordTx(ctx context.Context, tx *sql.Tx, username
 	reason := rechargeReasonFromContext(ctx)
 	_, err := tx.ExecContext(ctx, `
 INSERT INTO recharge_records(username, amount, method, points_scope, node_id, reason)
-VALUES($1, $2, $3, $4, NULLIF($5, ''), $6)`, username, amount, method, pointsScope, nodeID, reason)
+VALUES($1, $2, $3, $4, NULLIF($5, ''), $6)`, username, round4(amount), method, pointsScope, nodeID, reason)
 	return err
 }
 
@@ -626,6 +726,37 @@ WHERE username=$1`, username).Scan(&total); err != nil {
 		return 0, err
 	}
 	return total, nil
+}
+
+// NodeExclusiveBalancesByNode 返回账号在各节点上的专属积分（只含正余额），键为 node_id。
+func (s *Store) NodeExclusiveBalancesByNode(ctx context.Context, username string) (map[string]float64, error) {
+	rows, err := s.ListNodeExclusivePointsByUser(ctx, username, 5000)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]float64, len(rows))
+	for _, r := range rows {
+		if r.Balance > 0 {
+			out[strings.TrimSpace(r.NodeID)] = r.Balance
+		}
+	}
+	return out, nil
+}
+
+// GetNodeExclusiveBalanceTx 读取账号在某个节点上的专属积分（没有记录时为 0）。
+func (s *Store) GetNodeExclusiveBalanceTx(ctx context.Context, tx *sql.Tx, username string, nodeID string) (float64, error) {
+	var balance float64
+	err := tx.QueryRowContext(ctx, `
+SELECT balance
+FROM user_node_exclusive_points
+WHERE username=$1 AND node_id=$2`, strings.TrimSpace(username), strings.TrimSpace(nodeID)).Scan(&balance)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return math.Max(balance, 0), nil
 }
 
 func (s *Store) ListNodeExclusivePointsByUser(ctx context.Context, username string, limit int) ([]NodeExclusivePointsBalance, error) {
@@ -685,25 +816,15 @@ func (s *Store) DeductBalanceOnNodeTx(
 	if amount < 0 {
 		return BalanceUpdateResult{}, errors.New("amount 不能为负数")
 	}
-	_, err := s.EnsureUserTx(ctx, tx, username, cfg.DefaultBalance)
+	if _, err := s.EnsureUserTx(ctx, tx, username, cfg.DefaultBalance); err != nil {
+		return BalanceUpdateResult{}, err
+	}
+	prev, err := lockUserLedgerTx(ctx, tx, username)
 	if err != nil {
 		return BalanceUpdateResult{}, err
 	}
 
-	var balance float64
-	var carryoverBalance float64
-	var prevStatus string
-	var blockedAt *time.Time
-	if err := tx.QueryRowContext(ctx, `
-SELECT balance, carryover_balance, status, blocked_at
-FROM users
-WHERE username=$1
-FOR UPDATE`, username).Scan(&balance, &carryoverBalance, &prevStatus, &blockedAt); err != nil {
-		return BalanceUpdateResult{}, err
-	}
-
 	nodeExclusiveBalance := 0.0
-	newNodeExclusiveBalance := 0.0
 	if nodeID != "" {
 		if err := s.ensureNodeExclusivePointsRowTx(ctx, tx, username, nodeID); err != nil {
 			return BalanceUpdateResult{}, err
@@ -715,75 +836,32 @@ WHERE username=$1 AND node_id=$2
 FOR UPDATE`, username, nodeID).Scan(&nodeExclusiveBalance); err != nil {
 			return BalanceUpdateResult{}, err
 		}
-		newNodeExclusiveBalance = nodeExclusiveBalance
 	}
 
-	newBalance := balance
-	newCarryoverBalance := carryoverBalance
-	remainingDeduct := amount
+	next := prev
+	newNodeExclusiveBalance := nodeExclusiveBalance
 	if !cfg.DryRun {
-		if nodeID != "" && nodeExclusiveBalance > 0 && remainingDeduct > 0 {
-			deductExclusive := remainingDeduct
-			if deductExclusive > nodeExclusiveBalance {
-				deductExclusive = nodeExclusiveBalance
-			}
-			newNodeExclusiveBalance = nodeExclusiveBalance - deductExclusive
-			remainingDeduct -= deductExclusive
-		}
-		if newCarryoverBalance > 0 && remainingDeduct > 0 {
-			deductCarryover := remainingDeduct
-			if deductCarryover > newCarryoverBalance {
-				deductCarryover = newCarryoverBalance
-			}
-			newCarryoverBalance -= deductCarryover
-			remainingDeduct -= deductCarryover
-		}
-		if remainingDeduct > 0 {
-			newBalance = balance - remainingDeduct
-		}
-	}
-	if !cfg.DryRun && nodeID != "" && newNodeExclusiveBalance != nodeExclusiveBalance {
-		if _, err := tx.ExecContext(ctx, `
+		d := splitPointsDeduction(amount, nodeExclusiveBalance, prev)
+		newNodeExclusiveBalance = round4(nodeExclusiveBalance - d.Exclusive)
+		next.CarryoverBalance = prev.CarryoverBalance - d.Carryover
+		next.Balance = prev.Balance - d.General
+		next.TopupBalance = prev.TopupBalance - d.Topup
+		if d.Exclusive > 0 {
+			if _, err := tx.ExecContext(ctx, `
 UPDATE user_node_exclusive_points
 SET balance=$3, updated_by='system', updated_at=NOW()
 WHERE username=$1 AND node_id=$2`, username, nodeID, newNodeExclusiveBalance); err != nil {
-			return BalanceUpdateResult{}, err
+				return BalanceUpdateResult{}, err
+			}
 		}
 	}
-	usableBalance := newBalance + newCarryoverBalance
-	newStatus := StatusForBalance(usableBalance, cfg.WarningThreshold, cfg.LimitedThreshold)
-	prevUsableBalance := balance + carryoverBalance
-	newBlockedAt := blockedAt
-	if newStatus == "blocked" {
-		if newBlockedAt == nil {
-			newBlockedAt = &now
-		}
-	} else {
-		newBlockedAt = nil
-	}
-
-	if _, err := tx.ExecContext(ctx, `
-UPDATE users
-SET balance=$2, carryover_balance=$3, status=$4, blocked_at=$5
-WHERE username=$1`, username, newBalance, newCarryoverBalance, newStatus, newBlockedAt); err != nil {
+	res, err := s.writeUserLedgerTx(ctx, tx, prev, next, now, false, cfg)
+	if err != nil {
 		return BalanceUpdateResult{}, err
 	}
-	if err := s.queuePointsBalanceEmailAlertTx(ctx, tx, username, prevUsableBalance, usableBalance, now, cfg); err != nil {
-		log.Printf("积分预警邮件告警入队失败：username=%s err=%v", username, err)
-	}
-
-	return BalanceUpdateResult{
-		PrevStatus:           prevStatus,
-		PrevEffectiveBalance: prevUsableBalance,
-		EffectiveBalance:     usableBalance,
-		User: User{
-			Username:         username,
-			Balance:          newBalance,
-			CarryoverBalance: newCarryoverBalance,
-			Status:           newStatus,
-			BlockedAt:        newBlockedAt,
-		},
-	}, nil
+	res.PrevNodeEffectiveBalance = round4(res.PrevEffectiveBalance + math.Max(nodeExclusiveBalance, 0))
+	res.NodeEffectiveBalance = round4(res.EffectiveBalance + math.Max(newNodeExclusiveBalance, 0))
+	return res, nil
 }
 
 func (s *Store) RechargeTx(ctx context.Context, tx *sql.Tx, username string, amount float64, method string, now time.Time, cfg Config) (BalanceUpdateResult, error) {
@@ -793,346 +871,236 @@ func (s *Store) RechargeTx(ctx context.Context, tx *sql.Tx, username string, amo
 	return s.AdjustBalanceTx(ctx, tx, username, amount, method, now, cfg)
 }
 
-func (s *Store) AdjustBalanceTx(ctx context.Context, tx *sql.Tx, username string, delta float64, method string, now time.Time, cfg Config) (BalanceUpdateResult, error) {
+// beginUserLedgerChangeTx 是管理员调整类操作的公共前置：校验参数、确保账号存在并锁定积分行。
+func (s *Store) beginUserLedgerChangeTx(ctx context.Context, tx *sql.Tx, username string, method string, cfg Config) (string, string, User, error) {
 	username = strings.TrimSpace(username)
 	if username == "" {
-		return BalanceUpdateResult{}, errors.New("username 不能为空")
-	}
-	if delta == 0 {
-		return BalanceUpdateResult{}, errors.New("delta 不能为 0")
+		return "", "", User{}, errors.New("username 不能为空")
 	}
 	method = strings.TrimSpace(method)
 	if method == "" {
-		return BalanceUpdateResult{}, errors.New("method 不能为空")
+		return "", "", User{}, errors.New("method 不能为空")
 	}
+	if _, err := s.EnsureUserTx(ctx, tx, username, cfg.DefaultBalance); err != nil {
+		return "", "", User{}, err
+	}
+	prev, err := lockUserLedgerTx(ctx, tx, username)
+	if err != nil {
+		return "", "", User{}, err
+	}
+	return username, method, prev, nil
+}
 
-	_, err := s.EnsureUserTx(ctx, tx, username, cfg.DefaultBalance)
+// AdjustBalanceTx 调整月度额度（general），可调成负数（欠费）。
+func (s *Store) AdjustBalanceTx(ctx context.Context, tx *sql.Tx, username string, delta float64, method string, now time.Time, cfg Config) (BalanceUpdateResult, error) {
+	delta = round4(delta)
+	if delta == 0 {
+		return BalanceUpdateResult{}, errors.New("delta 不能为 0")
+	}
+	username, method, prev, err := s.beginUserLedgerChangeTx(ctx, tx, username, method, cfg)
 	if err != nil {
 		return BalanceUpdateResult{}, err
 	}
-
-	var balance float64
-	var carryoverBalance float64
-	var prevStatus string
-	var blockedAt *time.Time
-	if err := tx.QueryRowContext(ctx, `
-SELECT balance, carryover_balance, status, blocked_at
-FROM users
-WHERE username=$1
-FOR UPDATE`, username).Scan(&balance, &carryoverBalance, &prevStatus, &blockedAt); err != nil {
+	next := prev
+	next.Balance = prev.Balance + delta
+	res, err := s.writeUserLedgerTx(ctx, tx, prev, next, now, true, cfg)
+	if err != nil {
 		return BalanceUpdateResult{}, err
 	}
-
-	newBalance := balance + delta
-	usableBalance := newBalance + carryoverBalance
-	prevUsableBalance := balance + carryoverBalance
-	newStatus := StatusForBalance(usableBalance, cfg.WarningThreshold, cfg.LimitedThreshold)
-	var newBlockedAt *time.Time
-	if newStatus == "blocked" {
-		newBlockedAt = blockedAt
-		if newBlockedAt == nil {
-			newBlockedAt = &now
-		}
-	}
-
-	if _, err := tx.ExecContext(ctx, `
-UPDATE users
-SET balance=$2, status=$3, blocked_at=$4, last_charge_time=NOW()
-WHERE username=$1`, username, newBalance, newStatus, newBlockedAt); err != nil {
-		return BalanceUpdateResult{}, err
-	}
-
 	if err := s.insertRechargeRecordTx(ctx, tx, username, delta, method, "general", ""); err != nil {
 		return BalanceUpdateResult{}, err
 	}
-	if err := s.queuePointsBalanceEmailAlertTx(ctx, tx, username, prevUsableBalance, usableBalance, now, cfg); err != nil {
-		log.Printf("积分预警邮件告警入队失败：username=%s err=%v", username, err)
-	}
-
-	return BalanceUpdateResult{
-		PrevStatus:           prevStatus,
-		PrevEffectiveBalance: prevUsableBalance,
-		EffectiveBalance:     usableBalance,
-		User: User{
-			Username:         username,
-			Balance:          newBalance,
-			CarryoverBalance: carryoverBalance,
-			Status:           newStatus,
-			BlockedAt:        newBlockedAt,
-		},
-	}, nil
+	return res, nil
 }
 
 func (s *Store) AdjustCarryoverBalanceTx(ctx context.Context, tx *sql.Tx, username string, delta float64, method string, now time.Time, cfg Config) (BalanceUpdateResult, error) {
-	username = strings.TrimSpace(username)
-	if username == "" {
-		return BalanceUpdateResult{}, errors.New("username 不能为空")
-	}
+	delta = round4(delta)
 	if delta == 0 {
 		return BalanceUpdateResult{}, errors.New("delta 不能为 0")
 	}
-	method = strings.TrimSpace(method)
-	if method == "" {
-		return BalanceUpdateResult{}, errors.New("method 不能为空")
-	}
-
-	_, err := s.EnsureUserTx(ctx, tx, username, cfg.DefaultBalance)
+	username, method, prev, err := s.beginUserLedgerChangeTx(ctx, tx, username, method, cfg)
 	if err != nil {
 		return BalanceUpdateResult{}, err
 	}
-
-	var balance float64
-	var carryoverBalance float64
-	var prevStatus string
-	var blockedAt *time.Time
-	if err := tx.QueryRowContext(ctx, `
-SELECT balance, carryover_balance, status, blocked_at
-FROM users
-WHERE username=$1
-FOR UPDATE`, username).Scan(&balance, &carryoverBalance, &prevStatus, &blockedAt); err != nil {
-		return BalanceUpdateResult{}, err
-	}
-
-	nextCarryover := carryoverBalance + delta
-	if nextCarryover < 0 {
+	next := prev
+	next.CarryoverBalance = round4(prev.CarryoverBalance + delta)
+	if next.CarryoverBalance < 0 {
 		return BalanceUpdateResult{}, errors.New("结转积分不足，无法扣减")
 	}
-	usableBalance := balance + nextCarryover
-	prevUsableBalance := balance + carryoverBalance
-	newStatus := StatusForBalance(usableBalance, cfg.WarningThreshold, cfg.LimitedThreshold)
-	var newBlockedAt *time.Time
-	if newStatus == "blocked" {
-		newBlockedAt = blockedAt
-		if newBlockedAt == nil {
-			newBlockedAt = &now
-		}
-	}
-
-	if _, err := tx.ExecContext(ctx, `
-UPDATE users
-SET carryover_balance=$2, status=$3, blocked_at=$4, last_charge_time=NOW()
-WHERE username=$1`, username, nextCarryover, newStatus, newBlockedAt); err != nil {
+	res, err := s.writeUserLedgerTx(ctx, tx, prev, next, now, true, cfg)
+	if err != nil {
 		return BalanceUpdateResult{}, err
 	}
 	if err := s.insertRechargeRecordTx(ctx, tx, username, delta, method, "carryover", ""); err != nil {
 		return BalanceUpdateResult{}, err
 	}
-	if err := s.queuePointsBalanceEmailAlertTx(ctx, tx, username, prevUsableBalance, usableBalance, now, cfg); err != nil {
-		log.Printf("积分预警邮件告警入队失败：username=%s err=%v", username, err)
+	return res, nil
+}
+
+// topupDebtRepayMethod 标记充值时先用于抵扣欠费（月度额度为负）的那一部分。
+const topupDebtRepayMethod = "topup_debt_repay"
+
+// AdjustTopupBalanceTx 调整不过期的充值积分。加分时先抵扣欠费（月度额度为负的部分），
+// 剩余部分进入充值池；扣分不能把充值池扣成负数。
+func (s *Store) AdjustTopupBalanceTx(ctx context.Context, tx *sql.Tx, username string, delta float64, method string, now time.Time, cfg Config) (BalanceUpdateResult, error) {
+	delta = round4(delta)
+	if delta == 0 {
+		return BalanceUpdateResult{}, errors.New("delta 不能为 0")
 	}
-	return BalanceUpdateResult{
-		PrevStatus:           prevStatus,
-		PrevEffectiveBalance: prevUsableBalance,
-		EffectiveBalance:     usableBalance,
-		User: User{
-			Username:         username,
-			Balance:          balance,
-			CarryoverBalance: nextCarryover,
-			Status:           newStatus,
-			BlockedAt:        newBlockedAt,
-		},
-	}, nil
+	username, method, prev, err := s.beginUserLedgerChangeTx(ctx, tx, username, method, cfg)
+	if err != nil {
+		return BalanceUpdateResult{}, err
+	}
+	next := prev
+	repaid := 0.0
+	if delta > 0 && prev.Balance < 0 {
+		repaid = round4(math.Min(delta, -prev.Balance))
+		next.Balance = prev.Balance + repaid
+	}
+	topupDelta := round4(delta - repaid)
+	next.TopupBalance = round4(prev.TopupBalance + topupDelta)
+	if next.TopupBalance < 0 {
+		return BalanceUpdateResult{}, errors.New("充值积分不足，无法扣减")
+	}
+	res, err := s.writeUserLedgerTx(ctx, tx, prev, next, now, true, cfg)
+	if err != nil {
+		return BalanceUpdateResult{}, err
+	}
+	if repaid > 0 {
+		if err := s.insertRechargeRecordTx(ctx, tx, username, repaid, topupDebtRepayMethod, "general", ""); err != nil {
+			return BalanceUpdateResult{}, err
+		}
+	}
+	if topupDelta != 0 {
+		if err := s.insertRechargeRecordTx(ctx, tx, username, topupDelta, method, "topup", ""); err != nil {
+			return BalanceUpdateResult{}, err
+		}
+	}
+	return res, nil
+}
+
+// AdjustUserPointsScopeTx 按积分池（general / carryover / topup）调整账号积分。
+func (s *Store) AdjustUserPointsScopeTx(ctx context.Context, tx *sql.Tx, username string, scope string, delta float64, method string, now time.Time, cfg Config) (BalanceUpdateResult, error) {
+	switch scope {
+	case "general":
+		return s.AdjustBalanceTx(ctx, tx, username, delta, method, now, cfg)
+	case "carryover":
+		return s.AdjustCarryoverBalanceTx(ctx, tx, username, delta, method, now, cfg)
+	case "topup":
+		return s.AdjustTopupBalanceTx(ctx, tx, username, delta, method, now, cfg)
+	}
+	return BalanceUpdateResult{}, fmt.Errorf("不支持的积分池：%s", scope)
 }
 
 func (s *Store) SetBalanceTx(ctx context.Context, tx *sql.Tx, username string, targetBalance float64, method string, now time.Time, cfg Config) (BalanceUpdateResult, float64, error) {
-	username = strings.TrimSpace(username)
-	if username == "" {
-		return BalanceUpdateResult{}, 0, errors.New("username 不能为空")
-	}
-	method = strings.TrimSpace(method)
-	if method == "" {
-		return BalanceUpdateResult{}, 0, errors.New("method 不能为空")
-	}
-
-	_, err := s.EnsureUserTx(ctx, tx, username, cfg.DefaultBalance)
+	username, method, prev, err := s.beginUserLedgerChangeTx(ctx, tx, username, method, cfg)
 	if err != nil {
 		return BalanceUpdateResult{}, 0, err
 	}
-
-	var balance float64
-	var carryoverBalance float64
-	var prevStatus string
-	var blockedAt *time.Time
-	if err := tx.QueryRowContext(ctx, `
-SELECT balance, carryover_balance, status, blocked_at
-FROM users
-WHERE username=$1
-FOR UPDATE`, username).Scan(&balance, &carryoverBalance, &prevStatus, &blockedAt); err != nil {
+	next := prev
+	next.Balance = round4(targetBalance)
+	delta := round4(next.Balance - prev.Balance)
+	res, err := s.writeUserLedgerTx(ctx, tx, prev, next, now, true, cfg)
+	if err != nil {
 		return BalanceUpdateResult{}, 0, err
 	}
-
-	delta := targetBalance - balance
-	usableBalance := targetBalance + carryoverBalance
-	prevUsableBalance := balance + carryoverBalance
-	newStatus := StatusForBalance(usableBalance, cfg.WarningThreshold, cfg.LimitedThreshold)
-	var newBlockedAt *time.Time
-	if newStatus == "blocked" {
-		newBlockedAt = blockedAt
-		if newBlockedAt == nil {
-			newBlockedAt = &now
-		}
-	}
-
-	if _, err := tx.ExecContext(ctx, `
-UPDATE users
-SET balance=$2, status=$3, blocked_at=$4, last_charge_time=NOW()
-WHERE username=$1`, username, targetBalance, newStatus, newBlockedAt); err != nil {
-		return BalanceUpdateResult{}, 0, err
-	}
-
 	if delta != 0 {
 		if err := s.insertRechargeRecordTx(ctx, tx, username, delta, method, "general", ""); err != nil {
 			return BalanceUpdateResult{}, 0, err
 		}
 	}
-	if err := s.queuePointsBalanceEmailAlertTx(ctx, tx, username, prevUsableBalance, usableBalance, now, cfg); err != nil {
-		log.Printf("积分预警邮件告警入队失败：username=%s err=%v", username, err)
-	}
-
-	return BalanceUpdateResult{
-		PrevStatus:           prevStatus,
-		PrevEffectiveBalance: prevUsableBalance,
-		EffectiveBalance:     usableBalance,
-		User: User{
-			Username:         username,
-			Balance:          targetBalance,
-			CarryoverBalance: carryoverBalance,
-			Status:           newStatus,
-			BlockedAt:        newBlockedAt,
-		},
-	}, delta, nil
+	return res, delta, nil
 }
 
 func (s *Store) SetCarryoverBalanceTx(ctx context.Context, tx *sql.Tx, username string, targetCarryover float64, method string, now time.Time, cfg Config) (BalanceUpdateResult, float64, error) {
-	username = strings.TrimSpace(username)
-	if username == "" {
-		return BalanceUpdateResult{}, 0, errors.New("username 不能为空")
-	}
-	method = strings.TrimSpace(method)
-	if method == "" {
-		return BalanceUpdateResult{}, 0, errors.New("method 不能为空")
-	}
 	if targetCarryover < 0 {
 		return BalanceUpdateResult{}, 0, errors.New("target_carryover 不能为负数")
 	}
-
-	_, err := s.EnsureUserTx(ctx, tx, username, cfg.DefaultBalance)
+	username, method, prev, err := s.beginUserLedgerChangeTx(ctx, tx, username, method, cfg)
 	if err != nil {
 		return BalanceUpdateResult{}, 0, err
 	}
-
-	var balance float64
-	var carryoverBalance float64
-	var prevStatus string
-	var blockedAt *time.Time
-	if err := tx.QueryRowContext(ctx, `
-SELECT balance, carryover_balance, status, blocked_at
-FROM users
-WHERE username=$1
-FOR UPDATE`, username).Scan(&balance, &carryoverBalance, &prevStatus, &blockedAt); err != nil {
+	next := prev
+	next.CarryoverBalance = round4(targetCarryover)
+	delta := round4(next.CarryoverBalance - prev.CarryoverBalance)
+	res, err := s.writeUserLedgerTx(ctx, tx, prev, next, now, true, cfg)
+	if err != nil {
 		return BalanceUpdateResult{}, 0, err
 	}
-
-	delta := targetCarryover - carryoverBalance
-	usableBalance := balance + targetCarryover
-	prevUsableBalance := balance + carryoverBalance
-	newStatus := StatusForBalance(usableBalance, cfg.WarningThreshold, cfg.LimitedThreshold)
-	var newBlockedAt *time.Time
-	if newStatus == "blocked" {
-		newBlockedAt = blockedAt
-		if newBlockedAt == nil {
-			newBlockedAt = &now
-		}
-	}
-
-	if _, err := tx.ExecContext(ctx, `
-UPDATE users
-SET carryover_balance=$2, status=$3, blocked_at=$4, last_charge_time=NOW()
-WHERE username=$1`, username, targetCarryover, newStatus, newBlockedAt); err != nil {
-		return BalanceUpdateResult{}, 0, err
-	}
-
 	if delta != 0 {
 		if err := s.insertRechargeRecordTx(ctx, tx, username, delta, method, "carryover", ""); err != nil {
 			return BalanceUpdateResult{}, 0, err
 		}
 	}
-	if err := s.queuePointsBalanceEmailAlertTx(ctx, tx, username, prevUsableBalance, usableBalance, now, cfg); err != nil {
-		log.Printf("积分预警邮件告警入队失败：username=%s err=%v", username, err)
-	}
-
-	return BalanceUpdateResult{
-		PrevStatus:           prevStatus,
-		PrevEffectiveBalance: prevUsableBalance,
-		EffectiveBalance:     usableBalance,
-		User: User{
-			Username:         username,
-			Balance:          balance,
-			CarryoverBalance: targetCarryover,
-			Status:           newStatus,
-			BlockedAt:        newBlockedAt,
-		},
-	}, delta, nil
+	return res, delta, nil
 }
 
-func (s *Store) SetGeneralAndCarryoverBalanceTx(
+func (s *Store) SetTopupBalanceTx(ctx context.Context, tx *sql.Tx, username string, targetTopup float64, method string, now time.Time, cfg Config) (BalanceUpdateResult, float64, error) {
+	if targetTopup < 0 {
+		return BalanceUpdateResult{}, 0, errors.New("充值积分不能设为负数")
+	}
+	username, method, prev, err := s.beginUserLedgerChangeTx(ctx, tx, username, method, cfg)
+	if err != nil {
+		return BalanceUpdateResult{}, 0, err
+	}
+	next := prev
+	next.TopupBalance = round4(targetTopup)
+	delta := round4(next.TopupBalance - prev.TopupBalance)
+	res, err := s.writeUserLedgerTx(ctx, tx, prev, next, now, true, cfg)
+	if err != nil {
+		return BalanceUpdateResult{}, 0, err
+	}
+	if delta != 0 {
+		if err := s.insertRechargeRecordTx(ctx, tx, username, delta, method, "topup", ""); err != nil {
+			return BalanceUpdateResult{}, 0, err
+		}
+	}
+	return res, delta, nil
+}
+
+// SetUserPointsScopeTx 把账号某个积分池（general / carryover / topup）设为指定值，返回变化量。
+func (s *Store) SetUserPointsScopeTx(ctx context.Context, tx *sql.Tx, username string, scope string, target float64, method string, now time.Time, cfg Config) (BalanceUpdateResult, float64, error) {
+	switch scope {
+	case "general":
+		return s.SetBalanceTx(ctx, tx, username, target, method, now, cfg)
+	case "carryover":
+		return s.SetCarryoverBalanceTx(ctx, tx, username, target, method, now, cfg)
+	case "topup":
+		return s.SetTopupBalanceTx(ctx, tx, username, target, method, now, cfg)
+	}
+	return BalanceUpdateResult{}, 0, fmt.Errorf("不支持的积分池：%s", scope)
+}
+
+// ResetMonthlyGrantTx 执行单个账号的月初重置：月度额度设为当月额度 grant；
+// 上月剩余的月度额度 + 结转（不含充值）结转到本月，封顶 carryoverLimit，欠费不结转。
+// 充值积分（topup_balance）不受月初重置影响。结转按锁定后的最新余额计算。
+func (s *Store) ResetMonthlyGrantTx(
 	ctx context.Context,
 	tx *sql.Tx,
 	username string,
-	targetGeneral float64,
-	targetCarryover float64,
+	grant float64,
+	carryoverLimit float64,
 	generalMethod string,
 	carryoverMethod string,
 	now time.Time,
 	cfg Config,
 ) (BalanceUpdateResult, float64, float64, error) {
-	username = strings.TrimSpace(username)
-	if username == "" {
-		return BalanceUpdateResult{}, 0, 0, errors.New("username 不能为空")
-	}
 	generalMethod = strings.TrimSpace(generalMethod)
 	carryoverMethod = strings.TrimSpace(carryoverMethod)
 	if generalMethod == "" || carryoverMethod == "" {
 		return BalanceUpdateResult{}, 0, 0, errors.New("method 不能为空")
 	}
-	if targetCarryover < 0 {
-		return BalanceUpdateResult{}, 0, 0, errors.New("target_carryover 不能为负数")
-	}
-
-	_, err := s.EnsureUserTx(ctx, tx, username, cfg.DefaultBalance)
+	username, _, prev, err := s.beginUserLedgerChangeTx(ctx, tx, username, generalMethod, cfg)
 	if err != nil {
 		return BalanceUpdateResult{}, 0, 0, err
 	}
-
-	var balance float64
-	var carryoverBalance float64
-	var prevStatus string
-	var blockedAt *time.Time
-	if err := tx.QueryRowContext(ctx, `
-SELECT balance, carryover_balance, status, blocked_at
-FROM users
-WHERE username=$1
-FOR UPDATE`, username).Scan(&balance, &carryoverBalance, &prevStatus, &blockedAt); err != nil {
-		return BalanceUpdateResult{}, 0, 0, err
-	}
-
-	generalDelta := targetGeneral - balance
-	carryoverDelta := targetCarryover - carryoverBalance
-	usableBalance := targetGeneral + targetCarryover
-	prevUsableBalance := balance + carryoverBalance
-	newStatus := StatusForBalance(usableBalance, cfg.WarningThreshold, cfg.LimitedThreshold)
-	var newBlockedAt *time.Time
-	if newStatus == "blocked" {
-		newBlockedAt = blockedAt
-		if newBlockedAt == nil {
-			newBlockedAt = &now
-		}
-	}
-
-	if _, err := tx.ExecContext(ctx, `
-UPDATE users
-SET balance=$2, carryover_balance=$3, status=$4, blocked_at=$5, last_charge_time=NOW()
-WHERE username=$1`, username, targetGeneral, targetCarryover, newStatus, newBlockedAt); err != nil {
+	next := prev
+	next.Balance = round4(grant)
+	next.CarryoverBalance = monthlyCarryover(prev, carryoverLimit)
+	generalDelta := round4(next.Balance - prev.Balance)
+	carryoverDelta := round4(next.CarryoverBalance - prev.CarryoverBalance)
+	res, err := s.writeUserLedgerTx(ctx, tx, prev, next, now, true, cfg)
+	if err != nil {
 		return BalanceUpdateResult{}, 0, 0, err
 	}
 	if generalDelta != 0 {
@@ -1145,22 +1113,22 @@ WHERE username=$1`, username, targetGeneral, targetCarryover, newStatus, newBloc
 			return BalanceUpdateResult{}, 0, 0, err
 		}
 	}
-	if err := s.queuePointsBalanceEmailAlertTx(ctx, tx, username, prevUsableBalance, usableBalance, now, cfg); err != nil {
-		log.Printf("积分预警邮件告警入队失败：username=%s err=%v", username, err)
-	}
+	return res, generalDelta, carryoverDelta, nil
+}
 
-	return BalanceUpdateResult{
-		PrevStatus:           prevStatus,
-		PrevEffectiveBalance: prevUsableBalance,
-		EffectiveBalance:     usableBalance,
-		User: User{
-			Username:         username,
-			Balance:          targetGeneral,
-			CarryoverBalance: targetCarryover,
-			Status:           newStatus,
-			BlockedAt:        newBlockedAt,
-		},
-	}, generalDelta, carryoverDelta, nil
+// monthlyCarryover 计算月初结转额：上月剩余的月度额度 + 结转，下限 0、上限 carryoverLimit。
+func monthlyCarryover(prev User, carryoverLimit float64) float64 {
+	carry := round4(prev.Balance + prev.CarryoverBalance)
+	if carry < 0 {
+		carry = 0
+	}
+	if carryoverLimit < 0 {
+		carryoverLimit = 0
+	}
+	if carry > carryoverLimit {
+		carry = carryoverLimit
+	}
+	return round4(carry)
 }
 
 func (s *Store) SetNodeExclusiveBalanceTx(
@@ -1453,7 +1421,7 @@ func (s *Store) ListUsers(ctx context.Context, limit int) ([]User, error) {
 		limit = 1000
 	}
 	rows, err := s.db.QueryContext(ctx, `
-SELECT username, balance, carryover_balance, status, blocked_at
+SELECT username, balance, carryover_balance, topup_balance, status, blocked_at
 FROM users
 ORDER BY username
 LIMIT $1`, limit)
@@ -1465,7 +1433,7 @@ LIMIT $1`, limit)
 	var out []User
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.Username, &u.Balance, &u.CarryoverBalance, &u.Status, &u.BlockedAt); err != nil {
+		if err := rows.Scan(&u.Username, &u.Balance, &u.CarryoverBalance, &u.TopupBalance, &u.Status, &u.BlockedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, u)
@@ -12057,6 +12025,7 @@ func (s *Store) ArchiveUserAccountTx(ctx context.Context, tx *sql.Tx, username s
 		AccountUpdatedAt        sql.NullTime
 		Balance                 sql.NullFloat64
 		CarryoverBalance        sql.NullFloat64
+		TopupBalance            sql.NullFloat64
 		UserStatus              sql.NullString
 		BlockedAt               sql.NullTime
 	}
@@ -12079,10 +12048,10 @@ FOR UPDATE`, username).Scan(
 	var balance float64
 	var userStatus string
 	err = tx.QueryRowContext(ctx, `
-SELECT balance, carryover_balance, status, blocked_at
+SELECT balance, carryover_balance, topup_balance, status, blocked_at
 FROM users
 WHERE username=$1
-FOR UPDATE`, username).Scan(&balance, &r.CarryoverBalance, &userStatus, &r.BlockedAt)
+FOR UPDATE`, username).Scan(&balance, &r.CarryoverBalance, &r.TopupBalance, &userStatus, &r.BlockedAt)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			return DeletedUserAccount{}, err
@@ -12090,6 +12059,7 @@ FOR UPDATE`, username).Scan(&balance, &r.CarryoverBalance, &userStatus, &r.Block
 	} else {
 		r.Balance = sql.NullFloat64{Float64: balance, Valid: true}
 		r.CarryoverBalance = sql.NullFloat64{Float64: r.CarryoverBalance.Float64, Valid: true}
+		r.TopupBalance = sql.NullFloat64{Float64: r.TopupBalance.Float64, Valid: true}
 		r.UserStatus = sql.NullString{String: strings.TrimSpace(userStatus), Valid: true}
 	}
 
@@ -12126,11 +12096,13 @@ ORDER BY node_id, local_username`, username); qErr != nil {
 	err = tx.QueryRowContext(ctx, `
 INSERT INTO deleted_user_accounts(
   username, email, student_id, password_hash, real_name, advisor, expected_graduation_year, expected_graduation_month,
-  phone, platform_uid, role, last_login_at, account_created_at, account_updated_at, balance, carryover_balance, user_status, blocked_at, deleted_by, delete_reason, node_accounts_json
+  phone, platform_uid, role, last_login_at, account_created_at, account_updated_at, balance, carryover_balance, user_status, blocked_at, deleted_by, delete_reason, node_accounts_json,
+  topup_balance
 )
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21::jsonb)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21::jsonb,$22)
 RETURNING deleted_id, username, email, student_id, real_name, advisor, expected_graduation_year, expected_graduation_month,
-          phone, platform_uid, role, balance, carryover_balance, user_status, deleted_at, deleted_by, delete_reason, restored_at, restored_by`,
+          phone, platform_uid, role, balance, carryover_balance, user_status, deleted_at, deleted_by, delete_reason, restored_at, restored_by,
+          topup_balance`,
 		r.Username, r.Email, r.StudentID, r.PasswordHash, r.RealName, r.Advisor, r.ExpectedGraduationYear, r.ExpectedGraduationMonth,
 		r.Phone, r.PlatformUID, r.Role, r.LastLoginAt, r.AccountCreatedAt, r.AccountUpdatedAt,
 		func() float64 {
@@ -12152,9 +12124,11 @@ RETURNING deleted_id, username, email, student_id, real_name, advisor, expected_
 			return "normal"
 		}(),
 		r.BlockedAt, deletedBy, reason, nodeAccountsJSON,
+		r.TopupBalance.Float64,
 	).Scan(
 		&out.DeletedID, &out.Username, &out.Email, &out.StudentID, &out.RealName, &out.Advisor, &out.ExpectedGraduationYear, &out.ExpectedGraduationMonth,
 		&out.Phone, &archivedPlatformUID, &out.Role, &out.Balance, &out.CarryoverBalance, &out.UserStatus, &out.DeletedAt, &out.DeletedBy, &out.DeleteReason, &restoredAt, &restoredBy,
+		&out.TopupBalance,
 	)
 	if err != nil && (isColumnMissingErr(err, "node_accounts_json") || isColumnMissingErr(err, "platform_uid")) {
 		// 兼容旧库：尚未升级 node_accounts_json 字段时，降级为旧写法。
@@ -12338,15 +12312,17 @@ func (s *Store) RestoreDeletedUserAccountTx(ctx context.Context, tx *sql.Tx, del
 	err := tx.QueryRowContext(ctx, `
 SELECT deleted_id, username, email, student_id, real_name, advisor, expected_graduation_year, expected_graduation_month,
        phone, platform_uid, role, balance, carryover_balance, user_status, deleted_at, deleted_by, delete_reason, restored_at, restored_by,
-       password_hash, last_login_at, account_created_at, account_updated_at, blocked_at, COALESCE(node_accounts_json::text, '[]')
+       password_hash, last_login_at, account_created_at, account_updated_at, blocked_at, COALESCE(node_accounts_json::text, '[]'),
+       topup_balance
 FROM deleted_user_accounts
 WHERE deleted_id=$1
 FOR UPDATE`, deletedID).Scan(
 		&r.DeletedID, &r.Username, &r.Email, &r.StudentID, &r.RealName, &r.Advisor, &r.ExpectedGraduationYear, &r.ExpectedGraduationMonth,
 		&r.Phone, &r.PlatformUIDRaw, &r.Role, &r.Balance, &r.CarryoverBalance, &r.UserStatus, &r.DeletedAt, &r.DeletedBy, &r.DeleteReason, &restoredAt, &restoredByPrev,
 		&r.PasswordHash, &r.LastLoginAt, &r.AccountCreatedAt, &r.AccountUpdatedAt, &r.BlockedAt, &r.NodeAccountsJSON,
+		&r.TopupBalance,
 	)
-	if err != nil && (isColumnMissingErr(err, "node_accounts_json") || isColumnMissingErr(err, "platform_uid")) {
+	if err != nil && (isColumnMissingErr(err, "node_accounts_json") || isColumnMissingErr(err, "platform_uid") || isColumnMissingErr(err, "topup_balance")) {
 		err = tx.QueryRowContext(ctx, `
 SELECT deleted_id, username, email, student_id, real_name, advisor, expected_graduation_year, expected_graduation_month,
        phone, role, balance, carryover_balance, user_status, deleted_at, deleted_by, delete_reason, restored_at, restored_by,
@@ -12421,10 +12397,10 @@ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
 		status = "normal"
 	}
 	_, err = tx.ExecContext(ctx, `
-INSERT INTO users(username, balance, carryover_balance, status, blocked_at)
-VALUES($1,$2,$3,$4,$5)
-ON CONFLICT (username) DO UPDATE SET balance=EXCLUDED.balance, carryover_balance=EXCLUDED.carryover_balance, status=EXCLUDED.status, blocked_at=EXCLUDED.blocked_at`,
-		r.Username, r.Balance, r.CarryoverBalance, status, r.BlockedAt,
+INSERT INTO users(username, balance, carryover_balance, topup_balance, status, blocked_at)
+VALUES($1,$2,$3,$4,$5,$6)
+ON CONFLICT (username) DO UPDATE SET balance=EXCLUDED.balance, carryover_balance=EXCLUDED.carryover_balance, topup_balance=EXCLUDED.topup_balance, status=EXCLUDED.status, blocked_at=EXCLUDED.blocked_at`,
+		r.Username, r.Balance, r.CarryoverBalance, math.Max(r.TopupBalance, 0), status, r.BlockedAt,
 	)
 	if err != nil {
 		return DeletedUserAccount{}, err
@@ -12480,7 +12456,8 @@ func (s *Store) ListDeletedUserAccounts(ctx context.Context, includeRestored boo
 	}
 	query := `
 SELECT deleted_id, username, email, student_id, real_name, advisor, expected_graduation_year, expected_graduation_month,
-       phone, platform_uid, role, balance, carryover_balance, user_status, deleted_at, deleted_by, delete_reason, restored_at, restored_by
+       phone, platform_uid, role, balance, carryover_balance, user_status, deleted_at, deleted_by, delete_reason, restored_at, restored_by,
+       topup_balance
 FROM deleted_user_accounts`
 	args := []any{}
 	if !includeRestored {
@@ -12503,6 +12480,7 @@ FROM deleted_user_accounts`
 		if err := rows.Scan(
 			&r.DeletedID, &r.Username, &r.Email, &r.StudentID, &r.RealName, &r.Advisor, &r.ExpectedGraduationYear, &r.ExpectedGraduationMonth,
 			&r.Phone, &platformUID, &r.Role, &r.Balance, &r.CarryoverBalance, &r.UserStatus, &r.DeletedAt, &r.DeletedBy, &r.DeleteReason, &restoredAt, &restoredBy,
+			&r.TopupBalance,
 		); err != nil {
 			return nil, err
 		}
@@ -12589,7 +12567,8 @@ LIMIT $`+strconv.Itoa(len(activeArgs)), activeArgs...)
 	deletedArgs = append(deletedArgs, limit)
 	archRows, err := s.db.QueryContext(ctx, `
 SELECT deleted_id, username, email, student_id, real_name, advisor, expected_graduation_year, expected_graduation_month,
-       phone, platform_uid, role, balance, carryover_balance, user_status, deleted_at, deleted_by, delete_reason, restored_at, restored_by
+       phone, platform_uid, role, balance, carryover_balance, user_status, deleted_at, deleted_by, delete_reason, restored_at, restored_by,
+       topup_balance
 FROM deleted_user_accounts
 WHERE (`+whereDeleted+`) AND restored_at IS NULL
 ORDER BY deleted_at DESC
@@ -12608,6 +12587,7 @@ LIMIT $`+strconv.Itoa(len(deletedArgs)), deletedArgs...)
 		if err := archRows.Scan(
 			&x.DeletedID, &x.Username, &x.Email, &x.StudentID, &x.RealName, &x.Advisor, &x.ExpectedGraduationYear, &x.ExpectedGraduationMonth,
 			&x.Phone, &platformUID, &x.Role, &x.Balance, &x.CarryoverBalance, &x.UserStatus, &x.DeletedAt, &x.DeletedBy, &x.DeleteReason, &restoredAt, &restoredBy,
+			&x.TopupBalance,
 		); err != nil {
 			return nil, nil, err
 		}
@@ -13316,14 +13296,20 @@ func (s *Store) GetUserEmailByUsername(ctx context.Context, username string) (st
 	return strings.TrimSpace(email), nil
 }
 
-func (s *Store) GetMonthlyPointsConfig(ctx context.Context) (MonthlyPointsConfig, error) {
-	out := MonthlyPointsConfig{
+// defaultMonthlyPointsConfig 是 app_settings 未配置时的月度发放标准：
+// 博士(B) 200、硕士(S) 100、其他 50，结转上限 500。
+func defaultMonthlyPointsConfig() MonthlyPointsConfig {
+	return MonthlyPointsConfig{
 		DoctorPoints:      200,
 		MasterPoints:      100,
 		OtherPoints:       50,
 		CarryoverLimit:    500,
 		MaxOverdraftLimit: 500,
 	}
+}
+
+func (s *Store) GetMonthlyPointsConfig(ctx context.Context) (MonthlyPointsConfig, error) {
+	out := defaultMonthlyPointsConfig()
 	rows, err := s.db.QueryContext(ctx, `SELECT key, value FROM app_settings WHERE key = ANY($1)`, pq.Array([]string{
 		appSettingMonthlyDoctorPoints, appSettingMonthlyMasterPoints, appSettingMonthlyOtherPoints, appSettingMonthlyCarryoverLimit, appSettingMonthlyMaxOverdraft,
 	}))
@@ -13358,13 +13344,7 @@ func (s *Store) GetMonthlyPointsConfig(ctx context.Context) (MonthlyPointsConfig
 }
 
 func (s *Store) LoadMonthlyPointsConfigTx(ctx context.Context, tx *sql.Tx) (MonthlyPointsConfig, error) {
-	out := MonthlyPointsConfig{
-		DoctorPoints:      200,
-		MasterPoints:      100,
-		OtherPoints:       50,
-		CarryoverLimit:    500,
-		MaxOverdraftLimit: 500,
-	}
+	out := defaultMonthlyPointsConfig()
 	rows, err := tx.QueryContext(ctx, `SELECT key, value FROM app_settings WHERE key = ANY($1)`, pq.Array([]string{
 		appSettingMonthlyDoctorPoints, appSettingMonthlyMasterPoints, appSettingMonthlyOtherPoints, appSettingMonthlyCarryoverLimit, appSettingMonthlyMaxOverdraft,
 	}))
@@ -13877,8 +13857,9 @@ SELECT uu.username, uu.platform_uid, uu.is_platform_user, uu.role, uu.created_at
        uu.email, uu.student_id, uu.real_name, uu.advisor, uu.expected_graduation_year, uu.expected_graduation_month, uu.phone,
        COALESCE(u.balance, 0) AS general_balance,
        COALESCE(u.carryover_balance, 0) AS carryover_balance,
+       COALESCE(u.topup_balance, 0) AS topup_balance,
        COALESCE(ea.exclusive_balance, 0) AS exclusive_balance,
-       COALESCE(u.balance, 0) + COALESCE(u.carryover_balance, 0) + COALESCE(ea.exclusive_balance, 0) AS total_balance,
+       COALESCE(u.balance, 0) + COALESCE(u.carryover_balance, 0) + COALESCE(u.topup_balance, 0) + COALESCE(ea.exclusive_balance, 0) AS total_balance,
        COALESCE(u.status, 'normal'),
        COALESCE(x.usage_records, 0), COALESCE(x.total_cost, 0), COALESCE(x.last_usage_at, to_timestamp(0))
 FROM union_users uu
@@ -13898,7 +13879,7 @@ LIMIT $1`, limit)
 		if err := rows.Scan(
 			&d.Username, &uidRaw, &d.IsPlatformUser, &d.Role, &d.CreatedAt, &d.CanViewBoard, &d.CanViewNodes, &d.CanReviewRequest, &d.CanManagePlatformUsers, &d.TwoFactorEnabled,
 			&d.Email, &d.StudentID, &d.RealName, &d.Advisor, &d.ExpectedGradYear, &d.ExpectedGradMonth, &d.Phone,
-			&d.Balance, &d.CarryoverBalance, &d.ExclusiveBalance, &d.TotalBalance, &d.Status, &d.UsageRecords, &d.TotalCost, &d.LastUsageAt,
+			&d.Balance, &d.CarryoverBalance, &d.TopupBalance, &d.ExclusiveBalance, &d.TotalBalance, &d.Status, &d.UsageRecords, &d.TotalCost, &d.LastUsageAt,
 		); err != nil {
 			return nil, err
 		}
@@ -13959,6 +13940,7 @@ SELECT
   ua.updated_at,
   COALESCE(u.balance, 0) AS general_balance,
   COALESCE(u.carryover_balance, 0) AS carryover_balance,
+  COALESCE(u.topup_balance, 0) AS topup_balance,
   COALESCE(u.status, 'normal') AS status,
   u.blocked_at,
   COALESCE(u.created_at, ua.created_at) AS user_created_at,
@@ -14011,6 +13993,7 @@ LIMIT $1`, limit)
 			&row.AccountUpdatedAt,
 			&row.GeneralBalance,
 			&row.CarryoverBalance,
+			&row.TopupBalance,
 			&row.Status,
 			&row.BlockedAt,
 			&row.UserCreatedAt,
@@ -14203,16 +14186,18 @@ ON CONFLICT (username) DO UPDATE SET
 	}
 
 	if _, err := tx.ExecContext(ctx, `
-INSERT INTO users(username, balance, carryover_balance, status, blocked_at, last_charge_time, created_at)
-VALUES($1,$2,$3,$4,$5,$6,$7)
+INSERT INTO users(username, balance, carryover_balance, topup_balance, status, blocked_at, last_charge_time, created_at)
+VALUES($1,$2,$3,$8,$4,$5,$6,$7)
 ON CONFLICT (username) DO UPDATE SET
   balance=EXCLUDED.balance,
   carryover_balance=EXCLUDED.carryover_balance,
+  topup_balance=CASE WHEN $9 THEN EXCLUDED.topup_balance ELSE users.topup_balance END,
   status=EXCLUDED.status,
   blocked_at=EXCLUDED.blocked_at,
   last_charge_time=EXCLUDED.last_charge_time,
   created_at=EXCLUDED.created_at`,
 		in.Username, in.GeneralBalance, in.CarryoverBalance, in.Status, blockedAt, in.UserLastChargeTime, in.UserCreatedAt,
+		math.Max(in.TopupBalance, 0), in.TopupBalanceSet,
 	); err != nil {
 		return false, false, false, err
 	}
@@ -14340,8 +14325,9 @@ SELECT
   uu.role,
   COALESCE(u.balance, 0) AS general_balance,
   COALESCE(u.carryover_balance, 0) AS carryover_balance,
+  COALESCE(u.topup_balance, 0) AS topup_balance,
   COALESCE(ea.exclusive_balance, 0) AS exclusive_balance,
-  COALESCE(u.balance, 0) + COALESCE(u.carryover_balance, 0) + COALESCE(ea.exclusive_balance, 0) AS total_balance,
+  COALESCE(u.balance, 0) + COALESCE(u.carryover_balance, 0) + COALESCE(u.topup_balance, 0) + COALESCE(ea.exclusive_balance, 0) AS total_balance,
   COALESCE(u.status, 'normal') AS status
 FROM union_users uu
 LEFT JOIN users u ON u.username=uu.username
@@ -14388,6 +14374,7 @@ LIMIT $3`, keyword, keywordField, limit)
 			&v.Role,
 			&v.GeneralBalance,
 			&v.CarryoverBalance,
+			&v.TopupBalance,
 			&v.ExclusiveBalance,
 			&v.TotalBalance,
 			&v.Status,
@@ -14415,6 +14402,7 @@ SELECT
   ua.student_id,
   COALESCE(u.balance, 0) AS balance,
   COALESCE(u.carryover_balance, 0) AS carryover_balance,
+  COALESCE(u.topup_balance, 0) AS topup_balance,
   COALESCE(u.status, 'normal') AS status
 FROM user_accounts ua
 LEFT JOIN users u ON u.username=ua.username
@@ -14429,7 +14417,7 @@ LIMIT $1`, limit)
 	for rows.Next() {
 		var v PointsUser
 		var uidRaw sql.NullInt64
-		if err := rows.Scan(&v.Username, &uidRaw, &v.StudentID, &v.Balance, &v.CarryoverBalance, &v.Status); err != nil {
+		if err := rows.Scan(&v.Username, &uidRaw, &v.StudentID, &v.Balance, &v.CarryoverBalance, &v.TopupBalance, &v.Status); err != nil {
 			return nil, err
 		}
 		if uidRaw.Valid && uidRaw.Int64 > 0 {
@@ -14437,7 +14425,7 @@ LIMIT $1`, limit)
 			v.PlatformUID = &vv
 		}
 		v.GeneralBalance = v.Balance
-		v.TotalBalance = v.Balance + v.CarryoverBalance
+		v.TotalBalance = round4(v.Balance + v.CarryoverBalance + v.TopupBalance)
 		out = append(out, v)
 	}
 	return out, rows.Err()
@@ -15044,8 +15032,9 @@ SELECT pu.username AS platform_username,
        COALESCE(a.total_cost, 0) AS total_cost,
        COALESCE(u.balance, 0) AS general_balance,
        COALESCE(u.carryover_balance, 0) AS carryover_balance,
+       COALESCE(u.topup_balance, 0) AS topup_balance,
        COALESCE(ea.exclusive_balance, 0) AS exclusive_balance,
-       COALESCE(u.balance, 0) + COALESCE(u.carryover_balance, 0) + COALESCE(ea.exclusive_balance, 0) AS total_balance,
+       COALESCE(u.balance, 0) + COALESCE(u.carryover_balance, 0) + COALESCE(u.topup_balance, 0) + COALESCE(ea.exclusive_balance, 0) AS total_balance,
        a.last_usage_at
 FROM platform_users pu
 LEFT JOIN agg a ON a.platform_username = pu.username
@@ -15067,7 +15056,7 @@ LIMIT $3`
 			&x.CPUUsageSeconds, &x.GPUUsageSeconds,
 			&x.CPUUtilPercent, &x.GPUUtilPercent,
 			&x.TotalCost, &x.GeneralBalance,
-			&x.CarryoverBalance, &x.ExclusiveBalance, &x.TotalBalance,
+			&x.CarryoverBalance, &x.TopupBalance, &x.ExclusiveBalance, &x.TotalBalance,
 			&lastUsage,
 		); err != nil {
 			return nil, err
@@ -15365,8 +15354,8 @@ SELECT
   recharge_id,
   username,
   CASE
-    WHEN method IN ('points_batch_plus', 'points_batch_minus', 'points_batch_grant', 'points_batch_carry_plus', 'points_batch_carry_minus', 'points_batch_node_plus', 'points_batch_node_minus') THEN '全部用户'
-    WHEN method IN ('points_batch_filtered_plus', 'points_batch_filtered_minus', 'points_batch_filtered_carry_plus', 'points_batch_filtered_carry_minus', 'points_batch_filtered_node_plus', 'points_batch_filtered_node_minus', 'points_batch_filtered_set', 'points_batch_filtered_set_carry', 'points_batch_filtered_set_node') THEN '筛选用户组'
+    WHEN method IN ('points_batch_plus', 'points_batch_minus', 'points_batch_grant', 'points_batch_carry_plus', 'points_batch_carry_minus', 'points_batch_topup_plus', 'points_batch_topup_minus', 'points_batch_node_plus', 'points_batch_node_minus') THEN '全部用户'
+    WHEN method IN ('points_batch_filtered_plus', 'points_batch_filtered_minus', 'points_batch_filtered_carry_plus', 'points_batch_filtered_carry_minus', 'points_batch_filtered_topup_plus', 'points_batch_filtered_topup_minus', 'points_batch_filtered_node_plus', 'points_batch_filtered_node_minus', 'points_batch_filtered_set', 'points_batch_filtered_set_carry', 'points_batch_filtered_set_topup', 'points_batch_filtered_set_node') THEN '筛选用户组'
     ELSE username
   END AS target_account,
   amount,

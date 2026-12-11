@@ -79,13 +79,16 @@
           </template>
         </el-table-column>
         <el-table-column prop="total_balance" label="总积分" width="118" sortable="custom">
-          <template #default="{ row }">{{ fmt2(row.total_balance ?? ((row.balance ?? 0) + (row.carryover_balance ?? 0) + (row.exclusive_balance ?? 0))) }}</template>
+          <template #default="{ row }">{{ fmt2(row.total_balance ?? ((row.balance ?? 0) + (row.carryover_balance ?? 0) + (row.topup_balance ?? 0) + (row.exclusive_balance ?? 0))) }}</template>
         </el-table-column>
         <el-table-column prop="balance" label="通用积分" width="118" sortable="custom">
           <template #default="{ row }">{{ fmt2(row.balance) }}</template>
         </el-table-column>
         <el-table-column prop="carryover_balance" label="结转积分" width="118" sortable="custom">
           <template #default="{ row }">{{ fmt2(row.carryover_balance ?? 0) }}</template>
+        </el-table-column>
+        <el-table-column prop="topup_balance" label="充值积分" width="118" sortable="custom">
+          <template #default="{ row }">{{ fmt2(row.topup_balance ?? 0) }}</template>
         </el-table-column>
         <el-table-column prop="exclusive_balance" label="专属积分" width="118" sortable="custom">
           <template #default="{ row }">{{ fmt2(row.exclusive_balance ?? 0) }}</template>
@@ -243,8 +246,9 @@
         <el-descriptions-item label="预计毕业">{{ fmtGrad(profileData.expected_graduation_year, profileData.expected_graduation_month) }}</el-descriptions-item>
         <el-descriptions-item label="通用积分">{{ fmt2(profileData.general_balance ?? profileData.balance) }}</el-descriptions-item>
         <el-descriptions-item label="结转积分">{{ fmt2(profileData.carryover_balance ?? 0) }}</el-descriptions-item>
+        <el-descriptions-item label="充值积分（不过期）">{{ fmt2(profileData.topup_balance ?? 0) }}</el-descriptions-item>
         <el-descriptions-item label="节点专属积分">{{ fmt2(profileData.exclusive_balance ?? 0) }}</el-descriptions-item>
-        <el-descriptions-item label="总可用积分">{{ fmt2(profileData.total_balance ?? ((profileData.general_balance ?? profileData.balance) + (profileData.carryover_balance ?? 0) + (profileData.exclusive_balance ?? 0))) }}</el-descriptions-item>
+        <el-descriptions-item label="总可用积分">{{ fmt2(profileData.total_balance ?? ((profileData.general_balance ?? profileData.balance) + (profileData.carryover_balance ?? 0) + (profileData.topup_balance ?? 0) + (profileData.exclusive_balance ?? 0))) }}</el-descriptions-item>
         <el-descriptions-item label="状态">{{ profileData.status || "-" }}</el-descriptions-item>
         <el-descriptions-item label="角色">{{ profileData.role || "-" }}</el-descriptions-item>
         <el-descriptions-item label="2FA 状态">
@@ -418,7 +422,7 @@ const exemptionSet = ref<Set<string>>(new Set());
 const keyword = ref("");
 type UserKeywordField = "all" | "username" | "platform_uid" | "real_name" | "student_id" | "advisor" | "email" | "phone" | "role" | "status";
 type UserSortOrder = "ascending" | "descending" | null;
-type UserSortKey = "username" | "platform_uid" | "real_name" | "role" | "two_factor_enabled" | "student_id" | "email" | "expected_graduation_year" | "total_balance" | "balance" | "carryover_balance" | "exclusive_balance" | "status" | "created_at";
+type UserSortKey = "username" | "platform_uid" | "real_name" | "role" | "two_factor_enabled" | "student_id" | "email" | "expected_graduation_year" | "total_balance" | "balance" | "carryover_balance" | "topup_balance" | "exclusive_balance" | "status" | "created_at";
 const keywordField = ref<UserKeywordField>("all");
 const userSortKey = ref<UserSortKey | "">("");
 const userSortOrder = ref<UserSortOrder>(null);
@@ -476,6 +480,7 @@ const profileData = ref<{
   balance: number;
   general_balance?: number;
   carryover_balance?: number;
+  topup_balance?: number;
   exclusive_balance?: number;
   total_balance?: number;
   status: string;
@@ -556,8 +561,8 @@ function adminUserSortValue(row: AdminUserDetail, key: UserSortKey): number | st
     const month = Number(row.expected_graduation_month ?? 0);
     return year * 100 + month;
   }
-  if (key === "total_balance") return Number(row.total_balance ?? ((row.balance ?? 0) + (row.carryover_balance ?? 0) + (row.exclusive_balance ?? 0)));
-  if (key === "balance" || key === "carryover_balance" || key === "exclusive_balance") return Number(row[key] ?? 0);
+  if (key === "total_balance") return Number(row.total_balance ?? ((row.balance ?? 0) + (row.carryover_balance ?? 0) + (row.topup_balance ?? 0) + (row.exclusive_balance ?? 0)));
+  if (key === "balance" || key === "carryover_balance" || key === "topup_balance" || key === "exclusive_balance") return Number(row[key] ?? 0);
   if (key === "status") return effectiveStatus(row);
   return String((row as any)?.[key] ?? "").trim();
 }

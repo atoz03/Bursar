@@ -124,6 +124,7 @@ export type BalanceResp = {
   balance: number;
   general_balance?: number;
   carryover_balance?: number;
+  topup_balance?: number;
   exclusive_balance?: number;
   total_balance?: number;
   exclusive_balances?: NodeExclusivePointsBalance[];
@@ -597,6 +598,7 @@ export type PointsUser = {
   balance: number;
   general_balance?: number;
   carryover_balance?: number;
+  topup_balance?: number;
   exclusive_balance?: number;
   total_balance?: number;
   status: string;
@@ -635,7 +637,7 @@ export type PointsOperationRecord = {
   target_account?: string;
   amount: number;
   method: string;
-  points_scope?: "general" | "carryover" | "node_exclusive" | string;
+  points_scope?: "general" | "carryover" | "topup" | "node_exclusive" | string;
   node_id?: string;
   reason?: string;
   created_at: string;
@@ -703,6 +705,8 @@ export type UserMappedNodeInfo = {
   gpu_price_source: string;
   effective_cpu_price_per_core_minute: number;
   cpu_price_source: string;
+  /** false：节点关闭了积分拦截，不扣积分（显示为免费）。旧版控制器不返回该字段。 */
+  billing_enabled?: boolean;
   home_quota_mountpoint?: string;
   home_quota_used_mb?: number;
   home_quota_soft_mb?: number;
@@ -1038,6 +1042,7 @@ export type AdminUserDetail = {
   phone: string;
   balance: number;
   carryover_balance?: number;
+  topup_balance?: number;
   exclusive_balance?: number;
   total_balance?: number;
   status: string;
@@ -1062,6 +1067,7 @@ export type PlatformUserDetail = {
   balance: number;
   general_balance?: number;
   carryover_balance?: number;
+  topup_balance?: number;
   exclusive_balance?: number;
   total_balance?: number;
   exclusive_balances?: NodeExclusivePointsBalance[];
@@ -1087,6 +1093,7 @@ export type DeletedUserAccount = {
   role: string;
   balance: number;
   carryover_balance?: number;
+  topup_balance?: number;
   user_status: string;
   deleted_at: string;
   uid_release_at?: string;
@@ -1145,6 +1152,7 @@ export type PlatformUsageUserSummary = {
   total_cost: number;
   general_balance: number;
   carryover_balance: number;
+  topup_balance?: number;
   exclusive_balance: number;
   total_balance: number;
   last_usage_at?: string;
@@ -2527,16 +2535,17 @@ export class ApiClient {
     username: string;
     delta: number;
     reason?: string;
-    scope?: "general" | "carryover" | "node_exclusive";
+    scope?: "general" | "carryover" | "topup" | "node_exclusive";
     node_id?: string;
   }): Promise<{
     ok: boolean;
-    scope: "general" | "carryover" | "node_exclusive" | string;
+    scope: "general" | "carryover" | "topup" | "node_exclusive" | string;
     node_id?: string;
     username: string;
     balance: number;
     general_balance?: number;
     carryover_balance?: number;
+    topup_balance?: number;
     exclusive_balance?: number;
     total_balance?: number;
     node_exclusive_balance_current?: number;
@@ -2549,11 +2558,11 @@ export class ApiClient {
   async adminPointsBatchGrant(payload: {
     amount: number;
     reason?: string;
-    scope?: "general" | "carryover" | "node_exclusive";
+    scope?: "general" | "carryover" | "topup" | "node_exclusive";
     node_id?: string;
   }): Promise<{
     ok: boolean;
-    scope: "general" | "carryover" | "node_exclusive" | string;
+    scope: "general" | "carryover" | "topup" | "node_exclusive" | string;
     node_id?: string;
     granted_users: number;
     adjusted_users: number;
@@ -2570,11 +2579,11 @@ export class ApiClient {
     amount: number;
     usernames: string[];
     reason?: string;
-    scope?: "general" | "carryover" | "node_exclusive";
+    scope?: "general" | "carryover" | "topup" | "node_exclusive";
     node_id?: string;
   }): Promise<{
     ok: boolean;
-    scope: "general" | "carryover" | "node_exclusive" | string;
+    scope: "general" | "carryover" | "topup" | "node_exclusive" | string;
     node_id?: string;
     amount: number;
     requested_users: number;
@@ -2595,11 +2604,11 @@ export class ApiClient {
     value: number;
     usernames: string[];
     reason?: string;
-    scope?: "general" | "carryover" | "node_exclusive";
+    scope?: "general" | "carryover" | "topup" | "node_exclusive";
     node_id?: string;
   }): Promise<{
     ok: boolean;
-    scope: "general" | "carryover" | "node_exclusive" | string;
+    scope: "general" | "carryover" | "topup" | "node_exclusive" | string;
     node_id?: string;
     value: number;
     requested_users: number;

@@ -28,6 +28,8 @@ type controllerMetrics struct {
 	replayUsageRecordsTotal     atomic.Int64
 	reportsRejected4xxTotal     atomic.Int64
 	reportsFailed5xxTotal       atomic.Int64
+	// systemAccountProcessesDroppedTotal 统计上报中被丢弃、不计费的系统账号进程数。
+	systemAccountProcessesDroppedTotal atomic.Int64
 
 	agentAuthMissingTokenTotal      atomic.Int64
 	agentAuthInvalidTokenTotal      atomic.Int64
@@ -57,6 +59,13 @@ func (m *controllerMetrics) observeReportFailure(status int) {
 		return
 	}
 	m.reportsRejected4xxTotal.Add(1)
+}
+
+func (m *controllerMetrics) observeSystemAccountProcessesDropped(n int) {
+	if m == nil || n <= 0 {
+		return
+	}
+	m.systemAccountProcessesDroppedTotal.Add(int64(n))
 }
 
 func (m *controllerMetrics) observeAgentAuthFailure(reason string) {
@@ -123,6 +132,7 @@ func (m *controllerMetrics) render() string {
 	write("gpuops_controller_replay_usage_records_total", m.replayUsageRecordsTotal.Load())
 	write("gpuops_controller_reports_rejected_4xx_total", m.reportsRejected4xxTotal.Load())
 	write("gpuops_controller_reports_failed_5xx_total", m.reportsFailed5xxTotal.Load())
+	write("gpuops_controller_system_account_processes_dropped_total", m.systemAccountProcessesDroppedTotal.Load())
 
 	write("gpuops_controller_agent_auth_missing_token_total", m.agentAuthMissingTokenTotal.Load())
 	write("gpuops_controller_agent_auth_invalid_token_total", m.agentAuthInvalidTokenTotal.Load())

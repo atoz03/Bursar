@@ -222,14 +222,26 @@
             </el-table-column>
             <el-table-column label="GPU 单价(积分/卡分钟)" min-width="210">
               <template #default="{ row }">
-                <div>{{ formatPrice(row.effective_gpu_price_per_minute) }}</div>
-                <div class="mini">来源：{{ formatPriceSource(row.gpu_price_source, "gpu") }}</div>
+                <template v-if="row.billing_enabled === false">
+                  <div>免费</div>
+                  <div class="mini">本节点不扣积分</div>
+                </template>
+                <template v-else>
+                  <div>{{ formatPrice(row.effective_gpu_price_per_minute) }}</div>
+                  <div class="mini">来源：{{ formatPriceSource(row.gpu_price_source, "gpu") }}</div>
+                </template>
               </template>
             </el-table-column>
             <el-table-column label="CPU 单价(积分/核分钟)" min-width="210">
               <template #default="{ row }">
-                <div>{{ formatPrice(row.effective_cpu_price_per_core_minute) }}</div>
-                <div class="mini">来源：{{ formatPriceSource(row.cpu_price_source, "cpu") }}</div>
+                <template v-if="row.billing_enabled === false">
+                  <div>免费</div>
+                  <div class="mini">本节点不扣积分</div>
+                </template>
+                <template v-else>
+                  <div>{{ formatPrice(row.effective_cpu_price_per_core_minute) }}</div>
+                  <div class="mini">来源：{{ formatPriceSource(row.cpu_price_source, "cpu") }}</div>
+                </template>
               </template>
             </el-table-column>
             <el-table-column label="配额已用" min-width="130">

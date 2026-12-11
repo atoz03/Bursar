@@ -134,3 +134,18 @@ func TestChargeableGPUUsageForBilling_ChargeDistinctCards(t *testing.T) {
 		t.Fatalf("distinct GPUs charged total=%v want=1.0", total)
 	}
 }
+
+func TestRound4HandlesNegativeValues(t *testing.T) {
+	cases := map[float64]float64{
+		1.23456:  1.2346,
+		-5.005:   -5.005,
+		-0.00005: -0.0001,
+		0.00004:  0,
+		-1.23456: -1.2346,
+	}
+	for in, want := range cases {
+		if got := round4(in); got != want {
+			t.Errorf("round4(%v)=%v，期望 %v", in, got, want)
+		}
+	}
+}

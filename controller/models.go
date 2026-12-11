@@ -140,11 +140,21 @@ type Action struct {
 }
 
 type User struct {
-	Username         string
-	Balance          float64
+	Username string
+	// Balance 是月度额度（可为负，负值即欠费），月初重置为当月额度。
+	Balance float64
+	// CarryoverBalance 是上月结转（>= 0，月初封顶到结转上限）。
 	CarryoverBalance float64
-	Status           string
-	BlockedAt        *time.Time
+	// TopupBalance 是管理员充值的积分（>= 0），不随月初重置过期。
+	TopupBalance float64
+	Status       string
+	BlockedAt    *time.Time
+}
+
+// UsableBalance 是账号的通用可用积分：月度额度 + 结转 + 充值（不含节点专属积分）。
+// 账号状态、欠费判断和余额预警都按它计算；在某个节点上判断限速时再加上该节点的专属积分。
+func (u User) UsableBalance() float64 {
+	return round4(u.Balance + u.CarryoverBalance + u.TopupBalance)
 }
 
 type PriceRow struct {
@@ -438,6 +448,7 @@ type UserMappedNodeInfo struct {
 	HomeQuotaHardMB                *float64   `json:"home_quota_hard_mb,omitempty"`
 	HomeQuotaUpdatedAt             *time.Time `json:"home_quota_updated_at,omitempty"`
 	HomeQuotaEnforced              bool       `json:"home_quota_enforced"`
+	BillingEnabled                 bool       `json:"billing_enabled"` // false：节点关闭积分拦截，不扣积分，用户侧显示免费
 }
 
 type UserNodeAccountAudit struct {
@@ -709,6 +720,7 @@ type DeletedUserAccount struct {
 	Role                    string     `json:"role"`
 	Balance                 float64    `json:"balance"`
 	CarryoverBalance        float64    `json:"carryover_balance"`
+	TopupBalance            float64    `json:"topup_balance"`
 	UserStatus              string     `json:"user_status"`
 	DeletedAt               time.Time  `json:"deleted_at"`
 	UIDReleaseAt            *time.Time `json:"uid_release_at,omitempty"`
@@ -878,6 +890,7 @@ type AdminUserDetail struct {
 	Phone                  string            `json:"phone"`
 	Balance                float64           `json:"balance"`
 	CarryoverBalance       float64           `json:"carryover_balance"`
+	TopupBalance           float64           `json:"topup_balance"`
 	ExclusiveBalance       float64           `json:"exclusive_balance"`
 	TotalBalance           float64           `json:"total_balance"`
 	Status                 string            `json:"status"`
@@ -909,6 +922,8 @@ type PlatformUserBackupRow struct {
 	AccountUpdatedAt        time.Time  `json:"account_updated_at"`
 	GeneralBalance          float64    `json:"general_balance"`
 	CarryoverBalance        float64    `json:"carryover_balance"`
+	TopupBalance            float64    `json:"topup_balance"`
+	TopupBalanceSet         bool       `json:"-"` // 导入的 CSV 带 topup_balance 列；旧备份没有这一列时保留用户现有的充值积分
 	Status                  string     `json:"status"`
 	BlockedAt               *time.Time `json:"blocked_at,omitempty"`
 	UserCreatedAt           time.Time  `json:"user_created_at"`
@@ -968,6 +983,7 @@ type PlatformUsageUserSummary struct {
 	TotalCost         float64    `json:"total_cost"`
 	GeneralBalance    float64    `json:"general_balance"`
 	CarryoverBalance  float64    `json:"carryover_balance"`
+	TopupBalance      float64    `json:"topup_balance"`
 	ExclusiveBalance  float64    `json:"exclusive_balance"`
 	TotalBalance      float64    `json:"total_balance"`
 	LastUsageAt       *time.Time `json:"last_usage_at,omitempty"`
@@ -1016,6 +1032,7 @@ type PointsUser struct {
 	Balance           float64 `json:"balance"` // 兼容字段：等同普通积分
 	GeneralBalance    float64 `json:"general_balance"`
 	CarryoverBalance  float64 `json:"carryover_balance"`
+	TopupBalance      float64 `json:"topup_balance"`
 	ExclusiveBalance  float64 `json:"exclusive_balance"`
 	TotalBalance      float64 `json:"total_balance"`
 	Status            string  `json:"status"`

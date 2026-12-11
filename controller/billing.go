@@ -94,6 +94,12 @@ func CalculateGPUUsageCostWithPolicy(
 	return math.Round(cost*10000) / 10000
 }
 
+// round4 把积分金额四舍五入（远离零）到 4 位小数，与 numeric(14,4) 的落库精度一致。
+// 余额可能为负，不能用 int64(v*10000+0.5)：负数会向零截断（-5.005 会变成 -5.0049）。
+func round4(v float64) float64 {
+	return math.Round(v*10000) / 10000
+}
+
 func GPUUsageBillingKey(g GPUUsage) string {
 	if busID := strings.TrimSpace(g.GPUBusID); busID != "" {
 		return "bus:" + strings.ToLower(busID)
