@@ -7759,6 +7759,9 @@ func (s *Server) handleAdminNodeSecurityEvents(c *gin.Context) {
 
 type adminNodeSSHGuardSetReq struct {
 	Enabled bool `json:"enabled"`
+	// KickSSHAll 未缺省（nil）时保持历史行为：开启拦截即清空该节点全部 SSH 会话。
+	// 显式传 false 可只开启拦截、不动当前在线会话（新登录立即按新规则判定）。
+	KickSSHAll *bool `json:"kick_ssh_all"`
 }
 
 type adminNodePointsInterceptSetReq struct {
@@ -7841,6 +7844,18 @@ func (s *Server) defaultCPUPricePerCoreMinute(ctx context.Context) float64 {
 	return v
 }
 
+// shouldKickSSHAllOnGuardEnable 判断本次开启拦截是否需要清空该节点现有 SSH 会话。
+// 关闭拦截、重复开启、或调用方显式要求不清会话时不发 kick_ssh_all。
+func shouldKickSSHAllOnGuardEnable(prevEnabled, enabled bool, kickSSHAll *bool) bool {
+	if !enabled || prevEnabled {
+		return false
+	}
+	if kickSSHAll == nil {
+		return true
+	}
+	return *kickSSHAll
+}
+
 func (s *Server) handleAdminNodeSSHGuardSet(c *gin.Context) {
 	nodeID := strings.TrimSpace(c.Param("id"))
 	if nodeID == "" {
@@ -7869,9 +7884,8 @@ func (s *Server) handleAdminNodeSSHGuardSet(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	kickTriggered := false
-	if !prevEnabled && req.Enabled {
-		kickTriggered = true
+	kickTriggered := shouldKickSSHAllOnGuardEnable(prevEnabled, req.Enabled, req.KickSSHAll)
+	if kickTriggered {
 		s.enqueueNodeAction(nodeID, Action{
 			Type:   "kick_ssh_all",
 			Reason: fmt.Sprintf("管理员 %s 开启了未注册用户拦截，要求全部 SSH 会话重新登录", operator),

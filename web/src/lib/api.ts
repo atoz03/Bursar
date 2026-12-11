@@ -2138,14 +2138,14 @@ export class ApiClient {
     return await this.postJson(`/api/admin/nodes/${encodeURIComponent(nodeId)}/sync-now`, {}, this.adminHeaders());
   }
 
-  async adminSetNodeSSHGuard(nodeId: string, enabled: boolean): Promise<{
+  async adminSetNodeSSHGuard(nodeId: string, enabled: boolean, kickSSHAll = true): Promise<{
     ok: boolean;
     node_id: string;
     enabled: boolean;
     previous: boolean;
     kick_triggered: boolean;
   }> {
-    return await this.postJson(`/api/admin/nodes/${encodeURIComponent(nodeId)}/ssh-guard`, { enabled }, this.adminHeaders());
+    return await this.postJson(`/api/admin/nodes/${encodeURIComponent(nodeId)}/ssh-guard`, { enabled, kick_ssh_all: kickSSHAll }, this.adminHeaders());
   }
 
   async adminNodePointsIntercept(nodeId: string): Promise<{
