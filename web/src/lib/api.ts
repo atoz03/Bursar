@@ -944,9 +944,10 @@ export type RegistrationRequest = {
   expected_graduation_year: number;
   expected_graduation_month: number;
   phone: string;
-  status: "pending" | "approved" | "rejected" | string;
+  status: "pending" | "approved" | "rejected" | "ignored" | string;
   reviewed_by?: string;
   reviewed_at?: string;
+  // 退回理由；ignored（已忽略）时为可选备注。
   reject_reason?: string;
   reject_notify_mail_checked?: boolean;
   reject_notify_mail_sent?: boolean;
@@ -2690,6 +2691,7 @@ export class ApiClient {
   async adminRegistrationRequestsOverview(params: { limit?: number; field?: string; keyword?: string } = {}): Promise<{
     pending: RegistrationRequestView[];
     conflicts: RegistrationRequestView[];
+    // 已作废申请：status 为 rejected（已退回）或 ignored（已忽略）。
     rejected: RegistrationRequest[];
   }> {
     const q = new URLSearchParams();
@@ -2767,6 +2769,15 @@ export class ApiClient {
     mail_error?: string;
   }> {
     return await this.postJson(`/api/admin/registration-requests/${requestId}/reject`, { reason: reason ?? "" }, this.adminHeaders());
+  }
+
+  // 忽略：不创建账号、不发邮件；重复忽略原样返回，已通过或已退回的申请返回 409。
+  async adminIgnoreRegistrationRequest(requestId: number, reason?: string): Promise<{
+    ok: boolean;
+    request: RegistrationRequest;
+    mail_sent: boolean;
+  }> {
+    return await this.postJson(`/api/admin/registration-requests/${requestId}/ignore`, { reason: reason ?? "" }, this.adminHeaders());
   }
 
   async adminApproveRequest(requestId: number): Promise<{ ok: boolean; request: UserRequest }> {

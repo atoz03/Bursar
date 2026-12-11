@@ -1326,6 +1326,7 @@ func (s *Server) RouterWeb() *gin.Engine {
 	admin.GET("/registration-requests/overview", s.requireReviewPermission(), s.handleAdminRegistrationRequestsOverview)
 	admin.POST("/registration-requests/:id/approve", s.requireReviewPermission(), s.handleAdminRegistrationRequestApprove)
 	admin.POST("/registration-requests/:id/reject", s.requireReviewPermission(), s.handleAdminRegistrationRequestReject)
+	admin.POST("/registration-requests/:id/ignore", s.requireReviewPermission(), s.handleAdminRegistrationRequestIgnore)
 	admin.GET("/register-security/policy", s.requireReviewPermission(), s.handleAdminRegisterSecurityPolicy)
 	admin.GET("/register-security/events", s.requireReviewPermission(), s.handleAdminRegisterSecurityEvents)
 	admin.GET("/register-security/disposable-domains", s.requireReviewPermission(), s.handleAdminDisposableEmailDomainsList)

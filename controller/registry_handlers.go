@@ -780,6 +780,10 @@ type registrationRequestRejectReq struct {
 	Reason string `json:"reason"`
 }
 
+type registrationRequestIgnoreReq struct {
+	Reason string `json:"reason"`
+}
+
 func isLegalEmailAddress(raw string) bool {
 	email := strings.TrimSpace(raw)
 	if email == "" {
@@ -838,12 +842,13 @@ func (s *Server) handleAdminRegistrationRequestsOverview(c *gin.Context) {
 	limit := parseLimit(c.Query("limit"), 1000, 50000)
 	field := strings.TrimSpace(c.Query("field"))
 	keyword := strings.TrimSpace(c.Query("keyword"))
-	pendingRaw, err := s.store.ListRegistrationRequestsAdmin(c.Request.Context(), "pending", limit)
+	pendingRaw, err := s.store.ListRegistrationRequestsAdmin(c.Request.Context(), []string{"pending"}, limit)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	rejectedRaw, err := s.store.ListRegistrationRequestsAdmin(c.Request.Context(), "rejected", limit)
+	// “已作废申请”包含已退回和已忽略两种，前端按 status 区分。
+	rejectedRaw, err := s.store.ListRegistrationRequestsAdmin(c.Request.Context(), []string{"rejected", "ignored"}, limit)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -1088,6 +1093,43 @@ func (s *Server) handleAdminRegistrationRequestReject(c *gin.Context) {
 		resp["mail_error"] = mailErr
 	}
 	c.JSON(http.StatusOK, resp)
+}
+
+// handleAdminRegistrationRequestIgnore 忽略一条待审核注册申请（例如垃圾注册）：不创建账号、不发邮件，
+// 申请移出待审核队列，不再占用用户名、邮箱和学号；记录处理人、时间和可选备注。
+// 重复忽略返回原记录；已通过或已退回的申请返回 409。
+func (s *Server) handleAdminRegistrationRequestIgnore(c *gin.Context) {
+	id, err := strconv.Atoi(strings.TrimSpace(c.Param("id")))
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "id 不合法"})
+		return
+	}
+	var req registrationRequestIgnoreReq
+	_ = c.ShouldBindJSON(&req)
+	reviewedBy := "admin"
+	if v, ok := c.Get("auth_user"); ok {
+		if x, ok2 := v.(string); ok2 && strings.TrimSpace(x) != "" {
+			reviewedBy = strings.TrimSpace(x)
+		}
+	}
+	now := time.Now()
+	var updated RegistrationRequest
+	if err := s.store.WithTx(c.Request.Context(), func(tx *sql.Tx) error {
+		var txErr error
+		updated, txErr = s.store.ReviewRegistrationRequestTx(c.Request.Context(), tx, id, "ignored", reviewedBy, now, req.Reason, s.cfg.DefaultBalance)
+		return txErr
+	}); err != nil {
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			c.JSON(http.StatusNotFound, gin.H{"error": "注册申请不存在"})
+		case errors.Is(err, errRegistrationRequestReviewed):
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		default:
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		}
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "request": updated, "mail_sent": false})
 }
 
 func (s *Server) handleAdminRequestsBatchReview(c *gin.Context) {

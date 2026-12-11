@@ -60,6 +60,7 @@ var (
 	errRegistrationVerifyTokenInvalid = errors.New("registration_verify_token_invalid")
 	errRegistrationVerifyTokenExpired = errors.New("registration_verify_token_expired")
 	errRegistrationVerifyTokenUsed    = errors.New("registration_verify_token_used")
+	errRegistrationRequestReviewed    = errors.New("该注册申请已处理，不能重复审核")
 	errRegisterCaptchaInvalid         = errors.New("register_captcha_invalid")
 	errRegisterCaptchaExpired         = errors.New("register_captcha_expired")
 	errRegisterCaptchaUsed            = errors.New("register_captcha_used")
@@ -11621,8 +11622,14 @@ RETURNING request_id, username, email, password_hash, real_name, student_id, adv
 	return out, nil
 }
 
-func (s *Store) ListRegistrationRequestsAdmin(ctx context.Context, status string, limit int) ([]RegistrationRequest, error) {
-	status = strings.TrimSpace(status)
+// ListRegistrationRequestsAdmin 按提交时间倒序列出注册申请；statuses 为空时不按状态过滤。
+func (s *Store) ListRegistrationRequestsAdmin(ctx context.Context, statuses []string, limit int) ([]RegistrationRequest, error) {
+	wanted := make([]string, 0, len(statuses))
+	for _, status := range statuses {
+		if status = strings.TrimSpace(status); status != "" {
+			wanted = append(wanted, status)
+		}
+	}
 	if limit <= 0 || limit > 5000 {
 		limit = 500
 	}
@@ -11634,18 +11641,12 @@ SELECT request_id, username, email, password_hash, real_name, student_id, adviso
        created_at, updated_at
 FROM registration_requests`
 	args := make([]any, 0, 2)
-	if status != "" {
-		query += " WHERE status=$1"
-		args = append(args, status)
+	if len(wanted) > 0 {
+		args = append(args, pq.Array(wanted))
+		query += " WHERE status = ANY($1)"
 	}
-	query += " ORDER BY created_at DESC"
-	if status == "" {
-		query += " LIMIT $1"
-		args = append(args, limit)
-	} else {
-		query += " LIMIT $2"
-		args = append(args, limit)
-	}
+	args = append(args, limit)
+	query += fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d", len(args))
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -11754,8 +11755,8 @@ func (s *Store) ReviewRegistrationRequestTx(
 	newStatus = strings.TrimSpace(newStatus)
 	reviewedBy = strings.TrimSpace(reviewedBy)
 	rejectReason = strings.TrimSpace(rejectReason)
-	if newStatus != "approved" && newStatus != "rejected" {
-		return RegistrationRequest{}, errors.New("status 仅支持 approved/rejected")
+	if newStatus != "approved" && newStatus != "rejected" && newStatus != "ignored" {
+		return RegistrationRequest{}, errors.New("status 仅支持 approved/rejected/ignored")
 	}
 	if newStatus == "rejected" && rejectReason == "" {
 		return RegistrationRequest{}, errors.New("退回理由不能为空")
@@ -11783,9 +11784,22 @@ FOR UPDATE`, requestID).Scan(
 	); err != nil {
 		return RegistrationRequest{}, err
 	}
-	if r.Status != "pending" {
-		return RegistrationRequest{}, errors.New("该注册申请已处理，不能重复审核")
+	if r.Status == "ignored" && newStatus == "ignored" {
+		// 重复忽略不改动记录：处理人、时间和备注保留第一次忽略时的值。
+		if reviewedByPrev.Valid {
+			v := reviewedByPrev.String
+			r.ReviewedBy = &v
+		}
+		if reviewedAtPrev.Valid {
+			v := reviewedAtPrev.Time
+			r.ReviewedAt = &v
+		}
+		return r, nil
 	}
+	if r.Status != "pending" {
+		return RegistrationRequest{}, errRegistrationRequestReviewed
+	}
+	// ignored（忽略）只改状态：不建账号、不发邮件，reject_reason 存可选备注。
 	if newStatus == "approved" {
 		if err := s.createUserAccountWithHashTx(ctx, tx, r, defaultBalance); err != nil {
 			return RegistrationRequest{}, err

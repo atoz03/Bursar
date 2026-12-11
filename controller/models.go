@@ -652,10 +652,10 @@ type RegistrationRequest struct {
 	ExpectedGraduationYear  int        `json:"expected_graduation_year"`
 	ExpectedGraduationMonth int        `json:"expected_graduation_month"`
 	Phone                   string     `json:"phone"`
-	Status                  string     `json:"status"` // pending/approved/rejected
+	Status                  string     `json:"status"` // pending/approved/rejected/ignored
 	ReviewedBy              *string    `json:"reviewed_by,omitempty"`
 	ReviewedAt              *time.Time `json:"reviewed_at,omitempty"`
-	RejectReason            string     `json:"reject_reason,omitempty"`
+	RejectReason            string     `json:"reject_reason,omitempty"` // 退回理由；ignored 时为可选备注
 	RejectNotifyMailChecked bool       `json:"reject_notify_mail_checked"`
 	RejectNotifyMailSent    bool       `json:"reject_notify_mail_sent"`
 	RejectNotifyMailError   string     `json:"reject_notify_mail_error,omitempty"`

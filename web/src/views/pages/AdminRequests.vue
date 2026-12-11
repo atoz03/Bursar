@@ -56,7 +56,7 @@
         <el-table-column prop="advisor" label="导师" width="120" />
         <el-table-column prop="phone" label="电话" width="140" />
         <el-table-column prop="created_at" label="提交时间" min-width="170" :formatter="tableTimeFormatter" />
-        <el-table-column label="操作" width="220" fixed="right">
+        <el-table-column label="操作" width="260" fixed="right">
           <template #default="{ row }">
             <el-space>
               <el-button
@@ -74,6 +74,13 @@
                 @click="rejectRegistration(row.request_id)"
               >
                 退回
+              </el-button>
+              <el-button
+                size="small"
+                :loading="registrationActionId === row.request_id"
+                @click="ignoreRegistration(row)"
+              >
+                忽略申请
               </el-button>
             </el-space>
           </template>
@@ -93,16 +100,25 @@
           <template #default="{ row }">{{ formatConflictFields(row.conflict_fields) }}</template>
         </el-table-column>
         <el-table-column prop="conflict_reason" label="冲突原因" min-width="260" />
-        <el-table-column label="操作" width="120" fixed="right">
+        <el-table-column label="操作" width="180" fixed="right">
           <template #default="{ row }">
-            <el-button
-              size="small"
-              type="danger"
-              :loading="registrationActionId === row.request_id"
-              @click="rejectRegistration(row.request_id, '自动退回：学号/邮箱/用户名重复，请修改后重新提交')"
-            >
-              退回
-            </el-button>
+            <el-space>
+              <el-button
+                size="small"
+                type="danger"
+                :loading="registrationActionId === row.request_id"
+                @click="rejectRegistration(row.request_id, '自动退回：学号/邮箱/用户名重复，请修改后重新提交')"
+              >
+                退回
+              </el-button>
+              <el-button
+                size="small"
+                :loading="registrationActionId === row.request_id"
+                @click="ignoreRegistration(row)"
+              >
+                忽略申请
+              </el-button>
+            </el-space>
           </template>
         </el-table-column>
       </el-table>
@@ -113,21 +129,28 @@
       </div>
       <el-table :data="registrationRejectedRows" stripe height="220" class="order-rejected-table">
         <el-table-column prop="request_id" label="ID" width="80" />
+        <el-table-column label="状态" width="100">
+          <template #default="{ row }">
+            <el-tag v-if="row.status === 'ignored'" type="info">已忽略</el-tag>
+            <el-tag v-else type="danger">已退回</el-tag>
+          </template>
+        </el-table-column>
         <el-table-column prop="username" label="用户名" width="150" />
         <el-table-column prop="real_name" label="真实姓名" width="120" />
         <el-table-column prop="student_id" label="学号" width="140" />
         <el-table-column prop="email" label="邮箱" min-width="220" />
-        <el-table-column prop="reject_reason" label="退回原因" min-width="260" />
+        <el-table-column prop="reject_reason" label="原因" min-width="260" />
         <el-table-column label="邮件通知" width="120">
           <template #default="{ row }">
-            <el-tag v-if="row.reject_notify_mail_checked && row.reject_notify_mail_sent" type="success">成功</el-tag>
+            <el-tag v-if="row.status === 'ignored'" type="info">不发送</el-tag>
+            <el-tag v-else-if="row.reject_notify_mail_checked && row.reject_notify_mail_sent" type="success">成功</el-tag>
             <el-tag v-else-if="row.reject_notify_mail_checked" type="warning">未发送</el-tag>
             <el-tag v-else type="info">未记录</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="邮件结果" min-width="240">
           <template #default="{ row }">
-            <span v-if="row.reject_notify_mail_checked">{{ row.reject_notify_mail_sent ? "已发送通知邮件" : (row.reject_notify_mail_error || "未发送") }}</span>
+            <span v-if="row.status !== 'ignored' && row.reject_notify_mail_checked">{{ row.reject_notify_mail_sent ? "已发送通知邮件" : (row.reject_notify_mail_error || "未发送") }}</span>
             <span v-else>-</span>
           </template>
         </el-table-column>
@@ -730,6 +753,36 @@ async function rejectRegistration(id: number, defaultReason = "") {
     } else {
       ElMessage.warning(`退回成功，但邮件未发送：${String(r.mail_error || "未知原因")}`);
     }
+  } catch (e: any) {
+    error.value = e?.message ?? String(e);
+  } finally {
+    registrationActionId.value = null;
+  }
+}
+
+async function ignoreRegistration(row: RegistrationRequestView) {
+  let reason = "";
+  try {
+    const r: any = await ElMessageBox.prompt(
+      `${row.username}：标记为已忽略，不创建账号，不发送邮件。`,
+      "忽略注册申请",
+      {
+        type: "warning",
+        confirmButtonText: "确认忽略",
+        cancelButtonText: "取消",
+        inputPlaceholder: "备注（可选）",
+      },
+    );
+    reason = String(r?.value || "").trim();
+  } catch {
+    return;
+  }
+  registrationActionId.value = row.request_id;
+  error.value = "";
+  try {
+    await client().adminIgnoreRegistrationRequest(row.request_id, reason);
+    await reloadRegistration();
+    ElMessage.success("已忽略，未发送邮件");
   } catch (e: any) {
     error.value = e?.message ?? String(e);
   } finally {
