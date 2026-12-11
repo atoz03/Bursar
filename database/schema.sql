@@ -643,7 +643,7 @@ CREATE TABLE IF NOT EXISTS points_balance_email_alerts (
     created_at TIMESTAMP NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
     CONSTRAINT points_balance_email_alerts_status_check
-        CHECK (status IN ('pending', 'sending', 'sent'))
+        CHECK (status IN ('pending', 'sending', 'sent', 'skipped'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_points_balance_email_alerts_delivery

@@ -275,6 +275,42 @@ WHERE alert_id=$1 AND status='sending'`, alertID, nextAttemptAt, strings.TrimSpa
 	return err
 }
 
+// markPointsBalanceEmailAlertSkipped 把预警标记为终态 skipped（不再投递）。
+func (s *Store) markPointsBalanceEmailAlertSkipped(ctx context.Context, alertID int64, reason string) error {
+	_, err := s.db.ExecContext(ctx, `
+UPDATE points_balance_email_alerts
+SET status='skipped', locked_at=NULL, last_error=$2, updated_at=NOW()
+WHERE alert_id=$1 AND status='sending'`, alertID, strings.TrimSpace(reason))
+	return err
+}
+
+// 预警被跳过的原因（写入 last_error）。
+const (
+	pointsBalanceEmailAlertSkipNoEmail   = "skipped: user has no email on file"
+	pointsBalanceEmailAlertSkipNoAccount = "skipped: no platform account for this username"
+)
+
+// pointsBalanceEmailAlertMaxAttempts 为单条预警最多投递次数；之后标记为 skipped，避免无限重试。
+// 按 pointsBalanceEmailAlertRetryDelay 的退避，12 次约覆盖 4 小时。
+const pointsBalanceEmailAlertMaxAttempts = 12
+
+// pointsBalanceEmailAlertRecipient 根据邮箱查询结果决定收件人：
+// 用户没有平台账号或没有填写邮箱时返回 skipReason（不是错误，不重试）；
+// 其他查询错误原样返回，由调用方按退避重试。
+func pointsBalanceEmailAlertRecipient(email string, lookupErr error) (recipient string, skipReason string, err error) {
+	if lookupErr != nil {
+		if errors.Is(lookupErr, sql.ErrNoRows) {
+			return "", pointsBalanceEmailAlertSkipNoAccount, nil
+		}
+		return "", "", lookupErr
+	}
+	email = strings.TrimSpace(email)
+	if email == "" {
+		return "", pointsBalanceEmailAlertSkipNoEmail, nil
+	}
+	return email, "", nil
+}
+
 func pointsBalanceEmailAlertRetryDelay(attempts int) time.Duration {
 	switch {
 	case attempts <= 1:
@@ -319,14 +355,15 @@ func (s *Server) deliverPendingPointsBalanceEmailAlerts(ctx context.Context) err
 			return nil
 		}
 
-		email, err := s.store.GetUserEmailByUsername(ctx, alert.Username)
-		if err == nil {
-			email = strings.TrimSpace(email)
-			if email == "" {
-				err = errors.New("该用户未配置邮箱")
+		email, lookupErr := s.store.GetUserEmailByUsername(ctx, alert.Username)
+		recipient, skipReason, err := pointsBalanceEmailAlertRecipient(email, lookupErr)
+		if skipReason != "" {
+			// 没有可投递的邮箱：一条预警只记一行日志，标记为 skipped 后不再重试。
+			if markErr := s.store.markPointsBalanceEmailAlertSkipped(ctx, alert.AlertID, skipReason); markErr != nil {
+				return markErr
 			}
-		} else if errors.Is(err, sql.ErrNoRows) {
-			err = errors.New("未找到该用户邮箱")
+			log.Printf("积分余额预警邮件已跳过：username=%s alert_id=%d reason=%s", alert.Username, alert.AlertID, skipReason)
+			continue
 		}
 		if err == nil {
 			platformName := s.platformName(ctx)
@@ -338,12 +375,20 @@ func (s *Server) deliverPendingPointsBalanceEmailAlerts(ctx context.Context) err
 				alert.Threshold,
 				platformName,
 			)
-			err = sendPlainTextMail(settings, email, subject, body)
+			err = sendPlainTextMail(settings, recipient, subject, body)
 		}
 		if err == nil {
 			if markErr := s.store.markPointsBalanceEmailAlertSent(ctx, alert.AlertID, time.Now()); markErr != nil {
 				return markErr
 			}
+			continue
+		}
+		if alert.Attempts >= pointsBalanceEmailAlertMaxAttempts {
+			reason := fmt.Sprintf("skipped: gave up after %d attempts: %v", alert.Attempts, err)
+			if markErr := s.store.markPointsBalanceEmailAlertSkipped(ctx, alert.AlertID, reason); markErr != nil {
+				return markErr
+			}
+			log.Printf("积分余额预警邮件多次发送失败，已放弃：username=%s alert_id=%d attempts=%d err=%v", alert.Username, alert.AlertID, alert.Attempts, err)
 			continue
 		}
 

@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -102,5 +105,29 @@ func TestPointsBalanceEmailAlertsAreNotDeliveredByHAStandby(t *testing.T) {
 	primary := NewServer(Config{HAEnabled: true, HARole: "primary"}, nil)
 	if err := primary.deliverPendingPointsBalanceEmailAlerts(context.Background()); err == nil {
 		t.Fatal("primary must attempt delivery (and fail here without a database)")
+	}
+}
+
+func TestPointsBalanceEmailAlertRecipientSkipsUsersWithoutEmail(t *testing.T) {
+	cases := []struct {
+		name          string
+		email         string
+		lookupErr     error
+		wantRecipient string
+		wantSkip      string
+		wantErr       bool
+	}{
+		{name: "has email", email: " alice@example.org ", wantRecipient: "alice@example.org"},
+		{name: "empty email", email: "", wantSkip: pointsBalanceEmailAlertSkipNoEmail},
+		{name: "blank email", email: "   ", wantSkip: pointsBalanceEmailAlertSkipNoEmail},
+		{name: "no account", lookupErr: sql.ErrNoRows, wantSkip: pointsBalanceEmailAlertSkipNoAccount},
+		{name: "wrapped no account", lookupErr: fmt.Errorf("lookup: %w", sql.ErrNoRows), wantSkip: pointsBalanceEmailAlertSkipNoAccount},
+		{name: "database error is retried", lookupErr: errors.New("connection reset"), wantErr: true},
+	}
+	for _, tc := range cases {
+		recipient, skip, err := pointsBalanceEmailAlertRecipient(tc.email, tc.lookupErr)
+		if recipient != tc.wantRecipient || skip != tc.wantSkip || (err != nil) != tc.wantErr {
+			t.Fatalf("%s: got (%q, %q, %v), want (%q, %q, err=%v)", tc.name, recipient, skip, err, tc.wantRecipient, tc.wantSkip, tc.wantErr)
+		}
 	}
 }
