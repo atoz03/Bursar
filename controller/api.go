@@ -703,6 +703,98 @@ func (s *Server) clearNodeRuntimePolicyState(nodeID string) {
 	s.clearNodeGPUVisibilityState(nodeID)
 }
 
+// peekAgentSession 与 noteAgentSession 判断规则相同，但不修改记录。
+// processMetrics 先用它判断会话是否变化，等本次上报的事务提交后再调用 noteAgentSession 记录，
+// 这样被拒收（事务回滚）的上报不会改动会话状态。
+func (s *Server) peekAgentSession(nodeID, sessionID string) (previous string, changed bool, firstObserved bool) {
+	nodeID = strings.TrimSpace(nodeID)
+	sessionID = strings.TrimSpace(sessionID)
+	if nodeID == "" || sessionID == "" {
+		return "", false, false
+	}
+	s.agentSessionMu.Lock()
+	defer s.agentSessionMu.Unlock()
+	previous = strings.TrimSpace(s.agentSessionState[nodeID])
+	if previous == sessionID {
+		return previous, false, false
+	}
+	return previous, previous != "", previous == ""
+}
+
+// nodeRuntimePolicySnapshot 保存某节点在内存中的运行态策略缓存（CPU 配额、内存上限、GPU 访问、GPU 可见性）。
+type nodeRuntimePolicySnapshot struct {
+	nodeID        string
+	cpuQuota      map[string]float64
+	memoryLimit   map[string]float64
+	gpuAccess     map[string]bool
+	gpuVisibility map[string]string
+}
+
+func copyNodeEntries[V any](src map[string]V, prefix string) map[string]V {
+	out := make(map[string]V)
+	for k, v := range src {
+		if strings.HasPrefix(k, prefix) {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func replaceNodeEntries[V any](dst map[string]V, prefix string, entries map[string]V) {
+	for k := range dst {
+		if strings.HasPrefix(k, prefix) {
+			delete(dst, k)
+		}
+	}
+	for k, v := range entries {
+		dst[k] = v
+	}
+}
+
+// snapshotNodeRuntimePolicyState 复制某节点的运行态策略缓存，供事务失败时恢复。
+func (s *Server) snapshotNodeRuntimePolicyState(nodeID string) nodeRuntimePolicySnapshot {
+	nodeID = strings.TrimSpace(nodeID)
+	prefix := nodeID + "::"
+	snap := nodeRuntimePolicySnapshot{nodeID: nodeID}
+	if nodeID == "" {
+		return snap
+	}
+	s.cpuQuotaMu.Lock()
+	snap.cpuQuota = copyNodeEntries(s.cpuQuotaState, prefix)
+	s.cpuQuotaMu.Unlock()
+	s.memoryLimitMu.Lock()
+	snap.memoryLimit = copyNodeEntries(s.memoryLimitState, prefix)
+	s.memoryLimitMu.Unlock()
+	s.gpuAccessMu.Lock()
+	snap.gpuAccess = copyNodeEntries(s.gpuAccessState, prefix)
+	s.gpuAccessMu.Unlock()
+	s.gpuVisibilityMu.Lock()
+	snap.gpuVisibility = copyNodeEntries(s.gpuVisibilityState, prefix)
+	s.gpuVisibilityMu.Unlock()
+	return snap
+}
+
+// restoreNodeRuntimePolicyState 把某节点的运行态策略缓存恢复成快照内容。
+// 上报事务回滚时，事务内生成的动作不会下发，缓存也要回到处理前，否则下一轮会误以为动作已下发。
+func (s *Server) restoreNodeRuntimePolicyState(snap nodeRuntimePolicySnapshot) {
+	if snap.nodeID == "" {
+		return
+	}
+	prefix := snap.nodeID + "::"
+	s.cpuQuotaMu.Lock()
+	replaceNodeEntries(s.cpuQuotaState, prefix, snap.cpuQuota)
+	s.cpuQuotaMu.Unlock()
+	s.memoryLimitMu.Lock()
+	replaceNodeEntries(s.memoryLimitState, prefix, snap.memoryLimit)
+	s.memoryLimitMu.Unlock()
+	s.gpuAccessMu.Lock()
+	replaceNodeEntries(s.gpuAccessState, prefix, snap.gpuAccess)
+	s.gpuAccessMu.Unlock()
+	s.gpuVisibilityMu.Lock()
+	replaceNodeEntries(s.gpuVisibilityState, prefix, snap.gpuVisibility)
+	s.gpuVisibilityMu.Unlock()
+}
+
 func (s *Server) noteAgentSession(nodeID, sessionID string) (previous string, changed bool, firstObserved bool) {
 	nodeID = strings.TrimSpace(nodeID)
 	sessionID = strings.TrimSpace(sessionID)
@@ -10167,6 +10259,7 @@ func (s *Server) handleMetrics(c *gin.Context) {
 		if p.Username == "" || p.PID <= 0 {
 			continue
 		}
+		p.Command = sanitizeProcessCommand(p.Command)
 		// CPU-only 进程也允许进入：后续按 CPUPercent 决定是否计费
 		cleaned = append(cleaned, p)
 	}
@@ -10175,7 +10268,27 @@ func (s *Server) handleMetrics(c *gin.Context) {
 	ctx := c.Request.Context()
 	actions, err := s.processMetrics(ctx, data, reportTS)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		status := metricsProcessingErrorStatus(err)
+		s.metr.observeReportFailure(status)
+		log.Printf(
+			"[error] /api/metrics 处理失败：status=%d node=%s report_id=%s replay=%v replay_attempts=%d report_ts=%s session=%s agent=%s processes=%d err=%v",
+			status,
+			data.NodeID,
+			data.ReportID,
+			data.Replay,
+			data.ReplayAttempts,
+			formatRFC3339InBeijing(reportTS),
+			shortAgentSessionID(data.AgentSessionID),
+			strings.TrimSpace(data.AgentVersion),
+			len(data.Users),
+			err,
+		)
+		c.JSON(status, gin.H{"error": err.Error()})
+		return
+	}
+	if data.Replay {
+		// 补报只入账。节点快照已过期，不用它确认账号动作；补报响应不会被节点执行，也不租出持久化动作。
+		c.JSON(http.StatusOK, ControllerResponse{Actions: []Action{}})
 		return
 	}
 	if reconciled, reconcileErr := s.store.ReconcileNodeAccountActionsFromSnapshot(ctx, data.NodeID, data.LocalUsers); reconcileErr != nil {
@@ -10484,26 +10597,28 @@ func (s *Server) handleAdminHAStatus(c *gin.Context) {
 
 func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS time.Time) ([]Action, error) {
 	now := time.Now()
+	// 补报：节点重放 pending.jsonl 里此前没送达的上报。补报只入账（写用量、扣积分）；
+	// 其中的节点快照已经过期，不更新节点状态和本地账号、不清理“消失”的账号、不生成动作，
+	// 也不参与 agent 会话判断，否则旧会话的补报会让会话来回切换并触发整节点策略重下发。
+	replay := data.Replay
 	skipMissingUserCleanup := false
-	if previousSessionID, changed, firstObserved := s.noteAgentSession(data.NodeID, data.AgentSessionID); changed {
-		skipMissingUserCleanup = true
-		s.clearNodeRuntimePolicyState(data.NodeID)
-		log.Printf(
-			"检测到节点 agent 会话变化：node=%s previous_session=%s current_session=%s；已清空 controller 运行态策略缓存，等待本轮 metrics 重新下发",
-			strings.TrimSpace(data.NodeID),
-			previousSessionID,
-			strings.TrimSpace(data.AgentSessionID),
-		)
-	} else if firstObserved && s.hasNodeRuntimePolicyState(data.NodeID) {
-		skipMissingUserCleanup = true
-		s.clearNodeRuntimePolicyState(data.NodeID)
-		log.Printf(
-			"首次观测到节点 agent 会话：node=%s current_session=%s；检测到该节点仍有旧运行态策略缓存，已清空并等待本轮 metrics 重新下发",
-			strings.TrimSpace(data.NodeID),
-			strings.TrimSpace(data.AgentSessionID),
-		)
+	previousSessionID, sessionChanged, sessionFirstObserved := "", false, false
+	if !replay {
+		// 会话只在本次上报的事务提交后才记录（见事务之后的 noteAgentSession）。
+		previousSessionID, sessionChanged, sessionFirstObserved = s.peekAgentSession(data.NodeID, data.AgentSessionID)
+		if sessionChanged || (sessionFirstObserved && s.hasNodeRuntimePolicyState(data.NodeID)) {
+			skipMissingUserCleanup = true
+		}
 	}
 	forceRuntimeSync := skipMissingUserCleanup
+	var runtimeSnapshot nodeRuntimePolicySnapshot
+	if !replay {
+		// 事务内会改写运行态策略缓存；事务失败时恢复快照，缓存才不会与节点实际状态脱节。
+		runtimeSnapshot = s.snapshotNodeRuntimePolicyState(data.NodeID)
+		if skipMissingUserCleanup {
+			s.clearNodeRuntimePolicyState(data.NodeID)
+		}
+	}
 	var systemServicesCheckedAt *time.Time
 	if raw := strings.TrimSpace(data.SystemServicesCheckedAt); raw != "" {
 		if ts, err := time.Parse(time.RFC3339, raw); err == nil {
@@ -10688,10 +10803,8 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 					gpuCost = CalculateGPUUsageCostWithPolicy(chargeableGPUUsage, nodeModelPriceIndex, nodePriceOverride, priceIndex, s.cfg.DefaultPricePerMinute)
 				}
 			}
-			proc.Command = cmdRaw
-			if len(proc.Command) > 256 {
-				proc.Command = proc.Command[:256]
-			}
+			// 按字符边界截断：按字节截断会切开中文等多字节字符，PostgreSQL 拒绝写入非法 UTF-8。
+			proc.Command = sanitizeProcessCommand(cmdRaw)
 			cpuCost := (proc.CPUPercent / 100.0) * cpuPricePerCoreMinute * intervalMinutes
 			cost := round4(gpuCost + cpuCost)
 			if !nodePointsBillingEnabled {
@@ -10778,7 +10891,7 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 			}
 		}
 
-		if !nodePointsBillingEnabled {
+		if !replay && !nodePointsBillingEnabled {
 			reportedLocals := make([]string, 0, len(data.LocalUsers))
 			for _, u := range data.LocalUsers {
 				reportedLocals = append(reportedLocals, u.LocalUsername)
@@ -10793,80 +10906,83 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 			)...)
 		}
 
-		// 节点总体 CPU 高负载告警（默认阈值 95%）：用于追踪疑似恶意账号并形成审计日志。
-		type userCPUStat struct {
-			username   string
-			cpuPercent float64
-		}
-		cpuByUser := map[string]float64{}
-		for _, proc := range data.Users {
-			user := strings.TrimSpace(proc.Username)
-			if user == "" {
-				continue
+		// 节点总体 CPU 高负载告警与安全信号描述的是节点“当前”状态，补报不再记录。
+		if !replay {
+			// 节点总体 CPU 高负载告警（默认阈值 95%）：用于追踪疑似恶意账号并形成审计日志。
+			type userCPUStat struct {
+				username   string
+				cpuPercent float64
 			}
-			cpuByUser[user] += proc.CPUPercent
-		}
-		topUsers := make([]userCPUStat, 0, len(cpuByUser))
-		for user, sum := range cpuByUser {
-			topUsers = append(topUsers, userCPUStat{username: user, cpuPercent: round4(sum)})
-		}
-		sort.Slice(topUsers, func(i, j int) bool {
-			if topUsers[i].cpuPercent == topUsers[j].cpuPercent {
-				return topUsers[i].username < topUsers[j].username
+			cpuByUser := map[string]float64{}
+			for _, proc := range data.Users {
+				user := strings.TrimSpace(proc.Username)
+				if user == "" {
+					continue
+				}
+				cpuByUser[user] += proc.CPUPercent
 			}
-			return topUsers[i].cpuPercent > topUsers[j].cpuPercent
-		})
-		topN := 10
-		if len(topUsers) < topN {
-			topN = len(topUsers)
-		}
-		topPayload := make([]map[string]any, 0, topN)
-		relatedUsers := make([]string, 0, topN)
-		for i := 0; i < topN; i++ {
-			topPayload = append(topPayload, map[string]any{
-				"username":    topUsers[i].username,
-				"cpu_percent": topUsers[i].cpuPercent,
+			topUsers := make([]userCPUStat, 0, len(cpuByUser))
+			for user, sum := range cpuByUser {
+				topUsers = append(topUsers, userCPUStat{username: user, cpuPercent: round4(sum)})
+			}
+			sort.Slice(topUsers, func(i, j int) bool {
+				if topUsers[i].cpuPercent == topUsers[j].cpuPercent {
+					return topUsers[i].username < topUsers[j].username
+				}
+				return topUsers[i].cpuPercent > topUsers[j].cpuPercent
 			})
-			relatedUsers = append(relatedUsers, topUsers[i].username)
-		}
-		nodeCPUCount := data.CPUCount
-		if nodeCPUCount <= 0 {
-			nodeCPUCount = 1
-		}
-		totalCPUPercent := float64(nodeCPUCount) * 100.0
-		usageRatio := 0.0
-		if totalCPUPercent > 0 {
-			usageRatio = cpuPercentSum / totalCPUPercent
-		}
-		if usageRatio >= 0.95 {
-			reason := fmt.Sprintf("节点 CPU 总负载 %.2f%%（阈值 95%%）", usageRatio*100.0)
-			_, err := s.store.InsertNodeSecurityEventTx(
-				ctx,
-				tx,
-				data.ReportID,
-				data.NodeID,
-				"high_cpu_load",
-				"warning",
-				reason,
-				relatedUsers,
-				map[string]any{
-					"node_id":                data.NodeID,
-					"report_ts":              formatRFC3339InBeijing(reportTS),
-					"cpu_percent_sum":        round4(cpuPercentSum),
-					"node_cpu_count":         nodeCPUCount,
-					"threshold_percent":      95.0,
-					"node_capacity_percent":  round4(totalCPUPercent),
-					"usage_ratio_percent":    round4(usageRatio * 100.0),
-					"top_user_cpu_breakdown": topPayload,
-				},
-				5*time.Minute,
-			)
-			if err != nil {
+			topN := 10
+			if len(topUsers) < topN {
+				topN = len(topUsers)
+			}
+			topPayload := make([]map[string]any, 0, topN)
+			relatedUsers := make([]string, 0, topN)
+			for i := 0; i < topN; i++ {
+				topPayload = append(topPayload, map[string]any{
+					"username":    topUsers[i].username,
+					"cpu_percent": topUsers[i].cpuPercent,
+				})
+				relatedUsers = append(relatedUsers, topUsers[i].username)
+			}
+			nodeCPUCount := data.CPUCount
+			if nodeCPUCount <= 0 {
+				nodeCPUCount = 1
+			}
+			totalCPUPercent := float64(nodeCPUCount) * 100.0
+			usageRatio := 0.0
+			if totalCPUPercent > 0 {
+				usageRatio = cpuPercentSum / totalCPUPercent
+			}
+			if usageRatio >= 0.95 {
+				reason := fmt.Sprintf("节点 CPU 总负载 %.2f%%（阈值 95%%）", usageRatio*100.0)
+				_, err := s.store.InsertNodeSecurityEventTx(
+					ctx,
+					tx,
+					data.ReportID,
+					data.NodeID,
+					"high_cpu_load",
+					"warning",
+					reason,
+					relatedUsers,
+					map[string]any{
+						"node_id":                data.NodeID,
+						"report_ts":              formatRFC3339InBeijing(reportTS),
+						"cpu_percent_sum":        round4(cpuPercentSum),
+						"node_cpu_count":         nodeCPUCount,
+						"threshold_percent":      95.0,
+						"node_capacity_percent":  round4(totalCPUPercent),
+						"usage_ratio_percent":    round4(usageRatio * 100.0),
+						"top_user_cpu_breakdown": topPayload,
+					},
+					5*time.Minute,
+				)
+				if err != nil {
+					return err
+				}
+			}
+			if err := s.recordNodeSecuritySignalsTx(ctx, tx, data, reportTS); err != nil {
 				return err
 			}
-		}
-		if err := s.recordNodeSecuritySignalsTx(ctx, tx, data, reportTS); err != nil {
-			return err
 		}
 
 		for billingUsername, b := range billingAggs {
@@ -10877,6 +10993,10 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 			res, err := s.store.DeductBalanceOnNodeTx(ctx, tx, billingUsername, data.NodeID, b.cost, now, s.cfg)
 			if err != nil {
 				return err
+			}
+			if replay {
+				// 补报只扣积分；限速/欠费动作由下一次实时上报按最新余额生成。
+				continue
 			}
 			effectiveBalance := res.EffectiveBalance
 			prevOverdraftExceeded := isOverdraftExceeded(res.PrevEffectiveBalance, monthlyCfg.MaxOverdraftLimit)
@@ -10992,6 +11112,10 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 					})
 				}
 			}
+		}
+
+		if replay {
+			return nil
 		}
 
 		// 兜底同步：对“仅在线 SSH、当前无计费进程”的账号，也按实时余额下发 GPU/CPU 限制动作。
@@ -11271,7 +11395,29 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 		return nil
 	})
 	if err != nil {
+		if !replay {
+			s.restoreNodeRuntimePolicyState(runtimeSnapshot)
+		}
 		return nil, err
+	}
+	if replay {
+		s.metr.observeReplay(duplicate, usageRecords)
+		return nil, nil
+	}
+	s.noteAgentSession(data.NodeID, data.AgentSessionID)
+	if sessionChanged {
+		log.Printf(
+			"检测到节点 agent 会话变化：node=%s previous_session=%s current_session=%s；已清空 controller 运行态策略缓存并按本轮 metrics 重新下发",
+			strings.TrimSpace(data.NodeID),
+			previousSessionID,
+			strings.TrimSpace(data.AgentSessionID),
+		)
+	} else if skipMissingUserCleanup {
+		log.Printf(
+			"首次观测到节点 agent 会话：node=%s current_session=%s；该节点仍有旧运行态策略缓存，已清空并按本轮 metrics 重新下发",
+			strings.TrimSpace(data.NodeID),
+			strings.TrimSpace(data.AgentSessionID),
+		)
 	}
 	if cleanupMappings > 0 || cleanupCPULimits > 0 || cleanupMemoryLimits > 0 || cleanupGPUVisibility > 0 {
 		log.Printf(

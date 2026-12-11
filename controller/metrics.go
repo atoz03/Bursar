@@ -22,6 +22,37 @@ type controllerMetrics struct {
 	actionsMemoryLimitTotal atomic.Int64
 
 	lastReportUnix atomic.Int64
+
+	reportsReplayTotal          atomic.Int64
+	reportsReplayDuplicateTotal atomic.Int64
+	replayUsageRecordsTotal     atomic.Int64
+	reportsRejected4xxTotal     atomic.Int64
+	reportsFailed5xxTotal       atomic.Int64
+}
+
+// observeReplay 统计节点补报（重放的历史上报）；不更新 last_report。
+func (m *controllerMetrics) observeReplay(duplicate bool, usageRecords int) {
+	if m == nil {
+		return
+	}
+	if duplicate {
+		m.reportsReplayDuplicateTotal.Add(1)
+		return
+	}
+	m.reportsReplayTotal.Add(1)
+	m.replayUsageRecordsTotal.Add(int64(usageRecords))
+}
+
+// observeReportFailure 统计 /api/metrics 处理失败（4xx 为节点数据问题，5xx 为控制器侧问题）。
+func (m *controllerMetrics) observeReportFailure(status int) {
+	if m == nil {
+		return
+	}
+	if status >= 500 {
+		m.reportsFailed5xxTotal.Add(1)
+		return
+	}
+	m.reportsRejected4xxTotal.Add(1)
 }
 
 func (m *controllerMetrics) observeReport(receivedAt time.Time, duplicate bool, usageRecords int, actions []Action) {
@@ -68,5 +99,11 @@ func (m *controllerMetrics) render() string {
 	write("gpuops_controller_actions_set_memory_limit_total", m.actionsMemoryLimitTotal.Load())
 
 	write("gpuops_controller_last_report_unix", m.lastReportUnix.Load())
+
+	write("gpuops_controller_reports_replay_total", m.reportsReplayTotal.Load())
+	write("gpuops_controller_reports_replay_duplicate_total", m.reportsReplayDuplicateTotal.Load())
+	write("gpuops_controller_replay_usage_records_total", m.replayUsageRecordsTotal.Load())
+	write("gpuops_controller_reports_rejected_4xx_total", m.reportsRejected4xxTotal.Load())
+	write("gpuops_controller_reports_failed_5xx_total", m.reportsFailed5xxTotal.Load())
 	return b.String()
 }

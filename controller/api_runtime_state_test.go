@@ -150,3 +150,60 @@ func TestHasManualGPUVisibilityPolicyDetectsDenyAll(t *testing.T) {
 		t.Fatal("allow-list policy must be treated as a manual policy")
 	}
 }
+
+func TestPeekAgentSessionDoesNotRecord(t *testing.T) {
+	s := NewServer(Config{}, nil)
+	if _, changed, firstObserved := s.peekAgentSession("node-01", "session-a"); changed || !firstObserved {
+		t.Fatal("unseen node should report firstObserved without a change")
+	}
+	if _, changed, firstObserved := s.peekAgentSession("node-01", "session-a"); changed || !firstObserved {
+		t.Fatal("peek must not record the session")
+	}
+	s.noteAgentSession("node-01", "session-a")
+	// 旧会话的上报（例如被拒收的补报）只被 peek，不改变记录的会话。
+	if previous, changed, _ := s.peekAgentSession("node-01", "session-old"); !changed || previous != "session-a" {
+		t.Fatalf("peek of an old session: previous=%q changed=%v", previous, changed)
+	}
+	if previous, changed, firstObserved := s.peekAgentSession("node-01", "session-a"); changed || firstObserved || previous != "session-a" {
+		t.Fatalf("recorded session changed after peek: previous=%q changed=%v first=%v", previous, changed, firstObserved)
+	}
+}
+
+func TestRestoreNodeRuntimePolicyStateUndoesFailedReport(t *testing.T) {
+	s := NewServer(Config{}, nil)
+	s.nextCPUQuotaAction("node-02", "alice", 20, "limit", false)
+	s.nextMemoryLimitAction("node-02", "alice", 8, "limit", false)
+	s.nextGPUAccessAction("node-02", "alice", true, "blocked", false)
+	s.nextGPUVisibilityAction("node-02", "alice", []int{1}, false, "manual", false)
+	s.nextCPUQuotaAction("node-03", "bob", 30, "limit", false)
+
+	snap := s.snapshotNodeRuntimePolicyState("node-02")
+
+	// 模拟一次失败上报：会话变化清空缓存，事务内又写入新的缓存，随后事务回滚。
+	s.clearNodeRuntimePolicyState("node-02")
+	s.nextCPUQuotaAction("node-02", "carol", 10, "limit", true)
+	s.nextCPUQuotaAction("node-03", "bob", 40, "limit", false)
+	s.restoreNodeRuntimePolicyState(snap)
+
+	// 恢复后 alice 的缓存回到原值：相同目标不再重复下发。
+	if _, ok := s.nextCPUQuotaAction("node-02", "alice", 20, "limit", false); ok {
+		t.Fatal("cpu quota cache for alice was not restored")
+	}
+	if _, ok := s.nextMemoryLimitAction("node-02", "alice", 8, "limit", false); ok {
+		t.Fatal("memory limit cache for alice was not restored")
+	}
+	if _, ok := s.nextGPUAccessAction("node-02", "alice", true, "blocked", false); ok {
+		t.Fatal("gpu access cache for alice was not restored")
+	}
+	if _, ok := s.nextGPUVisibilityAction("node-02", "alice", []int{1}, false, "manual", false); ok {
+		t.Fatal("gpu visibility cache for alice was not restored")
+	}
+	// 失败事务里新增的 carol 缓存被撤销：解除限制（0）时没有旧值，不下发。
+	if _, ok := s.nextCPUQuotaAction("node-02", "carol", 0, "limit", false); ok {
+		t.Fatal("cpu quota cache written by the failed report was not removed")
+	}
+	// 其他节点不受影响。
+	if _, ok := s.nextCPUQuotaAction("node-03", "bob", 40, "limit", false); ok {
+		t.Fatal("restore must not touch other nodes")
+	}
+}
