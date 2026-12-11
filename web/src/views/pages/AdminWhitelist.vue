@@ -191,7 +191,24 @@ const selectedLocalUsers = ref<string[]>([]);
 const selectedBillingUsers = ref<string[]>([]);
 const reason = ref("");
 const filterNode = ref("");
-const localUserOptions = ref<string[]>([]);
+type NodeLocalName = { node_id: string; local_username: string };
+const mappedLocalAccounts = ref<NodeLocalName[]>([]);
+const listedLocalAccounts = ref<NodeLocalName[]>([]);
+// Per node: the accounts its agent reads from /etc/passwd (UID >= 1000, home under /home),
+// mapped or not, plus the mapped accounts; this is ssh-exclusive's candidate_local_users.
+const nodeLocalUsers = ref<Record<string, string[]>>({});
+const nodeLocalUsersPending = new Set<string>();
+const localUserOptions = computed(() => {
+  const node = nodeId.value.trim();
+  const allNodes = node === "" || node === "*";
+  const onNode = (id: string) => allNodes || id === node || id === "*";
+  const reported = allNodes ? Object.values(nodeLocalUsers.value).flat() : nodeLocalUsers.value[node] ?? [];
+  return uniqSorted([
+    ...reported,
+    ...mappedLocalAccounts.value.filter((x) => onNode(x.node_id)).map((x) => x.local_username),
+    ...listedLocalAccounts.value.filter((x) => onNode(x.node_id)).map((x) => x.local_username),
+  ]);
+});
 const billingUserOptions = ref<string[]>([]);
 const platformAccountRows = ref<Array<{ key: string; billing_username: string; node_id: string; local_username: string }>>([]);
 const selectedPlatformAccountKeys = ref<string[]>([]);
@@ -331,32 +348,53 @@ function displayNodeID(row: SSHListRow): string {
   return String(row.node_id || "").trim() || "-";
 }
 
+function settledValue<T>(r: PromiseSettledResult<T>): T | undefined {
+  return r.status === "fulfilled" ? r.value : undefined;
+}
+
+function toNodeLocalName(x: { node_id: string; local_username: string }): NodeLocalName {
+  return { node_id: String(x.node_id || "").trim(), local_username: String(x.local_username || "").trim() };
+}
+
 async function loadSuggestions() {
-  try {
-    const client = new ApiClient(settingsState.baseUrl, { csrfToken: authState.csrfToken });
-    const [accounts, wl, bl, ex, tmp] = await Promise.all([
-      client.adminAccounts(""),
-      client.adminWhitelist(""),
-      client.adminBlacklist(""),
-      client.adminExemptions(""),
-      client.adminTemporaryUsers(""),
-    ]);
-    const locals = [
-      ...(accounts.accounts ?? []).map((x) => x.local_username),
-      ...(wl.entries ?? []).map((x) => x.local_username),
-      ...(bl.entries ?? []).map((x) => x.local_username),
-      ...(ex.entries ?? []).map((x) => x.local_username),
-      ...(tmp.entries ?? []).map((x) => x.local_username),
-    ];
-    const billing = [
-      ...(accounts.accounts ?? []).map((x) => x.billing_username),
-    ];
-    localUserOptions.value = uniqSorted(locals);
-    billingUserOptions.value = uniqSorted(billing);
-  } catch {
-    localUserOptions.value = [];
-    billingUserOptions.value = [];
-  }
+  const client = new ApiClient(settingsState.baseUrl, { csrfToken: authState.csrfToken });
+  const [accounts, wl, bl, ex, tmp] = await Promise.allSettled([
+    client.adminAccounts(""),
+    client.adminWhitelist(""),
+    client.adminBlacklist(""),
+    client.adminExemptions(""),
+    client.adminTemporaryUsers(""),
+  ]);
+  const accountRows = settledValue(accounts)?.accounts ?? [];
+  mappedLocalAccounts.value = accountRows.map(toNodeLocalName);
+  listedLocalAccounts.value = [
+    ...(settledValue(wl)?.entries ?? []),
+    ...(settledValue(bl)?.entries ?? []),
+    ...(settledValue(ex)?.entries ?? []),
+    ...(settledValue(tmp)?.entries ?? []),
+  ].map(toNodeLocalName);
+  billingUserOptions.value = uniqSorted(accountRows.map((x) => x.billing_username));
+}
+
+// Loads the agent-reported accounts of the selected node, or of every node for "*".
+// Each node is fetched once per page visit; a failed node is retried on the next switch.
+async function loadNodeLocalUsers() {
+  const node = nodeId.value.trim();
+  const wanted = node === "" || node === "*" ? nodeOptions.value : [node];
+  const todo = uniqSorted(wanted).filter(
+    (id) => id !== "*" && !(id in nodeLocalUsers.value) && !nodeLocalUsersPending.has(id),
+  );
+  if (todo.length === 0) return;
+  todo.forEach((id) => nodeLocalUsersPending.add(id));
+  const client = new ApiClient(settingsState.baseUrl, { csrfToken: authState.csrfToken });
+  const results = await Promise.allSettled(todo.map((id) => client.adminNodeSSHExclusive(id)));
+  const next = { ...nodeLocalUsers.value };
+  results.forEach((r, i) => {
+    nodeLocalUsersPending.delete(todo[i]);
+    const value = settledValue(r);
+    if (value) next[todo[i]] = uniqSorted(value.candidate_local_users ?? []);
+  });
+  nodeLocalUsers.value = next;
 }
 
 async function loadPlatformAccountRows() {
@@ -501,8 +539,11 @@ onMounted(() => {
   mode.value = getInitMode();
   setModeQuery(mode.value);
   reload();
-  loadNodes();
+  loadNodes().then(loadNodeLocalUsers);
   loadSuggestions();
+});
+watch(nodeId, () => {
+  loadNodeLocalUsers();
 });
 watch(mode, (v) => {
   localStorage.setItem(SSH_LIST_MODE_KEY, v);
