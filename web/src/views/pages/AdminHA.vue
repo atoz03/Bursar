@@ -195,7 +195,7 @@
     </el-form>
 
     <el-divider>同步日志</el-divider>
-    <el-table max-height="var(--ops-table-max-height)" :data="syncRuns" border stripe>
+    <el-table :data="syncRunsPager.rows" border stripe>
       <el-table-column prop="run_id" label="ID" width="80" />
       <el-table-column prop="trigger_mode" label="触发方式" width="120" />
       <el-table-column prop="direction" label="方向" width="170">
@@ -231,11 +231,14 @@
         </template>
       </el-table-column>
     </el-table>
+    <TablePager :pager="syncRunsPager" />
   </el-card>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import TablePager from "../../components/TablePager.vue";
+import { useClientPager } from "../../lib/pager";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { ApiClient, type BackupStatusResp, type HAStatusResp, type HASyncConfig, type HASyncRun } from "../../lib/api";
 import { settingsState } from "../../lib/settingsStore";
@@ -268,6 +271,7 @@ const syncConfig = ref<HASyncConfig>({
   auto_failover: false,
 });
 const syncRuns = ref<HASyncRun[]>([]);
+const syncRunsPager = useClientPager(() => syncRuns.value);
 const syncRunning = ref(false);
 const nextRunAt = ref("");
 const lastRun = ref<HASyncRun | null>(null);

@@ -4,10 +4,7 @@
       <div class="row">
         <div class="section-title-wrap">
           <span class="section-icon"><el-icon><Document /></el-icon></span>
-          <div>
-          <div class="title">用户准则管理</div>
-          <div class="sub">注册页与用户端“公告与用户准则”页面都会展示这里的内容</div>
-          </div>
+          <div class="title">用户准则管理<InfoTip content="注册页与用户端“公告与用户准则”页面都会展示这里的内容" /></div>
         </div>
         <el-button type="primary" :loading="loading" @click="reload">刷新</el-button>
       </div>
@@ -44,6 +41,7 @@ import { settingsState } from "../../lib/settingsStore";
 import { authState } from "../../lib/authStore";
 import { renderMarkdown } from "../../lib/markdown";
 import { Document, View } from "@element-plus/icons-vue";
+import InfoTip from "../../components/InfoTip.vue";
 
 const loading = ref(false);
 const saving = ref(false);
@@ -104,7 +102,6 @@ reload();
 }
 .section-inline-title { display: inline-flex; align-items: center; gap: 8px; }
 .title { font-weight: 700; }
-.sub { color:#64748b; font-size:12px; }
 .mb { margin-bottom: 12px; }
 .preview-card { margin-top: 12px; }
 .md-body :deep(p) { margin: 6px 0; }

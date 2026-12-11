@@ -1,16 +1,27 @@
 <template>
+  <div class="requests-page">
+  <section v-if="!isMobile" class="ops-page-hero">
+    <div class="ops-hero-copy">
+      <div class="ops-title-row">
+        <span class="ops-hero-icon"><el-icon><UserFilled /></el-icon></span>
+        <h1>注册与资料审核</h1>
+      </div>
+    </div>
+    <GlassTabs v-model="activeTab" class="ops-hero-tabs" :items="requestTabs" />
+    <div class="ops-hero-actions">
+      <el-button :loading="loading" type="primary" @click="reloadAll">刷新全部</el-button>
+    </div>
+  </section>
+
   <el-card>
-    <template #header>
+    <template v-if="isMobile" #header>
       <div class="row">
         <div class="section-title-wrap">
           <span class="section-icon"><el-icon><UserFilled /></el-icon></span>
-          <div>
           <div class="title">
             <el-badge :is-dot="registrationTodoCount + profilePendingCount > 0" type="danger">
               <span>注册与资料审核</span>
             </el-badge>
-          </div>
-          <div class="sub">集中处理账号注册、资料变更与注册安全。</div>
           </div>
         </div>
         <el-button :loading="loading" type="primary" @click="reloadAll">刷新全部</el-button>
@@ -21,21 +32,21 @@
       <el-alert v-if="error" :title="error" type="error" show-icon />
 
       <nav v-if="isMobile" class="mobile-seg-tabs">
-        <button type="button" class="mobile-seg-tab" :class="{ active: activeMobileTab === 'pending' }" @click="activeMobileTab = 'pending'">
+        <button type="button" class="mobile-seg-tab" :class="{ active: activeTab === 'pending' }" @click="activeTab = 'pending'">
           <span>待审核</span><em>{{ registrationPendingRows.length }}</em>
         </button>
-        <button type="button" class="mobile-seg-tab" :class="{ active: activeMobileTab === 'profile' }" @click="activeMobileTab = 'profile'">
+        <button type="button" class="mobile-seg-tab" :class="{ active: activeTab === 'profile' }" @click="activeTab = 'profile'">
           <span>资料变更</span><em>{{ profilePendingCount }}</em>
         </button>
-        <button type="button" class="mobile-seg-tab" :class="{ active: activeMobileTab === 'conflict' }" @click="activeMobileTab = 'conflict'">
+        <button type="button" class="mobile-seg-tab" :class="{ active: activeTab === 'conflict' }" @click="activeTab = 'conflict'">
           <span>冲突作废</span><em>{{ registrationConflictRows.length + registrationRejectedRows.length }}</em>
         </button>
-        <button type="button" class="mobile-seg-tab" :class="{ active: activeMobileTab === 'security' }" @click="activeMobileTab = 'security'">
+        <button type="button" class="mobile-seg-tab" :class="{ active: activeTab === 'security' }" @click="activeTab = 'security'">
           <span>安全防护</span>
         </button>
       </nav>
 
-      <template v-if="!isMobile || activeMobileTab === 'pending' || activeMobileTab === 'conflict'">
+      <template v-if="activeTab === 'pending' || activeTab === 'conflict'">
       <el-form inline class="compact-form">
         <el-form-item label="字段筛选">
           <el-select v-model="registrationFilterField" style="width: 160px" @change="reloadRegistration">
@@ -58,8 +69,8 @@
       </el-form>
       </template>
 
-      <template v-if="!isMobile || activeMobileTab === 'pending'">
-      <div class="section-inline-title order-pending-title">
+      <template v-if="activeTab === 'pending'">
+      <div v-if="isMobile" class="section-inline-title">
         <span class="section-icon tone-pending"><el-icon><Clock /></el-icon></span>
         <el-badge :is-dot="registrationTodoCount > 0" type="danger">
           <span class="title">平台账号待审核申请</span>
@@ -102,7 +113,8 @@
           />
         </div>
       </template>
-      <el-table v-else :data="registrationPendingRows" stripe height="280" class="order-pending-table">
+      <template v-else>
+      <el-table :data="pendingPager.rows" stripe>
         <el-table-column prop="request_id" label="ID" width="80" />
         <el-table-column prop="username" label="用户名" width="150" />
         <el-table-column prop="real_name" label="真实姓名" width="120" />
@@ -141,10 +153,12 @@
           </template>
         </el-table-column>
       </el-table>
+      <TablePager :pager="pendingPager" />
+      </template>
       </template>
 
-      <template v-if="!isMobile || activeMobileTab === 'conflict'">
-      <div class="section-inline-title order-conflict-title">
+      <template v-if="activeTab === 'conflict'">
+      <div class="section-inline-title">
         <span class="section-icon tone-risk"><el-icon><WarningFilled /></el-icon></span>
         <span class="title">唯一性冲突</span>
       </div>
@@ -168,7 +182,8 @@
           </article>
         </div>
       </template>
-      <el-table v-else :data="registrationConflictRows" stripe height="240" class="order-conflict-table" :row-class-name="conflictRowClassName">
+      <template v-else>
+      <el-table :data="conflictPager.rows" stripe :row-class-name="conflictRowClassName">
         <el-table-column prop="request_id" label="ID" width="80" />
         <el-table-column prop="username" label="用户名" width="150" />
         <el-table-column prop="student_id" label="学号" width="140" />
@@ -199,8 +214,10 @@
           </template>
         </el-table-column>
       </el-table>
+      <TablePager :pager="conflictPager" />
+      </template>
 
-      <div class="section-inline-title order-rejected-title">
+      <div class="section-inline-title">
         <span class="section-icon tone-reject"><el-icon><Document /></el-icon></span>
         <span class="title">已作废申请</span>
       </div>
@@ -231,7 +248,8 @@
           />
         </div>
       </template>
-      <el-table v-else :data="registrationRejectedRows" stripe height="220" class="order-rejected-table">
+      <template v-else>
+      <el-table :data="rejectedPager.rows" stripe>
         <el-table-column prop="request_id" label="ID" width="80" />
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
@@ -261,21 +279,21 @@
         <el-table-column prop="reviewed_by" label="处理人" width="120" />
         <el-table-column prop="reviewed_at" label="处理时间" min-width="170" :formatter="tableTimeFormatter" />
       </el-table>
+      <TablePager :pager="rejectedPager" />
+      </template>
       </template>
 
-      <template v-if="!isMobile || activeMobileTab === 'security'">
-      <el-divider v-if="!isMobile" class="order-security-divider" />
-      <div class="section-inline-title order-security-title">
+      <template v-if="activeTab === 'security'">
+      <div class="section-inline-title">
         <span class="section-icon tone-security"><el-icon><Lock /></el-icon></span>
         <span class="title">注册安全防护查询</span>
       </div>
       <el-alert
-        class="order-security-alert"
         :title="`注册防护：IP ${registerSecurityPolicy.ip_limit || '-'} 次 / ${registerSecurityPolicy.ip_window_seconds || '-'} 秒，邮箱 ${registerSecurityPolicy.email_limit || '-'} 次 / ${registerSecurityPolicy.email_window_seconds || '-'} 秒`"
         type="info"
         :closable="false"
       />
-      <el-form inline class="compact-form order-security-form">
+      <el-form inline class="compact-form">
         <el-form-item label="查询字段">
           <el-select v-model="registerSecurityField" style="width: 140px" @change="reloadRegisterSecurityEvents">
             <el-option label="全部" value="all" />
@@ -307,7 +325,7 @@
           <el-button :loading="registerSecurityLoading" type="primary" @click="reloadRegisterSecurityEvents">查询</el-button>
         </el-form-item>
       </el-form>
-      <el-table :data="registerSecurityEvents" stripe height="280" class="order-security-table">
+      <el-table :data="securityPager.rows" stripe>
         <el-table-column prop="event_id" label="ID" width="90" />
         <el-table-column prop="created_at" label="时间" min-width="170" :formatter="tableTimeFormatter" />
         <el-table-column prop="client_ip" label="IP" width="150" />
@@ -322,12 +340,13 @@
           </template>
         </el-table-column>
       </el-table>
+      <TablePager :pager="securityPager" />
 
-      <div class="section-inline-title order-disposable-title">
+      <div class="section-inline-title">
         <span class="section-icon tone-security"><el-icon><Lock /></el-icon></span>
         <span class="title">临时邮箱域名黑名单</span>
       </div>
-      <el-form inline class="compact-form order-disposable-form">
+      <el-form inline class="compact-form">
         <el-form-item label="域名">
           <el-input v-model="newDisposableDomain" placeholder="例如 mailinator.com" />
         </el-form-item>
@@ -345,7 +364,7 @@
           <el-button :loading="disposableDomainLoading" @click="reloadDisposableDomains">刷新</el-button>
         </el-form-item>
       </el-form>
-      <el-table :data="disposableDomains" stripe height="220" class="order-disposable-table">
+      <el-table :data="disposablePager.rows" stripe>
         <el-table-column prop="domain" label="域名" min-width="220" />
         <el-table-column label="状态" width="110">
           <template #default="{ row }">{{ row.enabled ? "启用" : "禁用" }}</template>
@@ -362,18 +381,18 @@
           </template>
         </el-table-column>
       </el-table>
+      <TablePager :pager="disposablePager" />
       </template>
 
-      <template v-if="!isMobile || activeMobileTab === 'profile'">
-      <el-divider v-if="!isMobile" class="order-profile-divider" />
-      <div class="section-inline-title order-profile-title">
+      <template v-if="activeTab === 'profile'">
+      <div v-if="isMobile" class="section-inline-title">
         <span class="section-icon tone-profile"><el-icon><Document /></el-icon></span>
         <el-badge :is-dot="profilePendingCount > 0" type="danger">
           <span class="title">平台账号资料关键信息变更审核</span>
         </el-badge>
         <el-tag v-if="profilePendingCount > 0" type="danger" size="small">{{ profilePendingCount }}</el-tag>
       </div>
-      <el-form inline class="order-profile-form">
+      <el-form inline>
         <el-form-item label="平台账号筛选">
           <el-input v-model="profileUsername" placeholder="按平台账号筛选" @keyup.enter="reloadProfileChanges" />
         </el-form-item>
@@ -419,7 +438,8 @@
           />
         </div>
       </template>
-      <el-table v-else :data="profileRows" stripe height="320" class="order-profile-table">
+      <template v-else>
+      <el-table :data="profilePager.rows" stripe>
         <el-table-column prop="request_id" label="ID" width="80" />
         <el-table-column label="申请用户" width="140">
           <template #default="{ row }">
@@ -507,14 +527,17 @@
           </template>
         </el-table-column>
       </el-table>
+      <TablePager :pager="profilePager" />
+      </template>
       </template>
     </div>
     <PlatformUserDetailDialog v-model="profileVisible" :username="selectedProfileUsername" />
   </el-card>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
   ApiClient,
@@ -527,13 +550,17 @@ import {
 import { settingsState } from "../../lib/settingsStore";
 import { authState } from "../../lib/authStore";
 import PlatformUserDetailDialog from "../../components/PlatformUserDetailDialog.vue";
+import GlassTabs, { type GlassTabItem } from "../../components/GlassTabs.vue";
+import TablePager from "../../components/TablePager.vue";
 import { Clock, Document, Lock, UserFilled, WarningFilled } from "@element-plus/icons-vue";
 import { formatServerDateTime } from "../../lib/time";
 import { deviceState } from "../../lib/device";
+import { useClientPager } from "../../lib/pager";
 
+type RequestsTab = "pending" | "profile" | "conflict" | "security";
 const MOBILE_PAGE_SIZE = 15;
 const isMobile = computed(() => deviceState.isMobile);
-const activeMobileTab = ref<"pending" | "profile" | "conflict" | "security">("pending");
+const activeTab = ref<RequestsTab>("pending");
 const mobilePendingPage = ref(1);
 const mobileRejectedPage = ref(1);
 const mobileProfilePage = ref(1);
@@ -590,6 +617,27 @@ const profileStatus = ref("pending");
 const profileUsername = ref("");
 const profileVisible = ref(false);
 const selectedProfileUsername = ref("");
+
+const pendingPager = useClientPager(() => registrationPendingRows.value);
+const conflictPager = useClientPager(() => registrationConflictRows.value);
+const rejectedPager = useClientPager(() => registrationRejectedRows.value);
+const securityPager = useClientPager(() => registerSecurityEvents.value);
+const disposablePager = useClientPager(() => disposableDomains.value);
+const profilePager = useClientPager(() => profileRows.value);
+const requestTabs = computed<GlassTabItem<RequestsTab>[]>(() => [
+  { key: "pending", label: "待审核", count: registrationPendingRows.value.length },
+  { key: "profile", label: "资料变更", count: profilePendingCount.value },
+  { key: "conflict", label: "冲突作废", count: registrationConflictRows.value.length + registrationRejectedRows.value.length },
+  { key: "security", label: "安全防护" },
+]);
+watch([registrationFilterField, registrationKeyword], () => {
+  pendingPager.reset();
+  conflictPager.reset();
+  rejectedPager.reset();
+});
+watch([registerSecurityField, registerSecurityKeyword, registerSecurityAction, registerSecurityDecision], () => securityPager.reset());
+watch(disposableDomainKeyword, () => disposablePager.reset());
+watch([profileUsername, profileStatus], () => profilePager.reset());
 
 type DiffToken = {
   text: string;
@@ -1038,6 +1086,12 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.requests-page {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
 .row {
   display: flex;
   align-items: center;
@@ -1054,24 +1108,6 @@ onMounted(() => {
 .compact-form {
   margin-bottom: 2px;
 }
-.order-pending-title { order: 10; }
-.order-pending-table { order: 11; }
-.order-rejected-title { order: 20; }
-.order-rejected-table { order: 21; }
-.order-conflict-title { order: 40; }
-.order-conflict-table { order: 41; }
-.order-profile-divider { order: 50; }
-.order-profile-title { order: 51; }
-.order-profile-form { order: 52; }
-.order-profile-table { order: 53; }
-.order-security-divider { order: 60; }
-.order-security-title { order: 61; }
-.order-security-alert { order: 62; }
-.order-security-form { order: 63; }
-.order-security-table { order: 64; }
-.order-disposable-title { order: 70; }
-.order-disposable-form { order: 71; }
-.order-disposable-table { order: 72; }
 .title {
   font-weight: 700;
 }
@@ -1115,11 +1151,6 @@ onMounted(() => {
 .tone-security {
   background: linear-gradient(135deg, #7c2d12, #c2410c);
   color: #ffedd5;
-}
-.sub {
-  margin-top: 4px;
-  font-size: 12px;
-  color: #6b7280;
 }
 .diff-text {
   display: inline-block;

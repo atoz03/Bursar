@@ -2,13 +2,9 @@
   <div class="monitor-page">
     <section class="ops-page-hero">
       <div class="ops-hero-copy">
-        <span class="ops-eyebrow">CLUSTER OVERVIEW</span>
         <div class="ops-title-row">
           <span class="ops-hero-icon"><el-icon><Monitor /></el-icon></span>
-          <div>
-            <h1>{{ t("集群总览", "Cluster Overview") }}</h1>
-            <p>{{ t("优先展示 CPU 与逐卡 GPU 状态，异常节点自动排在前面。", "Monitor host CPU and per-GPU health first; nodes needing attention are listed up front.") }}</p>
-          </div>
+          <h1>{{ t("集群总览", "Cluster Overview") }}</h1>
         </div>
       </div>
       <div class="ops-hero-actions">
@@ -27,37 +23,23 @@
       <article class="ops-metric-card ops-tone-green">
         <span>{{ t("在线节点", "Online nodes") }}</span>
         <strong>{{ onlineCount }}<small>/ {{ nodes.length }}</small></strong>
-        <small>{{ t("当前可正常上报的节点", "Nodes currently reporting normally") }}</small>
       </article>
       <article class="ops-metric-card ops-tone-violet">
         <span>{{ t("活跃 GPU", "Active GPUs") }}</span>
         <strong>{{ busyGPUCount }}<small>/ {{ totalGPUCount }}</small></strong>
-        <small>{{ t("逐卡统计当前活跃设备", "Active devices by GPU") }}</small>
       </article>
       <article class="ops-metric-card ops-tone-blue">
         <span>{{ t("平均 CPU", "Average CPU") }}</span>
         <strong>{{ averageCPUText }}</strong>
-        <small>{{ t("在线节点平均占用率", "Average utilization across online nodes") }}</small>
       </article>
       <article class="ops-metric-card ops-tone-amber">
         <span>{{ t("需关注", "Needs attention") }}</span>
         <strong>{{ warningCount }}<small>{{ t(" 台", " nodes") }}</small></strong>
-        <small>{{ t("资源或服务状态异常", "Resource or service warnings") }}</small>
       </article>
     </section>
 
     <section class="monitor-toolbar">
-      <div class="filter-tabs" role="tablist" :aria-label="t('节点状态筛选', 'Filter node status')">
-        <button
-          v-for="item in filterOptions"
-          :key="item.value"
-          type="button"
-          :class="{ active: activeFilter === item.value }"
-          @click="activeFilter = item.value"
-        >
-          {{ item.label }} <span>{{ item.count }}</span>
-        </button>
-      </div>
+      <GlassTabs v-model="activeFilter" :items="filterOptions" :aria-label="t('节点状态筛选', 'Filter node status')" />
       <el-input v-model="keyword" class="node-search" clearable :placeholder="t('搜索节点、CPU 或 GPU 型号', 'Search node, CPU, or GPU model')">
         <template #prefix><el-icon><Search /></el-icon></template>
       </el-input>
@@ -163,6 +145,7 @@ import { ApiClient, type GPUDeviceStatus, type NodeMonitorStatus } from "../../l
 import { authState } from "../../lib/authStore";
 import { settingsState } from "../../lib/settingsStore";
 import { pickText } from "../../lib/uiLocale";
+import GlassTabs, { type GlassTabItem } from "../../components/GlassTabs.vue";
 
 type FilterValue = "all" | "online" | "busy" | "warning" | "offline";
 type DisplayGPU = GPUDeviceStatus & { pending?: boolean };
@@ -255,12 +238,12 @@ const averageCPUText = computed(() => {
   return `${avg.toFixed(1)}%`;
 });
 
-const filterOptions = computed(() => [
-  { value: "all" as FilterValue, label: t("全部节点", "All nodes"), count: nodes.value.length },
-  { value: "online" as FilterValue, label: t("在线", "Online"), count: onlineCount.value },
-  { value: "busy" as FilterValue, label: t("GPU 活跃", "GPU active"), count: nodes.value.filter((node) => (node.gpu_devices || []).some(isGPUActive)).length },
-  { value: "warning" as FilterValue, label: t("需关注", "Needs attention"), count: warningCount.value },
-  { value: "offline" as FilterValue, label: t("离线", "Offline"), count: nodes.value.length - onlineCount.value },
+const filterOptions = computed<GlassTabItem<FilterValue>[]>(() => [
+  { key: "all", label: t("全部节点", "All nodes"), count: nodes.value.length },
+  { key: "online", label: t("在线", "Online"), count: onlineCount.value },
+  { key: "busy", label: t("GPU 活跃", "GPU active"), count: nodes.value.filter((node) => (node.gpu_devices || []).some(isGPUActive)).length },
+  { key: "warning", label: t("需关注", "Needs attention"), count: warningCount.value },
+  { key: "offline", label: t("离线", "Offline"), count: nodes.value.length - onlineCount.value },
 ]);
 
 const filteredNodes = computed(() => {
@@ -426,11 +409,6 @@ onBeforeUnmount(() => {
 .monitor-error { margin-top: 16px; }
 
 .monitor-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 18px 0; padding: 10px; border: 1px solid rgba(148,163,184,.25); border-radius: 16px; background: rgba(255,255,255,.7); }
-.filter-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
-.filter-tabs button { appearance: none; padding: 9px 13px; border: 0; border-radius: 11px; color: #526277; background: transparent; cursor: pointer; font: inherit; font-size: 13px; font-weight: 650; transition: .2s ease; }
-.filter-tabs button span { display: inline-grid; place-items: center; min-width: 21px; height: 21px; margin-left: 4px; padding: 0 6px; border-radius: 999px; background: rgba(100,116,139,.1); font-size: 11px; }
-.filter-tabs button:hover { background: rgba(14,165,233,.08); color: #0369a1; }
-.filter-tabs button.active { color: #047857; background: rgba(16,185,129,.12); }
 .node-search { width: min(330px, 100%); }
 
 .node-grid, .skeleton-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(390px, 1fr)); align-items: start; gap: 18px; }
@@ -460,7 +438,7 @@ onBeforeUnmount(() => {
 .section-label { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .section-label > span { display: flex; align-items: center; gap: 7px; color: #33465c; font-size: 13px; font-weight: 800; }
 .section-label small { color: #7d8b9d; }
-.gpu-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; max-height: 335px; padding-right: 3px; overflow-y: auto; scrollbar-width: thin; }
+.gpu-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
 .gpu-tile { --gpu-tone: #10b981; min-width: 0; padding: 12px; border: 1px solid color-mix(in srgb, var(--gpu-tone) 20%, #dbe4ec); border-radius: 14px; background: color-mix(in srgb, var(--gpu-tone) 4%, white); }
 .gpu-tile.gpu-busy { --gpu-tone: #8b5cf6; } .gpu-tile.gpu-hot { --gpu-tone: #ef4444; } .gpu-tile.gpu-pending { --gpu-tone: #94a3b8; }
 .gpu-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
@@ -505,22 +483,17 @@ onBeforeUnmount(() => {
 }
 
 .monitor-toolbar { margin: 0 0 14px; padding: 4px 2px; border: 0; border-radius: 0; background: transparent; }
-.filter-tabs { gap: 4px; padding: 3px; border-radius: 11px; background: #eef2f5; }
-.filter-tabs button { padding: 7px 11px; border-radius: 8px; color: #667587; font-size: 12px; font-weight: 600; }
-.filter-tabs button span { min-width: 18px; height: 18px; margin-left: 3px; padding: 0 5px; background: rgba(100,116,139,.09); font-size: 10px; }
-.filter-tabs button:hover { color: #17694f; background: rgba(255,255,255,.62); }
-.filter-tabs button.active { color: #087854; background: #fff; box-shadow: 0 1px 4px rgba(38,55,72,.1); }
 .node-search { width: min(290px, 100%); }
 .node-search :deep(.el-input__wrapper) { border-radius: 10px; box-shadow: 0 0 0 1px #dde4ea inset; background: #fff; }
 
 .node-grid, .skeleton-grid { grid-template-columns: repeat(auto-fill, minmax(350px, 1fr)); gap: 14px; }
-.node-grid { align-items: stretch; grid-auto-rows: 445px; }
+/* Rows size to their tallest card; every GPU tile is shown, so a card never scrolls. */
+.node-grid { align-items: stretch; }
 .node-skeleton { min-height: 390px; padding: 20px; border: 1px solid #e3e8ed; border-radius: 16px; box-shadow: none; }
 .node-card {
   --state: #10b981;
   display: flex;
   flex-direction: column;
-  height: 100%;
   box-sizing: border-box;
   padding: 17px;
   border: 1px solid rgba(255,255,255,.76);
@@ -560,10 +533,7 @@ onBeforeUnmount(() => {
 .section-label > span em { overflow: hidden; color: #94a0ad; font-size: 10px; font-style: normal; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .section-label small { flex: 0 0 auto; color: #8c98a6; font-size: 10px; }
 .section-label small b { color: #5c6e82; font-weight: 750; }
-.gpu-grid { flex: 1 1 auto; align-content: start; min-height: 0; max-height: none; gap: 7px; padding-right: 5px; overflow-y: scroll; scrollbar-width: thin; scrollbar-color: #b9c4ce #edf1f4; scrollbar-gutter: stable; }
-.gpu-grid::-webkit-scrollbar { width: 7px; }
-.gpu-grid::-webkit-scrollbar-track { border-radius: 999px; background: #edf1f4; }
-.gpu-grid::-webkit-scrollbar-thumb { border: 2px solid #edf1f4; border-radius: 999px; background: #aebbc6; }
+.gpu-grid { flex: 0 0 auto; align-content: start; gap: 7px; }
 .gpu-tile { padding: 10px; border-color: rgba(255,255,255,.74); border-radius: 11px; background: rgba(255,255,255,.44); box-shadow: inset 0 1px 0 rgba(255,255,255,.82); }
 .gpu-tile.gpu-busy { border-color: rgba(196,181,253,.58); background: rgba(250,245,255,.58); }
 .gpu-tile.gpu-hot { border-color: rgba(254,202,202,.72); background: rgba(255,248,248,.62); }
@@ -590,8 +560,6 @@ onBeforeUnmount(() => {
 
 @media (max-width: 760px) {
   .monitor-toolbar { align-items: stretch; flex-direction: column; gap: 10px; }
-  .filter-tabs { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-  .filter-tabs button { flex: 0 0 auto; white-space: nowrap; }
   .node-grid, .skeleton-grid { grid-template-columns: minmax(0, 1fr); }
   .node-grid { grid-auto-rows: auto; }
   .gpu-grid { overflow: visible; max-height: none; padding-right: 0; }

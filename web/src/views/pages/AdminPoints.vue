@@ -2,29 +2,26 @@
   <div class="content-stack" :class="{ 'mobile-points-stack': isMobile }">
     <section v-if="!isMobile" class="ops-page-hero">
       <div class="ops-hero-copy">
-        <span class="ops-eyebrow">POINTS OPERATIONS</span>
         <div class="ops-title-row">
           <span class="ops-hero-icon"><el-icon><Coin /></el-icon></span>
-          <div>
-            <h1>积分管理</h1>
-            <p>统一管理用户积分、批量规则、月度结转和操作记录。</p>
-          </div>
+          <h1>积分管理</h1>
         </div>
       </div>
+      <GlassTabs v-if="sectionTabs.length > 1" v-model="activeTab" class="ops-hero-tabs" :items="sectionTabs" />
       <div class="ops-hero-actions">
         <el-button :loading="loading" type="primary" @click="reloadAll">刷新数据</el-button>
       </div>
     </section>
 
     <div v-if="isMobile" class="mobile-points-topbar">
-      <nav v-if="mobileTabs.length > 1" class="mobile-section-tabs">
+      <nav v-if="sectionTabs.length > 1" class="mobile-section-tabs">
         <button
-          v-for="tab in mobileTabs"
+          v-for="tab in sectionTabs"
           :key="tab.key"
           type="button"
           class="mobile-section-tab"
-          :class="{ active: activeMobileTab === tab.key }"
-          @click="selectMobileTab(tab.key)"
+          :class="{ active: activeTab === tab.key }"
+          @click="activeTab = tab.key"
         >
           <span>{{ tab.label }}</span>
           <em v-if="tab.count != null">{{ tab.count }}</em>
@@ -35,30 +32,10 @@
       </el-button>
     </div>
 
-    <el-card v-if="allowPointsUsers && showMobileSection('users')" class="section-card">
-      <template v-if="!isMobile" #header>
-        <div class="section-head">
-          <div class="section-title-wrap">
-            <span class="section-icon tone-points"><el-icon><Coin /></el-icon></span>
-            <div class="section-title-content">
-              <div class="title">用户积分</div>
-              <div class="sub">查询单个用户并调整积分</div>
-            </div>
-          </div>
-        </div>
-      </template>
+    <el-alert v-if="error" :title="error" type="error" show-icon closable @close="error = ''" />
+    <el-alert v-if="success" :title="success" type="success" show-icon closable @close="success = ''" />
 
-      <el-alert
-        v-if="!isMobile"
-        title="积分低于 -10 时，系统将中断关联节点上的进程。"
-        type="warning"
-        :closable="false"
-        show-icon
-        style="margin-bottom: 12px"
-      />
-      <el-alert v-if="error" :title="error" type="error" show-icon style="margin-bottom: 8px" />
-      <el-alert v-if="success" :title="success" type="success" show-icon style="margin-bottom: 8px" />
-
+    <el-card v-if="allowPointsUsers && showSection('users')" class="section-card">
       <div v-if="isMobile" class="mobile-search-row">
         <el-select v-model="keywordField" size="small" class="mobile-field-select" @change="loadUsers">
           <el-option label="全字段" value="all" />
@@ -105,6 +82,9 @@
         </el-form-item>
         <el-form-item>
           <el-button @click="loadUsers">查询</el-button>
+        </el-form-item>
+        <el-form-item>
+          <InfoTip tone="warning" content="积分低于 -10 时，系统将中断关联节点上的进程。" />
         </el-form-item>
       </el-form>
 
@@ -158,7 +138,8 @@
         </div>
       </template>
 
-      <el-table v-else :data="displayUsers" stripe height="420" @sort-change="onPointsUserSortChange">
+      <template v-else>
+        <el-table :data="usersPager.rows" stripe @sort-change="onPointsUserSortChange">
         <el-table-column label="调整" width="94" fixed="left">
           <template #default="{ row }">
             <el-button size="small" type="primary" @click="openAdjust(row)">调整</el-button>
@@ -195,20 +176,22 @@
         <el-table-column prop="advisor" label="导师" width="160" show-overflow-tooltip sortable="custom" />
         <el-table-column prop="email" label="邮箱" min-width="220" show-overflow-tooltip sortable="custom" />
         <el-table-column prop="phone" label="手机号" width="140" show-overflow-tooltip sortable="custom" />
-      </el-table>
+        </el-table>
+        <TablePager :pager="usersPager" />
+      </template>
     </el-card>
 
-    <el-card v-if="allowPointsBatchFiltered && showMobileSection('batch')" class="section-card">
+    <el-card v-if="allowPointsBatchFiltered && showSection('batch')" class="section-card">
       <template #header>
         <div class="section-head">
           <div class="section-title-wrap">
             <span class="section-icon tone-filter-batch"><el-icon><UserFilled /></el-icon></span>
-            <div class="section-title-content">
-              <div class="title">按筛选结果批量加减</div>
-              <div class="sub">对当前查询结果统一调整</div>
-            </div>
+            <div class="title">按筛选结果批量加减</div>
           </div>
-          <el-tag type="info">当前命中 {{ filteredBatchTargetUsernames.length }} 人</el-tag>
+          <div class="row">
+            <el-tag v-if="keyword.trim()" type="info" effect="plain"><span>{{ pointsKeywordFieldLabel(keywordField) }}</span>: {{ keyword.trim() }}</el-tag>
+            <el-tag type="info">当前命中 {{ filteredBatchTargetUsernames.length }} 人</el-tag>
+          </div>
         </div>
       </template>
       <el-form inline>
@@ -256,15 +239,12 @@
       </el-form>
     </el-card>
 
-    <el-card v-if="allowPointsBatchAll && showMobileSection('batch')" class="section-card">
+    <el-card v-if="allowPointsBatchAll && showSection('batch')" class="section-card">
       <template #header>
         <div class="section-head">
           <div class="section-title-wrap">
             <span class="section-icon tone-batch"><el-icon><DataBoard /></el-icon></span>
-            <div class="section-title-content">
-              <div class="title">全体加减积分</div>
-              <div class="sub">统一调整所有普通用户</div>
-            </div>
+            <div class="title">全体加减积分</div>
           </div>
         </div>
       </template>
@@ -292,15 +272,12 @@
       </el-form>
     </el-card>
 
-    <el-card v-if="allowPointsRecords && showMobileSection('records')" class="section-card">
-      <template #header>
+    <el-card v-if="allowPointsRecords && showSection('records')" class="section-card">
+      <template v-if="isMobile" #header>
         <div class="section-head">
           <div class="section-title-wrap">
             <span class="section-icon tone-record"><el-icon><Document /></el-icon></span>
-            <div class="section-title-content">
-              <div class="title">积分操作记录</div>
-              <div class="sub">查看积分调整与重置记录</div>
-            </div>
+            <div class="title">积分操作记录</div>
           </div>
           <el-tag type="info">共 {{ records.length }} 条</el-tag>
         </div>
@@ -346,7 +323,8 @@
           />
         </div>
       </template>
-      <el-table v-else :data="records" stripe height="320">
+      <template v-else>
+      <el-table :data="recordsPager.rows" stripe>
         <el-table-column label="时间" min-width="180">
           <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
         </el-table-column>
@@ -369,16 +347,18 @@
         </el-table-column>
         <el-table-column prop="method" label="操作编码" min-width="180" />
       </el-table>
+      <TablePager :pager="recordsPager" />
+      </template>
     </el-card>
 
-    <el-card v-if="allowPointsMonthly && showMobileSection('monthly')" class="section-card">
+    <el-card v-if="allowPointsMonthly && showSection('monthly')" class="section-card">
       <template #header>
         <div class="section-head">
           <div class="section-title-wrap">
             <span class="section-icon tone-monthly"><el-icon><Clock /></el-icon></span>
-            <div class="section-title-content">
-              <div class="title">月初重置</div>
-              <div class="sub">配置月度发放、结转和欠费上限</div>
+            <div class="title">
+              <span>月初重置</span>
+              <InfoTip :items="monthlyRuleTips" :width="340" />
             </div>
           </div>
           <div class="row">
@@ -417,27 +397,21 @@
           <el-button :loading="monthlyResetLoading" type="primary" @click="runMonthlyReset">执行月初重置</el-button>
         </el-form-item>
       </el-form>
-      <div class="sub">
-        月初重置只把通用积分重置为当月额度，结转积分按上限封顶；充值积分不过期，不受重置影响。扣费顺序：节点专属 → 结转 → 通用 → 充值。
-      </div>
-      <div class="sub">
-        上次发放时间：{{ fmtDateTime(monthlyStatus.last_run?.run_at || "") }}
-      </div>
-      <div v-if="monthlyStatus.run?.run_at" class="sub">
-        最近执行：{{ fmtDateTime(monthlyStatus.run?.run_at || "") }}，操作者：{{ monthlyStatus.run?.run_by || "-" }}，
-        影响用户：{{ monthlyStatus.run?.changed_users || 0 }}/{{ monthlyStatus.run?.total_users || 0 }}
+      <div class="monthly-meta">
+        <span>上次发放时间：{{ fmtDateTime(monthlyStatus.last_run?.run_at || "") }}</span>
+        <span v-if="monthlyStatus.run?.run_at">
+          最近执行：{{ fmtDateTime(monthlyStatus.run?.run_at || "") }}，操作者：{{ monthlyStatus.run?.run_by || "-" }}，
+          影响用户：{{ monthlyStatus.run?.changed_users || 0 }}/{{ monthlyStatus.run?.total_users || 0 }}
+        </span>
       </div>
     </el-card>
 
-    <el-card v-if="allowPointsSpecialRules && showMobileSection('rules')" class="section-card">
-      <template #header>
+    <el-card v-if="allowPointsSpecialRules && showSection('rules')" class="section-card">
+      <template v-if="isMobile" #header>
         <div class="section-head">
           <div class="section-title-wrap">
             <span class="section-icon tone-rule"><el-icon><UserFilled /></el-icon></span>
-            <div class="section-title-content">
-              <div class="title">特殊用户月度积分</div>
-              <div class="sub">为指定用户设置固定月度积分</div>
-            </div>
+            <div class="title">特殊用户月度积分</div>
           </div>
         </div>
       </template>
@@ -497,7 +471,8 @@
         </div>
       </template>
 
-      <el-table v-else :data="rules" stripe height="300">
+      <template v-else>
+      <el-table :data="rulesPager.rows" stripe>
         <el-table-column prop="username" label="用户名" width="180">
           <template #default="{ row }">
             <button type="button" class="username-link" @click="openUserDetail(row.username)">{{ row.username }}</button>
@@ -521,6 +496,8 @@
           </template>
         </el-table-column>
       </el-table>
+      <TablePager :pager="rulesPager" />
+      </template>
     </el-card>
 
     <el-dialog v-model="adjustVisible" title="积分调整" width="600px" class="points-adjust-dialog">
@@ -543,20 +520,22 @@
           <div v-if="adjustBalanceLoading" class="sub">正在同步最新积分...</div>
           <div v-if="adjustBalanceError" class="sub adjust-balance-error">{{ adjustBalanceError }}</div>
         </el-form-item>
-        <el-form-item label="调整值">
-          <div class="adjust-field-stack">
-            <el-input-number v-model="adjustDelta" class="adjust-number" :step="10" :min="-1000000" :max="1000000" />
-            <div class="sub">正数增加，负数减少</div>
-          </div>
+        <el-form-item>
+          <template #label>
+            <span class="label-with-tip">调整值<InfoTip content="正数增加，负数减少" placement="top" /></span>
+          </template>
+          <el-input-number v-model="adjustDelta" class="adjust-number" :step="10" :min="-1000000" :max="1000000" />
         </el-form-item>
-        <el-form-item label="积分类型">
+        <el-form-item>
+          <template #label>
+            <span class="label-with-tip">积分类型<InfoTip :items="adjustScopeTips" placement="top" :width="320" /></span>
+          </template>
           <el-radio-group v-model="adjustScope">
             <el-radio-button label="topup">充值积分</el-radio-button>
             <el-radio-button label="general">通用积分</el-radio-button>
             <el-radio-button label="carryover">结转积分</el-radio-button>
             <el-radio-button label="node_exclusive">节点专属积分</el-radio-button>
           </el-radio-group>
-          <div v-if="adjustScope === 'topup'" class="sub">充值积分不过期，月初重置不清零；加分时先抵扣通用积分欠费。</div>
         </el-form-item>
         <el-form-item v-if="adjustScope === 'node_exclusive'" label="节点编号">
           <el-input v-model="adjustNodeId" placeholder="例如 node-01" />
@@ -584,17 +563,29 @@ import { authState } from "../../lib/authStore";
 import { useRoute } from "vue-router";
 import { formatServerDateTime } from "../../lib/time";
 import PlatformUserDetailDialog from "../../components/PlatformUserDetailDialog.vue";
+import InfoTip from "../../components/InfoTip.vue";
+import GlassTabs, { type GlassTabItem } from "../../components/GlassTabs.vue";
+import TablePager from "../../components/TablePager.vue";
 import { Clock, Coin, DataBoard, Document, Refresh, UserFilled } from "@element-plus/icons-vue";
 import { deviceState } from "../../lib/device";
+import { useClientPager } from "../../lib/pager";
 
-type MobilePointsTab = "users" | "batch" | "records" | "monthly" | "rules";
+type PointsTab = "users" | "batch" | "records" | "monthly" | "rules";
 const MOBILE_PAGE_SIZE = 15;
 const isMobile = computed(() => deviceState.isMobile);
-const activeMobileTab = ref<MobilePointsTab>("users");
+const activeTab = ref<PointsTab>("users");
 const mobileUserPage = ref(1);
 const mobileRecordPage = ref(1);
 const mobileRulePage = ref(1);
 const mobileUserSort = ref("");
+const monthlyRuleTips = [
+  "月初重置只把通用积分重置为当月额度，结转积分按上限封顶；充值积分不过期，不受重置影响。",
+  "扣费顺序：节点专属 → 结转 → 通用 → 充值。",
+];
+const adjustScopeTips = [
+  "充值积分不过期，月初重置不清零；加分时先抵扣通用积分欠费。",
+  "扣费顺序：节点专属 → 结转 → 通用 → 充值。",
+];
 
 type PointsKeywordField = "all" | "username" | "real_name" | "student_id" | "advisor" | "email" | "phone";
 type PointsScope = "general" | "carryover" | "topup" | "node_exclusive";
@@ -1147,8 +1138,8 @@ async function loadMonthlyConfig() {
   maxOverdraftLimit.value = Number(r.config?.max_overdraft_limit ?? 500);
 }
 
-const mobileTabs = computed(() => {
-  const tabs: Array<{ key: MobilePointsTab; label: string; count?: number }> = [];
+const sectionTabs = computed(() => {
+  const tabs: GlassTabItem<PointsTab>[] = [];
   if (allowPointsUsers.value) tabs.push({ key: "users", label: "用户积分", count: displayUsers.value.length });
   if (allowPointsBatchFiltered.value || allowPointsBatchAll.value) tabs.push({ key: "batch", label: "批量调整" });
   if (allowPointsRecords.value) tabs.push({ key: "records", label: "操作记录", count: records.value.length });
@@ -1157,16 +1148,12 @@ const mobileTabs = computed(() => {
   return tabs;
 });
 
-function showMobileSection(tab: MobilePointsTab): boolean {
-  if (!isMobile.value) return true;
-  if (mobileTabs.value.some((item) => item.key === activeMobileTab.value)) {
-    return activeMobileTab.value === tab;
+// One workspace at a time on desktop and mobile; falls back to the first permitted tab.
+function showSection(tab: PointsTab): boolean {
+  if (sectionTabs.value.some((item) => item.key === activeTab.value)) {
+    return activeTab.value === tab;
   }
-  return mobileTabs.value[0]?.key === tab;
-}
-
-function selectMobileTab(tab: MobilePointsTab) {
-  activeMobileTab.value = tab;
+  return sectionTabs.value[0]?.key === tab;
 }
 
 function applyMobileUserSort(value: string) {
@@ -1188,6 +1175,12 @@ function applyMobileUserSort(value: string) {
     pointsUserSortOrder.value = null;
   }
 }
+
+const usersPager = useClientPager(() => displayUsers.value);
+const recordsPager = useClientPager(() => records.value);
+const rulesPager = useClientPager(() => rules.value);
+watch([keyword, keywordField, pointsUserSortKey, pointsUserSortOrder], () => usersPager.reset());
+watch(recordKeyword, () => recordsPager.reset());
 
 const pagedMobileUsers = computed(() => {
   const start = (mobileUserPage.value - 1) * MOBILE_PAGE_SIZE;
@@ -1731,12 +1724,6 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 10px;
 }
-.section-title-content {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 2px;
-}
 .section-icon {
   width: 28px;
   height: 28px;
@@ -1777,6 +1764,9 @@ onBeforeUnmount(() => {
 }
 
 .title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-weight: 700;
 }
 
@@ -1809,16 +1799,13 @@ onBeforeUnmount(() => {
   min-height: 40px;
   align-items: center;
 }
-.adjust-field-stack {
-  width: 100%;
-  display: grid;
-  gap: 6px;
-}
 .adjust-number {
   width: min(300px, 100%);
 }
-.adjust-field-stack .sub {
-  line-height: 1.4;
+.label-with-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 .delta-plus {
   color: #15803d;
@@ -2034,6 +2021,14 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+.monthly-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  line-height: 1.5;
 }
 .mobile-pager {
   margin-top: 12px;

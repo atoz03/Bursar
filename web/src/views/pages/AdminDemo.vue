@@ -2,13 +2,9 @@
   <div class="demo-page">
     <section class="ops-page-hero demo-hero">
       <div class="ops-hero-copy">
-        <span class="ops-eyebrow">INTERFACE SANDBOX</span>
         <div class="ops-title-row">
           <span class="ops-hero-icon"><el-icon><View /></el-icon></span>
-          <div>
-            <h1>{{ t("界面演示", "Interface Demo") }}</h1>
-            <p>{{ t("用本地 Mock 数据预览不同身份下的页面，不连接业务接口。", "Preview role-based pages with local mock data; no business API is called.") }}</p>
-          </div>
+          <h1>{{ t("界面演示", "Interface Demo") }}</h1>
         </div>
       </div>
       <div class="ops-hero-actions">
@@ -160,11 +156,7 @@
 
           <template v-else>
             <div class="mock-page-head">
-              <div>
-                <span>{{ activePage.eyebrow }}</span>
-                <h2>{{ activePage.title }}</h2>
-                <p>{{ activePage.description }}</p>
-              </div>
+              <h2>{{ activePage.title }}<InfoTip :content="activePage.description" /></h2>
               <div class="mock-head-actions">
                 <el-tag type="success" effect="plain">{{ t("Mock 数据", "Mock data") }}</el-tag>
                 <el-button type="primary" @click="mockAction">{{ activePage.action }}</el-button>
@@ -214,7 +206,7 @@
                 <el-input v-model="keyword" clearable :placeholder="t('搜索 Mock 数据', 'Search mock data')" />
                 <el-button @click="mockAction">{{ t("筛选", "Filter") }}</el-button>
               </div>
-              <el-table :data="filteredRows" stripe height="310" :empty-text="t('暂无 Mock 数据', 'No mock data')">
+              <el-table :data="filteredRows" stripe :empty-text="t('暂无 Mock 数据', 'No mock data')">
                 <el-table-column prop="name" :label="activePage.primaryColumn" min-width="150" />
                 <el-table-column prop="identity" :label="t('账号 / 节点', 'Account / node')" min-width="140" />
                 <el-table-column prop="resource" :label="t('资源与积分', 'Resources & points')" min-width="160" />
@@ -241,6 +233,7 @@ import { ElMessage } from "element-plus";
 import { Cpu, View } from "@element-plus/icons-vue";
 import { authState } from "../../lib/authStore";
 import { pickText } from "../../lib/uiLocale";
+import InfoTip from "../../components/InfoTip.vue";
 
 type DemoRole = "admin" | "power_user" | "user" | "guest";
 type DemoKind = "dashboard" | "cluster" | "table" | "points" | "form" | "profile" | "document" | "notices" | "login" | "register";
@@ -248,7 +241,6 @@ type DemoPage = {
   id: string;
   title: string;
   description: string;
-  eyebrow: string;
   kind: DemoKind;
   action: string;
   section: string;
@@ -290,12 +282,11 @@ function localizePage(item: DemoPage): DemoPage {
     action: t(item.action, demoEnglish[item.action] || item.action),
     section: t(item.section, demoEnglish[item.section] || item.section),
     primaryColumn: t(item.primaryColumn, demoEnglish[item.primaryColumn] || item.primaryColumn),
-    eyebrow: item.eyebrow,
   };
 }
 
 function page(id: string, title: string, kind: DemoKind, description: string, action = "刷新", primaryColumn = "名称", section = "配置内容"): DemoPage {
-  return { id, title, kind, description, action, primaryColumn, section, eyebrow: id.replaceAll("-", " ").toUpperCase() };
+  return { id, title, kind, description, action, primaryColumn, section };
 }
 
 const pageCatalog: Record<DemoRole, DemoPage[]> = {
@@ -441,7 +432,7 @@ function mockAction() {
 .preview-brand { display:flex; align-items:center; gap:9px; margin:0 4px 14px; padding:7px; }.preview-brand>span{width:30px;height:30px;display:grid;place-items:center;border-radius:9px;color:#fff;background:linear-gradient(135deg,#2563eb,#06b6d4)}.preview-brand div{display:grid}.preview-brand b{font-size:12px}.preview-brand small{color:#7890ad;font-size:8px;letter-spacing:.18em}
 .preview-sidebar button { position:relative; width:100%; display:flex; align-items:center; gap:9px; margin:2px 0; padding:8px 10px; border:0; border-radius:9px; color:#9fb0c7; background:transparent; font:inherit; font-size:11px; text-align:left; cursor:pointer; }.preview-sidebar button i{width:5px;height:5px;border-radius:50%;background:#53657c}.preview-sidebar button:hover{color:#fff;background:rgba(255,255,255,.06)}.preview-sidebar button.active{color:#fff;background:linear-gradient(90deg,rgba(37,99,235,.82),rgba(59,130,246,.42));box-shadow:inset 0 1px 0 rgba(255,255,255,.15)}.preview-sidebar button.active i{background:#67e8f9;box-shadow:0 0 0 4px rgba(34,211,238,.12)}
 .preview-canvas { min-width:0; padding:22px; overflow:auto; background: radial-gradient(650px 330px at 95% 0%,rgba(129,140,248,.15),transparent 67%),linear-gradient(145deg,#eef6ff,#f8faff 52%,#eff9f8); }
-.mock-page-head { display:flex; align-items:center; justify-content:space-between; gap:18px; margin-bottom:16px; padding:18px 20px; border:1px solid rgba(255,255,255,.9); border-radius:16px; background:linear-gradient(145deg,rgba(255,255,255,.9),rgba(245,249,255,.7)); box-shadow:0 12px 28px rgba(40,62,98,.08),inset 0 1px 0 #fff; }.mock-page-head span{color:#2563eb;font-size:9px;font-weight:850;letter-spacing:.14em}.mock-page-head h2{margin:3px 0 2px;color:#152033;font-size:25px;letter-spacing:-.03em}.mock-page-head p{margin:0;color:#718096;font-size:11px}.mock-head-actions{display:flex;align-items:center;gap:8px}
+.mock-page-head { display:flex; align-items:center; justify-content:space-between; gap:18px; margin-bottom:16px; padding:18px 20px; border:1px solid rgba(255,255,255,.9); border-radius:16px; background:linear-gradient(145deg,rgba(255,255,255,.9),rgba(245,249,255,.7)); box-shadow:0 12px 28px rgba(40,62,98,.08),inset 0 1px 0 #fff; }.mock-page-head h2{display:inline-flex;align-items:center;margin:0;color:#152033;font-size:25px;letter-spacing:-.03em}.mock-head-actions{display:flex;align-items:center;gap:8px}
 .mock-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin-bottom:14px; }.mock-metrics article{padding:14px;border:1px solid rgba(255,255,255,.9);border-top:3px solid currentColor;border-radius:13px;background:linear-gradient(145deg,rgba(255,255,255,.88),rgba(255,255,255,.58));box-shadow:0 8px 20px rgba(39,60,92,.07)}.mock-metrics span,.mock-metrics small{display:block;color:#7a899d;font-size:9px}.mock-metrics strong{display:block;margin:8px 0 5px;color:#182235;font-size:20px}.mock-metrics .blue{color:#3b82f6}.mock-metrics .green{color:#10b981}.mock-metrics .violet{color:#8b5cf6}.mock-metrics .amber{color:#f59e0b}
 .mock-table-card,.mock-form-card,.mock-document{border-radius:16px!important}.table-toolbar{display:flex;gap:8px;margin-bottom:12px}.table-toolbar .el-input{max-width:280px}.section-caption{margin-bottom:14px;color:#26364b;font-size:14px;font-weight:800}.form-actions{display:flex;justify-content:flex-end;margin-top:14px}
 .mock-node-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.mock-node-card{padding:15px;border:1px solid rgba(255,255,255,.92);border-radius:15px;background:linear-gradient(145deg,rgba(255,255,255,.9),rgba(255,255,255,.58));box-shadow:0 10px 24px rgba(35,55,86,.08)}.mock-node-card header{display:flex;align-items:center;justify-content:space-between}.mock-node-card header>div{display:flex;align-items:center;gap:8px}.mock-node-card header i{width:8px;height:8px;border-radius:50%;background:#10b981}.mock-node-card header i.warn{background:#f59e0b}.mock-node-card header i.muted{background:#94a3b8}.node-spec{margin:7px 0 14px;color:#8491a2;font-size:9px}.node-meter span{display:flex;justify-content:space-between;color:#53647a;font-size:10px}.node-meter em,.gpu-demo-grid em{height:4px;display:block;margin-top:5px;overflow:hidden;border-radius:999px;background:#e5ebf2}.node-meter em i,.gpu-demo-grid em i{height:100%;display:block;border-radius:inherit;background:linear-gradient(90deg,#10b981,#34d399)}.gpu-demo-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:12px}.gpu-demo-grid>div{padding:8px;border-radius:8px;background:rgba(248,250,252,.76);color:#66768b;font-size:8px}.gpu-demo-grid span{display:inline-block}.gpu-demo-grid b{float:right;color:#31445a}.mock-node-alerts{display:grid;gap:4px;margin-top:10px}.mock-node-alerts span{padding:5px 7px;border:1px solid #fed7aa;border-radius:7px;color:#9a3412;background:#fff7ed;font-size:8px;line-height:1.35}

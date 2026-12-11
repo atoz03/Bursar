@@ -2,13 +2,9 @@
   <div class="rack-page">
     <section class="ops-page-hero">
       <div class="ops-hero-copy">
-        <span class="ops-eyebrow">RACK POWER PLAN</span>
         <div class="ops-title-row">
           <span class="ops-hero-icon"><el-icon><Grid /></el-icon></span>
-          <div>
-            <h1>机柜功率</h1>
-            <p>实时功率、核算功率与机柜极限统一对照。</p>
-          </div>
+          <h1>机柜功率</h1>
         </div>
       </div>
       <div class="ops-hero-actions">
@@ -75,11 +71,7 @@
     </section>
 
     <section class="rack-toolbar">
-      <div class="filter-tabs" role="tablist" aria-label="机柜状态筛选">
-        <button v-for="item in filterOptions" :key="item.value" type="button" :class="{ active: activeFilter === item.value }" @click="activeFilter = item.value">
-          {{ item.label }} <span>{{ item.count }}</span>
-        </button>
-      </div>
+      <GlassTabs v-model="activeFilter" :items="filterOptions" aria-label="机柜状态筛选" />
       <div class="rack-actions">
         <el-button plain @click="openNewRack"><el-icon><Plus /></el-icon>新增机柜</el-button>
       </div>
@@ -153,8 +145,7 @@
 
     <section v-if="overview?.unassigned_nodes.length" class="unassigned-card">
       <div class="section-heading">
-        <div><span class="section-eyebrow">UNASSIGNED NODES</span><h2>未分配节点</h2></div>
-        <span>这些节点已上报，但还没有放入机柜槽位</span>
+        <h2>未分配节点<InfoTip content="这些节点已上报，但还没有放入机柜槽位" /></h2>
       </div>
       <div class="unassigned-list">
         <button v-for="node in overview.unassigned_nodes" :key="node.node_id" type="button" class="unassigned-node" @click="openNewNodeForUnassigned(node)">
@@ -232,6 +223,8 @@ import { Delete, EditPen, Grid, Plus, Refresh } from "@element-plus/icons-vue";
 import { ApiClient, type PowerRack, type PowerRackNode, type PowerRackNodeOption, type PowerRackOverview } from "../../lib/api";
 import { authState } from "../../lib/authStore";
 import { settingsState } from "../../lib/settingsStore";
+import GlassTabs, { type GlassTabItem } from "../../components/GlassTabs.vue";
+import InfoTip from "../../components/InfoTip.vue";
 
 type RackFilter = "all" | "normal" | "warning" | "attention" | "overflow";
 type RackForm = { rack_code: string; name: string; capacity_w: number; slot_count: number; location: string; note: string; sort_order: number };
@@ -274,12 +267,12 @@ const alertTitle = computed(() => {
   return `${parts.join("；")}。`;
 });
 const lastRefreshText = computed(() => lastRefreshAt.value ? new Date(lastRefreshAt.value).toLocaleTimeString("zh-CN", { hour12: false }) : "尚未刷新");
-const filterOptions = computed(() => [
-  { value: "all" as RackFilter, label: "全部", count: racks.value.length },
-  { value: "normal" as RackFilter, label: "正常", count: racks.value.filter((rack) => rack.status === "normal").length },
-  { value: "warning" as RackFilter, label: "接近上限", count: racks.value.filter((rack) => rack.status === "warning").length },
-  { value: "attention" as RackFilter, label: "需检查", count: racks.value.filter((rack) => rack.status === "attention").length },
-  { value: "overflow" as RackFilter, label: "实时超限", count: racks.value.filter((rack) => rack.status === "overflow").length },
+const filterOptions = computed<GlassTabItem<RackFilter>[]>(() => [
+  { key: "all", label: "全部", count: racks.value.length },
+  { key: "normal", label: "正常", count: racks.value.filter((rack) => rack.status === "normal").length },
+  { key: "warning", label: "接近上限", count: racks.value.filter((rack) => rack.status === "warning").length },
+  { key: "attention", label: "需检查", count: racks.value.filter((rack) => rack.status === "attention").length },
+  { key: "overflow", label: "实时超限", count: racks.value.filter((rack) => rack.status === "overflow").length },
 ]);
 const filteredRacks = computed(() => racks.value.filter((rack) => activeFilter.value === "all" || rack.status === activeFilter.value));
 const nodeChoices = computed<PowerRackNodeOption[]>(() => {
@@ -550,7 +543,6 @@ onBeforeUnmount(() => {
 .rack-alert { margin-top: 16px; }
 .rack-summary-grid { margin-top: 13px; gap: 10px; }
 .compact-metric { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 84px; padding: 11px 13px; }
-.compact-metric::after { width: 68px; height: 68px; }
 .compact-metric-copy { min-width: 0; }
 .compact-metric-copy > span { display: block; color: #64748b; font-size: 11px; font-weight: 700; }
 .compact-metric-copy > strong { display: flex; align-items: baseline; gap: 4px; margin-top: 6px; color: #0f172a; font-size: 20px; line-height: 1; letter-spacing: -.035em; white-space: nowrap; }
@@ -560,11 +552,6 @@ onBeforeUnmount(() => {
 .mini-donut::after { content: ""; position: absolute; inset: 7px; border-radius: 50%; background: rgba(255,255,255,.96); }
 .mini-donut span { position: relative; z-index: 1; color: #475569; font-size: 9px; font-weight: 800; }
 .rack-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 18px 0; padding: 10px; border: 1px solid rgba(148,163,184,.25); border-radius: 16px; background: rgba(255,255,255,.7); }
-.filter-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
-.filter-tabs button { appearance: none; padding: 9px 13px; border: 0; border-radius: 11px; color: #526277; background: transparent; cursor: pointer; font: inherit; font-size: 13px; font-weight: 650; transition: .2s ease; }
-.filter-tabs button span { display: inline-grid; place-items: center; min-width: 21px; height: 21px; margin-left: 4px; padding: 0 6px; border-radius: 999px; background: rgba(100,116,139,.1); font-size: 11px; }
-.filter-tabs button:hover { color: #0369a1; background: rgba(14,165,233,.08); }
-.filter-tabs button.active { color: #047857; background: rgba(16,185,129,.12); }
 .rack-actions { display: flex; gap: 8px; }
 .rack-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(350px, 1fr)); align-items: stretch; gap: 14px; }
 .rack-card { --rack-state: #10b981; display: flex; min-width: 0; height: 100%; box-sizing: border-box; overflow: hidden; flex-direction: column; padding: 13px; border: 1px solid rgba(148,163,184,.25); border-top: 3px solid var(--rack-state); border-radius: 16px; background: linear-gradient(155deg, rgba(255,255,255,.98), rgba(244,248,252,.92)); box-shadow: 0 10px 24px rgba(40,61,84,.08); transition: transform .2s ease, box-shadow .2s ease; }
@@ -621,9 +608,7 @@ onBeforeUnmount(() => {
 .empty-slot-button:hover { color: #2563eb; }
 .unassigned-card { margin-top: 18px; padding: 18px; border: 1px solid rgba(148,163,184,.25); border-radius: 18px; background: rgba(255,255,255,.68); box-shadow: 0 13px 34px rgba(45,71,112,.08); }
 .section-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
-.section-heading h2 { margin: 3px 0 0; color: #17283c; font-size: 18px; }
-.section-heading > span { color: #94a3b8; font-size: 12px; }
-.section-eyebrow { color: #2563eb; font-size: 10px; font-weight: 800; letter-spacing: .13em; }
+.section-heading h2 { display: inline-flex; align-items: center; margin: 0; color: #17283c; font-size: 18px; }
 .unassigned-list { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 14px; }
 .unassigned-node { display: flex; flex-direction: column; align-items: flex-start; min-width: 180px; padding: 11px 13px; border: 1px solid rgba(148,163,184,.24); border-radius: 12px; color: inherit; background: rgba(248,250,252,.8); cursor: pointer; text-align: left; }
 .unassigned-node:hover { border-color: rgba(37,99,235,.4); background: rgba(239,246,255,.9); }

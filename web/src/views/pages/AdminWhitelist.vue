@@ -5,17 +5,19 @@
         <div class="section-title-wrap">
           <span class="section-icon"><el-icon><List /></el-icon></span>
           <span>SSH 名单</span>
+          <InfoTip
+            tone="warning"
+            :items="[
+              '名单冲突时以黑名单为准。',
+              '豁免账号可绕过登录限制，不扣积分且不触发欠费限速。',
+              '临时用户可登录且不扣积分；黑名单仍优先。',
+            ]"
+          />
         </div>
         <el-button :loading="loading" type="primary" @click="reload(true)">刷新</el-button>
       </div>
     </template>
     <el-alert v-if="error" :title="error" type="error" show-icon class="mb" />
-    <el-alert
-      title="名单冲突时以黑名单为准。"
-      type="warning"
-      show-icon
-      class="mb"
-    />
     <el-alert
       v-if="conflictHints.length > 0"
       :title="`检测到历史冲突 ${conflictHints.length} 项（黑名单优先）。建议清理冗余记录。`"
@@ -30,20 +32,6 @@
       <el-tab-pane label="SSH 豁免名单" name="exemptions" />
       <el-tab-pane label="临时用户" name="temporary" />
     </el-tabs>
-    <el-alert
-      v-if="mode === 'exemptions'"
-      title="豁免账号可绕过登录限制，不扣积分且不触发欠费限速。"
-      type="warning"
-      show-icon
-      class="mb"
-    />
-    <el-alert
-      v-if="mode === 'temporary'"
-      title="临时用户可登录且不扣积分；黑名单仍优先。"
-      type="warning"
-      show-icon
-      class="mb"
-    />
     <el-form inline>
       <el-form-item label="节点编号">
         <el-select v-model="nodeId" filterable style="width: 220px">
@@ -122,7 +110,7 @@
       <el-form-item><el-button @click="reload(true)">查询</el-button></el-form-item>
     </el-form>
 
-    <el-table max-height="var(--ops-table-max-height)" :data="currentRows" stripe>
+    <el-table :data="rowsPager.rows" stripe>
       <el-table-column label="节点编号" width="120">
         <template #default="{ row }">{{ displayNodeID(row) }}</template>
       </el-table-column>
@@ -161,18 +149,22 @@
         </template>
       </el-table-column>
     </el-table>
+    <TablePager :pager="rowsPager" />
     <PlatformUserDetailDialog v-model="profileVisible" :username="selectedProfileUsername" />
   </el-card>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
+import TablePager from "../../components/TablePager.vue";
+import { useClientPager } from "../../lib/pager";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { ApiClient, type SSHBlacklistEntry, type SSHExemptionEntry, type SSHTemporaryUserEntry, type SSHWhitelistEntry } from "../../lib/api";
 import { settingsState } from "../../lib/settingsStore";
 import { authState } from "../../lib/authStore";
 import PlatformUserDetailDialog from "../../components/PlatformUserDetailDialog.vue";
 import { List } from "@element-plus/icons-vue";
+import InfoTip from "../../components/InfoTip.vue";
 import { formatServerDateTime } from "../../lib/time";
 
 const loading = ref(false);
@@ -228,6 +220,7 @@ const currentRows = computed(() => {
         : temporaryRows.value;
   return pruneRedundantGlobalPlatformRows(rows);
 });
+const rowsPager = useClientPager(() => currentRows.value);
 const saveButtonText = computed(() => {
   if (mode.value === "whitelist") return "新增白名单";
   if (mode.value === "blacklist") return "新增黑名单并断开SSH";
@@ -545,6 +538,7 @@ onMounted(() => {
 watch(nodeId, () => {
   loadNodeLocalUsers();
 });
+watch([mode, filterNode], () => rowsPager.reset());
 watch(mode, (v) => {
   localStorage.setItem(SSH_LIST_MODE_KEY, v);
   setModeQuery(v);

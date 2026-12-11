@@ -4,10 +4,7 @@
       <div class="head">
         <div class="section-title-wrap">
           <span class="section-icon"><el-icon><UserFilled /></el-icon></span>
-          <div>
           <div class="title">高级用户</div>
-          <div class="sub">支持新增独立高级账号，也支持把现有平台用户提升为高级用户</div>
-          </div>
         </div>
         <el-button :loading="loading" type="primary" @click="reload">刷新</el-button>
       </div>
@@ -86,7 +83,7 @@
       <div class="tips">提升后，用户仍是同一平台账号，只是权限升级；可随时“取消高级”恢复普通用户。</div>
     </el-card>
 
-    <el-table max-height="var(--ops-table-max-height)" :data="rows" stripe>
+    <el-table :data="rowsPager.rows" stripe>
       <el-table-column prop="username" label="用户名" width="170" />
       <el-table-column label="来源" width="140">
         <template #default="{ row }">{{ row.is_platform_user ? "平台用户提升" : "独立高级账号" }}</template>
@@ -143,11 +140,14 @@
         </template>
       </el-table-column>
     </el-table>
+    <TablePager :pager="rowsPager" />
   </el-card>
 </template>
 
 <script setup lang="ts">
 import { computed, reactive, ref } from "vue";
+import TablePager from "../../components/TablePager.vue";
+import { useClientPager } from "../../lib/pager";
 import { ApiClient, type AdminUserDetail, type PowerUser } from "../../lib/api";
 import { settingsState } from "../../lib/settingsStore";
 import { authState } from "../../lib/authStore";
@@ -159,6 +159,7 @@ const loading = ref(false);
 const error = ref("");
 const success = ref("");
 const rows = ref<PowerUser[]>([]);
+const rowsPager = useClientPager(() => rows.value);
 const allPlatformUsers = ref<AdminUserDetail[]>([]);
 const platformKeyword = ref("");
 const passwordRuleText = STRONG_PASSWORD_RULE_TEXT;
@@ -419,7 +420,6 @@ reload();
 }
 .section-inline-title { display: inline-flex; align-items: center; gap: 8px; }
 .title { font-weight: 700; }
-.sub { margin-top: 4px; font-size: 12px; color: #64748b; }
 .mb { margin-bottom: 12px; }
 .tips { color: #64748b; font-size: 12px; }
 </style>

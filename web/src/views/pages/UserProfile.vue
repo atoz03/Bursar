@@ -4,26 +4,21 @@
       <template #header>
         <div class="row">
           <div>
-            <h2 class="user-fun-head-title">个人信息</h2>
-            <p class="user-fun-head-sub">可直接修改基础信息；用户名/邮箱/学号变更需管理员审核</p>
+            <h2 class="user-fun-head-title">
+              个人信息
+              <InfoTip
+                tone="warning"
+                :items="[
+                  '提示：修改“用户名、邮箱、学号”时，必须填写备注说明，提交后进入管理员审核。',
+                  '唯一性规则：用户名、邮箱、学号这三项必须全平台唯一，不能与已开通账号或待审核申请重复。',
+                ]"
+              />
+            </h2>
           </div>
           <el-button :loading="loading" type="primary" @click="reload">刷新</el-button>
         </div>
       </template>
 
-      <el-alert
-        title="提示：修改“用户名、邮箱、学号”时，必须填写备注说明，提交后进入管理员审核。"
-        type="warning"
-        show-icon
-        class="mb"
-      />
-      <el-alert
-        title="唯一性规则：用户名、邮箱、学号这三项必须全平台唯一，不能与已开通账号或待审核申请重复。"
-        type="info"
-        show-icon
-        :closable="false"
-        class="mb"
-      />
       <el-alert v-if="error" :title="error" type="error" show-icon class="mb" />
       <el-alert v-if="success" :title="success" type="success" show-icon class="mb" />
 
@@ -64,7 +59,7 @@
 
       <el-divider class="user-fun-divider" />
       <h3 class="record-title">关键信息变更申请记录</h3>
-      <el-table max-height="var(--ops-table-max-height)" :data="requests" stripe>
+      <el-table :data="requestsPager.rows" stripe>
         <el-table-column prop="request_id" label="ID" width="90" />
         <el-table-column prop="status" label="状态" width="120" />
         <el-table-column prop="old_username" label="原用户名" width="130" />
@@ -76,17 +71,21 @@
         <el-table-column prop="reason" label="备注" min-width="200" />
         <el-table-column prop="created_at" label="提交时间" width="180" :formatter="tableTimeFormatter" />
       </el-table>
+      <TablePager :pager="requestsPager" />
     </el-card>
   </div>
 </template>
 
 <script setup lang="ts">
 import { reactive, ref } from "vue";
+import TablePager from "../../components/TablePager.vue";
+import { useClientPager } from "../../lib/pager";
 import { ApiClient, type ProfileChangeRequest } from "../../lib/api";
 import { settingsState } from "../../lib/settingsStore";
 import { authState } from "../../lib/authStore";
 import { formatServerDateTime, getServerCurrentYear } from "../../lib/time";
 import TwoFactorSettingsCard from "../../components/TwoFactorSettingsCard.vue";
+import InfoTip from "../../components/InfoTip.vue";
 
 function toYYYYMM(year: number, month: number): string {
   return `${year}-${String(month).padStart(2, "0")}`;
@@ -106,6 +105,7 @@ const saving = ref(false);
 const error = ref("");
 const success = ref("");
 const requests = ref<ProfileChangeRequest[]>([]);
+const requestsPager = useClientPager(() => requests.value);
 const defaultGraduationYear = getServerCurrentYear() + 3;
 const graduationYm = ref(toYYYYMM(defaultGraduationYear, 6));
 

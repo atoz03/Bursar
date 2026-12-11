@@ -5,7 +5,6 @@
         <div class="row">
           <div>
             <h2 class="user-fun-head-title">公告与用户准则</h2>
-            <p class="user-fun-head-sub">有新公告会在左侧菜单标记提醒，这里可集中查看</p>
           </div>
           <el-button :loading="loading" type="primary" @click="reload">刷新</el-button>
         </div>

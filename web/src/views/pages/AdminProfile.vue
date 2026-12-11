@@ -4,10 +4,7 @@
       <div class="row">
         <div class="section-title-wrap">
           <span class="section-icon"><el-icon><UserFilled /></el-icon></span>
-          <div>
           <div class="title">管理员个人信息</div>
-          <div class="sub">仅修改当前登录管理员/高级用户自己的资料</div>
-          </div>
         </div>
       </div>
     </template>
@@ -120,11 +117,6 @@ load();
 }
 .title {
   font-weight: 700;
-}
-.sub {
-  margin-top: 4px;
-  font-size: 12px;
-  color: #6b7280;
 }
 .mb {
   margin-bottom: 12px;

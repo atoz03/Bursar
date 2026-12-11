@@ -49,7 +49,6 @@
         :data="pagedCases"
         row-key="case_key"
         stripe
-        max-height="var(--ops-table-max-height)"
         v-loading="loading"
         empty-text="暂无进程记录"
         :row-class-name="rowClass"
@@ -60,7 +59,7 @@
         <el-table-column type="expand" fixed>
           <template #default="{ row }">
             <div class="detail" v-loading="detailOf(row).loading">
-              <el-table :data="detailOf(row).records" stripe size="small" max-height="var(--ops-table-max-height-compact)" empty-text="该区间没有采样">
+              <el-table :data="detailPageRows(row)" stripe size="small" empty-text="该区间没有采样">
                 <el-table-column label="时间" min-width="170"><template #default="{ row: r }">{{ fmtTime(r.timestamp) }}</template></el-table-column>
                 <el-table-column prop="node_id" label="节点" min-width="104" />
                 <el-table-column prop="pid" label="PID" min-width="86" />
@@ -71,10 +70,21 @@
                   <template #default="{ row: r }"><code class="command">{{ r.command || '-' }}</code></template>
                 </el-table-column>
               </el-table>
+              <div v-if="detailOf(row).records.length > DETAIL_PAGE_SIZE" class="detail-pager">
+                <el-pagination
+                  :current-page="detailPage(row)"
+                  :page-size="DETAIL_PAGE_SIZE"
+                  :total="detailOf(row).records.length"
+                  layout="total, prev, pager, next"
+                  size="small"
+                  background
+                  @current-change="(value: number) => setDetailPage(row, value)"
+                />
+              </div>
 
               <template v-if="detailOf(row).kills.length">
                 <div class="detail-title">处置记录</div>
-                <el-table :data="detailOf(row).kills" stripe size="small" max-height="var(--ops-table-max-height-compact)">
+                <el-table :data="detailOf(row).kills" stripe size="small">
                   <el-table-column label="时间" min-width="170"><template #default="{ row: k }">{{ fmtTime(k.timestamp) }}</template></el-table-column>
                   <el-table-column prop="node_id" label="节点" min-width="104" />
                   <el-table-column label="动作" min-width="150"><template #default="{ row: k }">{{ killActionLabel(k.action_type) }}</template></el-table-column>
@@ -271,6 +281,15 @@ function onSortChange({ prop, order }: { prop: string | null; order: "ascending"
 }
 
 function detailOf(row: AuditCaseRow): CaseDetail { return details.value[row.case_key] ?? PENDING_DETAIL; }
+// Expanded rows page their samples (up to 1000 per account) instead of scrolling inside the row.
+const DETAIL_PAGE_SIZE = 20;
+const detailPages = ref<Record<string, number>>({});
+function detailPage(row: AuditCaseRow): number { return detailPages.value[row.case_key] ?? 1; }
+function setDetailPage(row: AuditCaseRow, value: number) { detailPages.value = { ...detailPages.value, [row.case_key]: value }; }
+function detailPageRows(row: AuditCaseRow): UsageRecord[] {
+  const start = (detailPage(row) - 1) * DETAIL_PAGE_SIZE;
+  return detailOf(row).records.slice(start, start + DETAIL_PAGE_SIZE);
+}
 
 function queryOptions(values: string[], query: string, cb: (items: Array<{ value: string }>) => void) {
   const q = String(query || "").trim().toLowerCase();
@@ -347,6 +366,7 @@ async function reload() {
       kill_count: killCounts.get(subjectKey(item.registered, item.billing_username, item.local_username)) || 0,
     }));
     details.value = {};
+    detailPages.value = {};
     expandedKeys.value = [];
     refreshAccountOptions();
     appliedRange.value = [...rangeDays.value];
@@ -534,6 +554,7 @@ loadAccountOptions();
 
 .detail { padding: 10px 12px 12px; }
 .detail-title { margin: 12px 0 6px; color: var(--text-secondary); font-size: 13px; font-weight: 650; }
+.detail-pager { display: flex; justify-content: flex-end; margin-top: 8px; }
 
 .data-tools { display: flex; flex-direction: column; gap: 12px; }
 .tool-block { padding: 12px 14px; border: 1px solid var(--border-light); border-radius: var(--radius-md); }

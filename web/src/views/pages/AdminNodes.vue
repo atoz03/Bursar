@@ -2,13 +2,9 @@
   <div class="page-container fade-in">
     <section v-if="!isMobile" class="ops-page-hero nodes-hero">
       <div class="ops-hero-copy">
-        <span class="ops-eyebrow">NODE OPERATIONS</span>
         <div class="ops-title-row">
           <span class="ops-hero-icon"><el-icon><Monitor /></el-icon></span>
-          <div>
-            <h1>{{ t("节点管理", "Node Management") }}</h1>
-            <p>{{ t("查看节点运行、安全与计费状态，并集中管理节点策略。", "Review node runtime, security, and billing status while managing node policies.") }}</p>
-          </div>
+          <h1>{{ t("节点管理", "Node Management") }}</h1>
         </div>
       </div>
       <div class="ops-hero-actions">
@@ -87,18 +83,19 @@
       <div v-else class="mobile-nodes-list">
         <article v-for="row in sortedRows" :key="row.node_id" class="mobile-node-card">
           <div class="mobile-node-head">
-            <div class="mobile-node-id-wrap">
-              <button type="button" class="mobile-node-id-btn" @click="openNodeDetail(row)">{{ row.node_id }}</button>
-              <span v-if="hasNodeSecurityRisk(row)" class="risk-emoji">{{ nodeRiskEmoji(row) }}</span>
-              <el-tag size="small" effect="plain" :type="nodeStatusTagType(row)" @click="onNodeHeartbeatTagClick(row)">
-                {{ nodeStatusText(row) }}
-              </el-tag>
-              <el-tag v-if="nodeServiceHealthText(row)" size="small" effect="plain" :type="nodeServiceHealthTagType(row)" @click="onNodeServiceTagClick(row)">
-                {{ nodeServiceHealthText(row) }}
-              </el-tag>
-              <el-tag v-if="row.ssh_exclusive_enabled" size="small" type="danger" effect="dark">独享中</el-tag>
+            <div class="mobile-node-main">
+              <div class="mobile-node-id-row">
+                <i class="mobile-node-dot" :class="`dot-${nodeStatusTagType(row)}`" />
+                <button type="button" class="mobile-node-id-btn" @click="openNodeDetail(row)">{{ row.node_id }}</button>
+                <span v-if="hasNodeSecurityRisk(row)" class="risk-emoji">{{ nodeRiskEmoji(row) }}</span>
+                <el-tag size="small" effect="plain" :type="nodeStatusTagType(row)" @click="onNodeHeartbeatTagClick(row)">
+                  {{ nodeStatusText(row) }}
+                </el-tag>
+                <el-tag v-if="row.ssh_exclusive_enabled" size="small" type="danger" effect="dark">独享中</el-tag>
+              </div>
+              <div class="mobile-node-gpu">{{ mobileNodeGpuLabel(row) }}</div>
             </div>
-            <el-button size="small" type="primary" plain @click="openNodeDetail(row)">详情</el-button>
+            <el-button size="small" type="primary" plain class="mobile-node-detail-btn" @click="openNodeDetail(row)">详情</el-button>
           </div>
 
           <div class="mobile-node-stats">
@@ -106,13 +103,6 @@
             <div><span>CPU进程</span><b>{{ row.cpu_process_count ?? 0 }}</b></div>
             <div><span>SSH在线</span><b>{{ row.ssh_active_count ?? 0 }}</b></div>
             <div><span>当次积分</span><b>{{ Number(row.cost_total || 0).toFixed(2) }}</b></div>
-          </div>
-
-          <div class="mobile-node-meta">
-            <span v-if="row.gpu_model || row.gpu_count">{{ row.gpu_model || "GPU" }} × {{ row.gpu_count || 0 }}</span>
-            <span>Agent {{ displayAgentVersion(row.agent_version) }}</span>
-            <span>/ {{ fmtGB(row.disk_used_gb) }}/{{ fmtGB(row.disk_total_gb) }}</span>
-            <span>{{ formatTime(row.last_seen_at) }}</span>
           </div>
 
           <div class="mobile-node-switches">
@@ -149,14 +139,18 @@
           </div>
 
           <div class="mobile-node-actions">
-            <el-button size="small" type="primary" :loading="syncingNodeId === row.node_id" :disabled="!canManageNodes" @click="syncNodeNow(row.node_id)">同步</el-button>
-            <el-button size="small" type="danger" :loading="disconnectingNodeId === row.node_id" :disabled="!canManageNodes" @click="disconnectAllSSH(row)">踢SSH</el-button>
-            <el-button size="small" type="danger" plain :loading="killingProcNodeId === row.node_id" :disabled="!canManageNodes" @click="killAllUserProcesses(row)">清进程</el-button>
-            <el-button v-if="canManageNodes" size="small" @click="openNodePointsPolicyDialog(row)">限速</el-button>
-            <el-button v-if="canManageNodes" size="small" @click="openNodeDiskQuotaDialog(row)">配额</el-button>
-            <el-button v-if="canManageNodes" size="small" @click="openNodePriceDialog(row)">计费</el-button>
-            <el-button v-if="canManageNodes" size="small" @click="openNodeExclusiveDialog(row)">独享</el-button>
-            <el-button v-if="canManageNodes" size="small" @click="openNodeVisibilityDialog(row)">可见</el-button>
+            <div class="mobile-node-ops">
+              <el-button size="small" type="primary" :loading="syncingNodeId === row.node_id" :disabled="!canManageNodes" @click="syncNodeNow(row.node_id)">同步</el-button>
+              <el-button size="small" type="danger" :loading="disconnectingNodeId === row.node_id" :disabled="!canManageNodes" @click="disconnectAllSSH(row)">踢SSH</el-button>
+              <el-button size="small" type="danger" plain :loading="killingProcNodeId === row.node_id" :disabled="!canManageNodes" @click="killAllUserProcesses(row)">清进程</el-button>
+            </div>
+            <div v-if="canManageNodes" class="mobile-node-policies">
+              <button type="button" class="mobile-policy-pill" @click="openNodePointsPolicyDialog(row)">限速</button>
+              <button type="button" class="mobile-policy-pill" @click="openNodeDiskQuotaDialog(row)">配额</button>
+              <button type="button" class="mobile-policy-pill" @click="openNodePriceDialog(row)">计费</button>
+              <button type="button" class="mobile-policy-pill" @click="openNodeExclusiveDialog(row)">独享</button>
+              <button type="button" class="mobile-policy-pill" @click="openNodeVisibilityDialog(row)">可见</button>
+            </div>
           </div>
         </article>
       </div>
@@ -174,10 +168,9 @@
       </template>
 
       <el-table
-        :data="sortedRows"
+        :data="nodesPager.rows"
         stripe
         style="width: 100%"
-        max-height="var(--ops-table-max-height)"
         :header-cell-style="{ background: 'var(--bg-tertiary)', color: 'var(--text-primary)' }"
       >
         <el-table-column prop="node_id" label="节点ID" width="210" fixed>
@@ -502,6 +495,7 @@
           </template>
         </el-table-column>
       </el-table>
+      <TablePager :pager="nodesPager" />
     </el-card>
 
     <el-drawer
@@ -595,7 +589,7 @@
             <el-icon><User /></el-icon>
             <span>当前 SSH 登录用户</span>
           </div>
-          <el-table max-height="var(--ops-table-max-height-compact)"
+          <el-table
             v-if="sshOnlineRows.length > 0"
             :data="sshOnlineRows"
             size="small"
@@ -673,8 +667,8 @@
               强制清除全部用户进程
             </el-button>
           </div>
-          <el-table max-height="var(--ops-table-max-height-compact)"
-            :data="detailData.local_users || []"
+          <el-table
+            :data="localUsersPager.rows"
             size="small"
             stripe
             style="width: 100%"
@@ -797,6 +791,7 @@
               </template>
             </el-table-column>
           </el-table>
+          <TablePager :pager="localUsersPager" />
         </div>
 
         <div class="ssh-users-wrap">
@@ -807,8 +802,8 @@
               {{ formatTime(detailData.monthly_from || "") }} ~ {{ formatTime(detailData.monthly_to || "") }}
             </el-text>
           </div>
-          <el-table max-height="var(--ops-table-max-height-compact)"
-            :data="detailData.monthly_user_costs || []"
+          <el-table
+            :data="monthlyCostsPager.rows"
             size="small"
             stripe
             style="width: 100%"
@@ -832,6 +827,7 @@
               <template #default="{ row }">{{ formatTime(row.last_usage_at) }}</template>
             </el-table-column>
           </el-table>
+          <TablePager :pager="monthlyCostsPager" />
         </div>
 
         <div class="ssh-users-wrap">
@@ -839,7 +835,7 @@
             <el-icon><WarningFilled /></el-icon>
             <span>近期风险用户</span>
           </div>
-          <el-table max-height="var(--ops-table-max-height-compact)"
+          <el-table
             :data="detailData.suspicious_users || []"
             size="small"
             stripe
@@ -917,7 +913,7 @@
             class="security-normalizer-alert"
             :title="t(`规约说明：${securitySummaryNormalizer || 'event_type + severity + reason(数字归一化)'}`, `Grouping: ${securitySummaryNormalizer || 'event_type + severity + reason (numbers normalized)'}`)"
           />
-          <el-table max-height="var(--ops-table-max-height-compact)"
+          <el-table
             v-if="securityShowSummary"
             :data="securityEventSummariesRows"
             size="small"
@@ -944,9 +940,9 @@
               </template>
             </el-table-column>
           </el-table>
-          <el-table max-height="var(--ops-table-max-height-compact)"
+          <el-table
             v-else
-            :data="securityEventsRows"
+            :data="securityEventsPager.rows"
             size="small"
             stripe
             style="width: 100%"
@@ -971,6 +967,7 @@
               </template>
             </el-table-column>
           </el-table>
+          <TablePager :pager="securityEventsPager" />
         </div>
 
         <div class="charts-grid">
@@ -1550,10 +1547,21 @@ import { authState } from "../../lib/authStore";
 import { formatServerDateTime } from "../../lib/time";
 import { pickText } from "../../lib/uiLocale";
 import { deviceState } from "../../lib/device";
+import { useClientPager } from "../../lib/pager";
+import TablePager from "../../components/TablePager.vue";
 import { Monitor, Refresh, Cpu, Coin, Clock, List, Document, User, UserFilled, WarningFilled } from "@element-plus/icons-vue";
 import dayjs from "dayjs";
 
 const isMobile = computed(() => deviceState.isMobile);
+
+function mobileNodeGpuLabel(row: NodeStatus): string {
+  const model = String(row.gpu_model || "").trim();
+  const count = Number(row.gpu_count || 0);
+  if (model && count > 0) return `${model} × ${count}`;
+  if (model) return model;
+  if (count > 0) return `GPU × ${count}`;
+  return t("仅 CPU 节点", "CPU-only node");
+}
 
 const loading = ref(false);
 const error = ref("");
@@ -1694,6 +1702,10 @@ const totalCpuProcesses = computed(() => rows.value.reduce((sum, node) => sum + 
 const totalCost = computed(() => rows.value.reduce((sum, node) => sum + node.cost_total, 0));
 const onlineNodeCount = computed(() => rows.value.filter((node) => getNodeStatus(node) === "online").length);
 const sortedRows = computed(() => [...rows.value].sort((a, b) => nodeIdSortValue(b.node_id) - nodeIdSortValue(a.node_id)));
+const nodesPager = useClientPager(() => sortedRows.value);
+const localUsersPager = useClientPager(() => detailData.value?.local_users ?? []);
+const monthlyCostsPager = useClientPager(() => detailData.value?.monthly_user_costs ?? []);
+const securityEventsPager = useClientPager(() => securityEventsRows.value);
 const latestAgentVersion = computed(() => detectLatestAgentVersion(rows.value));
 const riskyNodes = computed(() => {
   return [...rows.value]
@@ -3917,41 +3929,67 @@ onBeforeUnmount(() => {
   gap: 10px;
 }
 .mobile-node-card {
-  padding: 12px;
+  padding: 13px 14px;
   border: 1px solid #e2e8f0;
-  border-radius: 14px;
+  border-radius: 16px;
   background: #ffffff;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
 }
 .mobile-node-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
 }
-.mobile-node-id-wrap {
+.mobile-node-main {
   min-width: 0;
+  flex: 1;
+}
+.mobile-node-id-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
 }
+.mobile-node-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: #94a3b8;
+}
+.mobile-node-dot.dot-success { background: #10b981; }
+.mobile-node-dot.dot-warning { background: #f59e0b; }
+.mobile-node-dot.dot-danger { background: #ef4444; }
 .mobile-node-id-btn {
   padding: 0;
   border: none;
   background: transparent;
-  color: #2563eb;
+  color: #0f172a;
   font-size: 16px;
   font-weight: 800;
+  letter-spacing: -0.02em;
   cursor: pointer;
+}
+.mobile-node-gpu {
+  margin-top: 4px;
+  color: #475569;
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mobile-node-detail-btn {
+  flex: 0 0 auto;
 }
 .mobile-node-stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
-  margin-top: 9px;
-  padding: 8px;
-  border-radius: 10px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 11px;
   background: #f8fafc;
   border: 1px solid #edf2f7;
 }
@@ -3967,41 +4005,59 @@ onBeforeUnmount(() => {
   font-size: 13.5px;
   font-variant-numeric: tabular-nums;
 }
-.mobile-node-meta {
-  margin-top: 8px;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  color: #64748b;
-  font-size: 11.5px;
-}
 .mobile-node-switches {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-  margin-top: 9px;
-  padding-top: 9px;
-  border-top: 1px solid #edf2f7;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: #f8fafc;
 }
 .mobile-node-sw {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
   gap: 4px;
   color: #475569;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
 }
 .mobile-node-actions {
-  margin-top: 9px;
-  padding-top: 9px;
-  border-top: 1px solid #edf2f7;
+  margin-top: 10px;
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 8px;
+}
+.mobile-node-ops {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
 }
-.mobile-node-actions .el-button {
+.mobile-node-ops .el-button {
   margin-left: 0 !important;
+  width: 100%;
+}
+.mobile-node-policies {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+}
+.mobile-policy-pill {
+  height: 28px;
+  padding: 0 4px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mobile-policy-pill:active {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #2563eb;
 }
 
 @keyframes fadeIn {

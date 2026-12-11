@@ -2,10 +2,7 @@
   <el-card class="two-factor-card">
     <template #header>
       <div class="row">
-        <div>
-          <h3 class="title">双重验证</h3>
-          <p class="sub">支持 Microsoft Authenticator、数盾等标准 TOTP 验证器</p>
-        </div>
+        <h3 class="title">双重验证<InfoTip content="支持 Microsoft Authenticator、数盾等标准 TOTP 验证器" /></h3>
         <el-button :loading="loading" @click="loadStatus">刷新</el-button>
       </div>
     </template>
@@ -105,6 +102,7 @@ import { ElMessage } from "element-plus";
 import { ApiClient, type TwoFactorSetup, type TwoFactorState } from "../lib/api";
 import { authState, refreshAuth } from "../lib/authStore";
 import { settingsState } from "../lib/settingsStore";
+import InfoTip from "./InfoTip.vue";
 
 const loading = ref(false);
 const setupLoading = ref(false);
@@ -209,14 +207,11 @@ onMounted(() => {
   gap: 12px;
 }
 .title {
+  display: inline-flex;
+  align-items: center;
   margin: 0;
   font-size: 18px;
   color: #0f172a;
-}
-.sub {
-  margin: 4px 0 0;
-  color: #64748b;
-  font-size: 13px;
 }
 .mb {
   margin-bottom: 12px;

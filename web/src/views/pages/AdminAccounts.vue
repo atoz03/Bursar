@@ -2,15 +2,12 @@
   <div class="admin-accounts-page">
     <section class="ops-page-hero">
       <div class="ops-hero-copy">
-        <span class="ops-eyebrow">ACCOUNT DIRECTORY</span>
         <div class="ops-title-row">
           <span class="ops-hero-icon"><el-icon><Connection /></el-icon></span>
-          <div>
-            <h1>平台账号映射</h1>
-            <p>管理平台账号与节点账号的关联、安全策略和资源限制。</p>
-          </div>
+          <h1>平台账号映射</h1>
         </div>
       </div>
+      <GlassTabs v-if="!isMobile" v-model="activeSection" class="ops-hero-tabs" :items="sectionTabs" @change="onSectionChange" />
       <div class="ops-hero-actions">
         <el-button :loading="loading" @click="reload">刷新</el-button>
         <el-button type="primary" @click="openCreateDialog">新增映射</el-button>
@@ -20,14 +17,7 @@
     <el-alert v-if="error" :title="error" type="error" show-icon closable @close="error = ''" />
     <el-alert v-if="success" :title="success" type="success" show-icon closable @close="success = ''" />
 
-    <el-card class="section-card workspace-nav-card">
-      <el-tabs v-model="activeSection" class="workspace-tabs" @tab-change="onSectionChange">
-        <el-tab-pane label="账号映射" name="mapping" />
-        <el-tab-pane label="绑定安全" name="security" />
-        <el-tab-pane label="资源限制" name="restricted" />
-        <el-tab-pane :label="pendingUnbindRequestCount > 0 ? `解绑记录 ${pendingUnbindRequestCount}` : '解绑记录'" name="unbind" />
-      </el-tabs>
-    </el-card>
+    <GlassTabs v-if="isMobile" v-model="activeSection" :items="sectionTabs" @change="onSectionChange" />
 
     <el-card v-if="activeSection === 'security'" class="section-card bind-policy-card">
       <template #header>
@@ -35,19 +25,13 @@
           <div class="section-title-wrap">
             <span class="section-icon tone-security"><el-icon><Clock /></el-icon></span>
             <span>绑定挑战临时窗口策略</span>
+            <InfoTip tone="warning" content="绑定验证期间会临时限制资源；验证失败后自动下线。" />
           </div>
           <el-button type="primary" size="small" :loading="bindPolicySaving" @click="saveBindPolicy">保存策略</el-button>
         </div>
       </template>
       <el-skeleton v-if="bindPolicyLoading" :rows="2" animated />
       <template v-else>
-        <el-alert
-          title="绑定验证期间会临时限制资源；验证失败后自动下线。"
-          type="warning"
-          :closable="false"
-          show-icon
-          class="mb"
-        />
         <el-form label-position="top">
           <el-row :gutter="12">
             <el-col :span="8">
@@ -198,18 +182,12 @@
           <div class="section-title-wrap">
             <span class="section-icon tone-security"><el-icon><Clock /></el-icon></span>
             <span>绑定冷却名单</span>
+            <InfoTip content="展示当前处于绑定冷却期的平台账号，可查看失败次数和剩余时间，并支持立即解冻。" />
           </div>
           <el-button size="small" :loading="bindCooldownsLoading" @click="reloadBindCooldowns">刷新名单</el-button>
         </div>
       </template>
-      <el-alert
-        title="展示当前处于绑定冷却期的平台账号，可查看失败次数和剩余时间，并支持立即解冻。"
-        type="info"
-        :closable="false"
-        show-icon
-        class="mb"
-      />
-      <el-table :data="bindCooldownRows" stripe size="small" max-height="280" empty-text="暂无处于冷却中的账号">
+      <el-table :data="cooldownPager.rows" stripe size="small" empty-text="暂无处于冷却中的账号">
         <el-table-column prop="billing_username" label="平台账号" min-width="170" />
         <el-table-column label="失败次数" width="100" align="center">
           <template #default="{ row }">
@@ -247,6 +225,7 @@
           </template>
         </el-table-column>
       </el-table>
+      <TablePager :pager="cooldownPager" />
     </el-card>
 
     <el-card v-if="activeSection === 'security'" class="section-card risk-card">
@@ -255,6 +234,7 @@
           <div class="section-title-wrap">
             <span class="section-icon tone-risk"><el-icon><WarningFilled /></el-icon></span>
             <span>异常换绑监测</span>
+            <InfoTip tone="warning" content="检测规则：同一“节点编号+节点账号”在监测窗口内换绑次数较多，或涉及多个平台账号时标记为风险。" />
             <el-badge :value="mappingRisks.length" :hidden="mappingRisks.length <= 0" type="danger" class="pending-count-badge" />
           </div>
           <div class="head-actions">
@@ -264,14 +244,7 @@
           </div>
         </div>
       </template>
-      <el-alert
-        title="检测规则：同一“节点编号+节点账号”在监测窗口内换绑次数较多，或涉及多个平台账号时标记为风险。"
-        type="warning"
-        :closable="false"
-        show-icon
-        class="mb"
-      />
-      <el-table :data="mappingRisks" stripe size="small" max-height="260" empty-text="暂无异常换绑账号">
+      <el-table :data="riskPager.rows" stripe size="small" empty-text="暂无异常换绑账号">
         <el-table-column label="风险" width="70">
           <template #default>
             <span class="risk-dot" />
@@ -331,6 +304,7 @@
           </template>
         </el-table-column>
       </el-table>
+      <TablePager :pager="riskPager" />
     </el-card>
 
     <el-card v-if="activeSection === 'mapping'" class="section-card mapping-query-card">
@@ -376,9 +350,9 @@
       </el-form>
       <div class="unready-overview">
         <div class="unready-overview-head">
-          <div>
-            <div class="unready-overview-title">全平台未就绪账号概览</div>
-            <div class="unready-overview-subtitle">统计所有尚未完成 UID/GID 对齐的节点映射，点击可查看平台账号、节点账号和状态明细。</div>
+          <div class="unready-overview-title">
+            <span>全平台未就绪账号概览</span>
+            <InfoTip content="统计所有尚未完成 UID/GID 对齐的节点映射，点击可查看平台账号、节点账号和状态明细。" />
           </div>
           <el-button size="small" :loading="accountReadinessLoading" @click="reloadAccountReadiness">刷新未就绪统计</el-button>
         </div>
@@ -405,16 +379,10 @@
           </div>
           <div class="head-actions">
             <el-tag type="info" effect="plain">共 {{ rows.length }} 条</el-tag>
-            <el-button v-if="mappingListNeedsCollapse" size="small" @click="mappingListExpanded = !mappingListExpanded">
-              {{ mappingListVisible ? "收起列表" : "展开列表" }}
-            </el-button>
           </div>
         </div>
       </template>
-      <div v-if="mappingListNeedsCollapse && !mappingListVisible" class="mapping-list-folded">
-        映射记录较多，列表默认折叠。点击“展开列表”查看全部 {{ rows.length }} 条映射。
-      </div>
-      <el-table max-height="var(--ops-table-max-height)" v-else :data="rows" stripe>
+      <el-table :data="mappingPager.rows" stripe>
         <el-table-column label="平台账号" width="190">
           <template #default="{ row }">
             <div class="map-user-cell">
@@ -441,6 +409,7 @@
           </template>
         </el-table-column>
       </el-table>
+      <TablePager :pager="mappingPager" />
     </el-card>
 
     <el-card v-if="activeSection === 'restricted'" class="section-card restricted-card">
@@ -449,18 +418,12 @@
           <div class="section-title-wrap">
             <span class="section-icon tone-note"><el-icon><WarningFilled /></el-icon></span>
             <span>受限名单</span>
+            <InfoTip tone="warning" content="该名单聚合展示 CPU 手动限制、内存手动限制、GPU 可见限制、SSH 黑名单。可在此查看受限类型并单项解除。" />
           </div>
           <el-button size="small" :loading="restrictedLoading" @click="reloadRestrictedRows">刷新名单</el-button>
         </div>
       </template>
-      <el-alert
-        title="该名单聚合展示 CPU 手动限制、内存手动限制、GPU 可见限制、SSH 黑名单。可在此查看受限类型并单项解除。"
-        type="warning"
-        :closable="false"
-        show-icon
-        class="mb"
-      />
-      <el-table :data="restrictedRows" stripe size="small" max-height="340" empty-text="暂无受限记录">
+      <el-table :data="restrictedPager.rows" stripe size="small" empty-text="暂无受限记录">
         <el-table-column prop="node_id" label="节点编号" width="120" />
         <el-table-column prop="local_username" label="节点账号" width="160" />
         <el-table-column label="平台账号" min-width="160">
@@ -564,6 +527,7 @@
           </template>
         </el-table-column>
       </el-table>
+      <TablePager :pager="restrictedPager" />
     </el-card>
 
     <el-card v-if="activeSection === 'unbind'" class="section-card unbind-records-card">
@@ -585,7 +549,7 @@
           </div>
         </div>
       </template>
-      <el-table :data="displayUnbindRecords" stripe size="small" max-height="280" empty-text="暂无解绑记录">
+      <el-table :data="unbindPager.rows" stripe size="small" empty-text="暂无解绑记录">
         <el-table-column prop="created_at" label="记录时间" min-width="170">
           <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
         </el-table-column>
@@ -648,6 +612,7 @@
           </template>
         </el-table-column>
       </el-table>
+      <TablePager :pager="unbindPager" />
     </el-card>
 
     <el-dialog v-model="unbindRejectHistoryVisible" title="解绑申请驳回历史" width="1050px" destroy-on-close>
@@ -879,7 +844,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
   type AdminUserNodeBindCooldownRow,
@@ -898,15 +863,20 @@ import { authState } from "../../lib/authStore";
 import { formatServerDateTime, toServerEpochMs } from "../../lib/time";
 import PlatformUserDetailDialog from "../../components/PlatformUserDetailDialog.vue";
 import { Clock, Connection, Document, InfoFilled, List, Search, WarningFilled } from "@element-plus/icons-vue";
+import InfoTip from "../../components/InfoTip.vue";
+import GlassTabs, { type GlassTabItem } from "../../components/GlassTabs.vue";
+import TablePager from "../../components/TablePager.vue";
+import { deviceState } from "../../lib/device";
+import { useClientPager } from "../../lib/pager";
 
+type AccountsSection = "mapping" | "security" | "restricted" | "unbind";
+const isMobile = computed(() => deviceState.isMobile);
 const loading = ref(false);
 const saving = ref(false);
 const error = ref("");
 const success = ref("");
-const activeSection = ref<"mapping" | "security" | "restricted" | "unbind">("mapping");
+const activeSection = ref<AccountsSection>("mapping");
 const rows = ref<UserNodeAccount[]>([]);
-const mappingListCollapseThreshold = 18;
-const mappingListExpanded = ref(false);
 const accountReadinessLoading = ref(false);
 const accountReadinessLoaded = ref(false);
 const accountReadinessRows = ref<UserNodeAccount[]>([]);
@@ -982,8 +952,6 @@ const nodeId = ref("");
 const localUsername = ref("");
 const billingOptions = ref<string[]>([]);
 const localUserOptions = ref<string[]>([]);
-const mappingListNeedsCollapse = computed(() => rows.value.length > mappingListCollapseThreshold);
-const mappingListVisible = computed(() => !mappingListNeedsCollapse.value || mappingListExpanded.value);
 const nodeOptions = ref<string[]>([]);
 const nodeGPUCountByID = ref<Record<string, number>>({});
 const platformUsers = ref<AdminUserDetail[]>([]);
@@ -1056,6 +1024,18 @@ const displayUnbindRecords = computed<UserNodeUnbindRecord[]>(() => {
     return Number(b.record_id || 0) - Number(a.record_id || 0);
   });
 });
+const mappingPager = useClientPager(() => rows.value);
+const cooldownPager = useClientPager(() => bindCooldownRows.value);
+const riskPager = useClientPager(() => mappingRisks.value);
+const restrictedPager = useClientPager(() => restrictedRows.value);
+const unbindPager = useClientPager(() => displayUnbindRecords.value);
+const sectionTabs = computed<GlassTabItem<AccountsSection>[]>(() => [
+  { key: "mapping", label: "账号映射" },
+  { key: "security", label: "绑定安全" },
+  { key: "restricted", label: "资源限制" },
+  { key: "unbind", label: "解绑记录", count: pendingUnbindRequestCount.value > 0 ? pendingUnbindRequestCount.value : null },
+]);
+watch([filterBilling, filterNodeID, filterLocalUsername], () => mappingPager.reset());
 
 const blacklistedPlatformUserSet = computed(() => {
   const set = new Set<string>();
@@ -2318,12 +2298,6 @@ init();
   background: #f7fbff;
   border-bottom: 1px solid var(--border-color);
 }
-.workspace-nav-card :deep(.el-card__body) {
-  padding: 0 16px;
-}
-.workspace-tabs :deep(.el-tabs__header) {
-  margin: 0;
-}
 
 .head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .head-actions { display: flex; gap: 8px; }
@@ -2369,13 +2343,6 @@ init();
   background: linear-gradient(135deg, #b91c1c, #ef4444);
   color: #fee2e2;
 }
-.mapping-list-folded {
-  padding: 14px 16px;
-  border: 1px dashed #cbd5e1;
-  border-radius: 14px;
-  background: linear-gradient(135deg, #f8fafc, #eff6ff);
-  color: var(--text-secondary);
-}
 .unready-overview {
   margin-top: 12px;
   padding: 14px 16px;
@@ -2391,14 +2358,11 @@ init();
   margin-bottom: 10px;
 }
 .unready-overview-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-weight: 700;
   color: #9a3412;
-}
-.unready-overview-subtitle {
-  margin-top: 4px;
-  font-size: 12px;
-  line-height: 1.5;
-  color: #78716c;
 }
 .unready-overview-actions {
   display: flex;

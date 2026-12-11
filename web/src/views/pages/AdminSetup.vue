@@ -3,8 +3,7 @@
     <div class="setup-head">
       <div>
         <div class="eyebrow">FIRST-RUN SETUP</div>
-        <h2>{{ form.platform.platform_name || "Bursar" }} 系统设置</h2>
-        <p>集中完成平台身份、注册规则、计费、邮件和容灾配置。启动密钥只做状态检查，不会回传到浏览器。</p>
+        <h2>{{ form.platform.platform_name || "Bursar" }} 系统设置<InfoTip content="集中完成平台身份、注册规则、计费、邮件和容灾配置。启动密钥只做状态检查，不会回传到浏览器。" /></h2>
       </div>
       <el-tag :type="form.platform.setup_completed ? 'success' : 'warning'">
         {{ form.platform.setup_completed ? "已完成" : "待完成" }}
@@ -32,13 +31,16 @@
       <section v-show="step === 0" class="step-panel">
         <div class="section-title">
           <h3>平台与注册</h3>
-          <p>这些内容会替代旧项目中的机构名称、固定邮箱和 SSH 域名。</p>
         </div>
         <el-form label-position="top" :model="form.platform">
           <el-form-item label="平台名称" required>
             <el-input v-model="form.platform.platform_name" maxlength="80" show-word-limit placeholder="例如：Bursar" />
           </el-form-item>
-          <el-form-item label="允许注册的邮箱域名">
+          <el-form-item>
+            <template #label>
+              <span>允许注册的邮箱域名</span>
+              <InfoTip content="只填域名，不要带 @。适合学校或公司内部部署；公开部署可留空。" />
+            </template>
             <el-select
               v-model="form.platform.registration_allowed_email_domains"
               multiple
@@ -48,19 +50,20 @@
               style="width: 100%"
               placeholder="留空表示允许任意有效邮箱；输入 example.org 后回车"
             />
-            <div class="hint">只填域名，不要带 @。适合学校或公司内部部署；公开部署可留空。</div>
           </el-form-item>
-          <el-form-item label="统一 SSH 入口">
+          <el-form-item>
+            <template #label>
+              <span>统一 SSH 入口</span>
+              <InfoTip content="用于管理员开通节点账号时预填 SSH 主机，不包含协议、用户名和端口。" />
+            </template>
             <el-input v-model="form.platform.provision_ssh_host" placeholder="例如：gpu.example.org；没有统一入口可留空" />
-            <div class="hint">用于管理员开通节点账号时预填 SSH 主机，不包含协议、用户名和端口。</div>
           </el-form-item>
         </el-form>
       </section>
 
       <section v-show="step === 1" class="step-panel">
         <div class="section-title">
-          <h3>资源价格与用户准则</h3>
-          <p>价格单位沿用系统现有定义：每分钟扣减积分。节点也可在接入后单独覆盖价格。</p>
+          <h3>资源价格与用户准则<InfoTip content="价格单位沿用系统现有定义：每分钟扣减积分。节点也可在接入后单独覆盖价格。" /></h3>
         </div>
         <el-table :data="form.prices" border size="small" class="price-table">
           <el-table-column label="资源型号" min-width="220">
@@ -88,8 +91,7 @@
       <section v-show="step === 2" class="step-panel">
         <div class="section-title with-switch">
           <div>
-            <h3>邮件通知</h3>
-            <p>注册验证、密码找回和管理员通知依赖 SMTP；暂不使用时可以关闭并跳过。</p>
+            <h3>邮件通知<InfoTip content="注册验证、密码找回和管理员通知依赖 SMTP；暂不使用时可以关闭并跳过。" /></h3>
           </div>
           <el-switch v-model="form.mail.enabled" active-text="启用" inactive-text="关闭" />
         </div>
@@ -116,8 +118,7 @@
       <section v-show="step === 3" class="step-panel">
         <div class="section-title with-switch">
           <div>
-            <h3>容灾同步</h3>
-            <p>单控制器部署请保持关闭；主备部署时再填写真实的对端连接信息。</p>
+            <h3>容灾同步<InfoTip content="单控制器部署请保持关闭；主备部署时再填写真实的对端连接信息。" /></h3>
           </div>
           <el-switch v-model="form.ha.enabled" active-text="启用" inactive-text="关闭" />
         </div>
@@ -168,6 +169,7 @@ import { CircleCheck, WarningFilled } from "@element-plus/icons-vue";
 import { ElMessage } from "element-plus";
 import { ApiClient, type AdminSetupState, type HASyncConfig, type PlatformSettings, type SetupMailSettings, type SetupStartupCheck } from "../../lib/api";
 import { authState, refreshAuth } from "../../lib/authStore";
+import InfoTip from "../../components/InfoTip.vue";
 import { settingsState } from "../../lib/settingsStore";
 
 type PriceDraft = { Model: string; Price: number };
@@ -322,17 +324,15 @@ onMounted(load);
 <style scoped>
 .setup-page { max-width: 1120px; margin: 0 auto; padding: 24px; }
 .setup-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; margin-bottom: 18px; }
-.setup-head h2 { margin: 5px 0 8px; font-size: 30px; color: #0f172a; }
-.setup-head p, .section-title p { margin: 0; color: #64748b; line-height: 1.7; }
+.setup-head h2 { display: inline-flex; align-items: center; gap: 8px; margin: 5px 0 0; font-size: 30px; color: #0f172a; }
 .eyebrow { color: #2563eb; font-size: 12px; font-weight: 800; letter-spacing: .14em; }
 .mb { margin-bottom: 16px; }
 .setup-card { border-radius: 18px; }
 .steps { margin: 8px 0 32px; }
 .step-panel { min-height: 430px; padding: 4px 28px 24px; }
 .section-title { margin-bottom: 22px; }
-.section-title h3 { margin: 0 0 6px; font-size: 22px; color: #172033; }
+.section-title h3 { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 22px; color: #172033; }
 .with-switch { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; }
-.hint { margin-top: 7px; color: #7c8aa0; font-size: 13px; }
 .price-table { margin-bottom: 12px; }
 .add-price { margin-bottom: 24px; }
 .guideline-field { margin-top: 6px; }

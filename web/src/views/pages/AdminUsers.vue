@@ -1,16 +1,30 @@
 <template>
+  <div class="users-page">
+  <input ref="importInputRef" type="file" accept=".csv,text/csv" style="display: none" @change="onImportCSVChange" />
+
+  <section v-if="!isMobile" class="ops-page-hero">
+    <div class="ops-hero-copy">
+      <div class="ops-title-row">
+        <span class="ops-hero-icon"><el-icon><UserFilled /></el-icon></span>
+        <h1>平台用户管理</h1>
+      </div>
+    </div>
+    <GlassTabs v-model="activeTab" class="ops-hero-tabs" :items="userTabs" />
+    <div class="ops-hero-actions">
+      <el-button :loading="exportLoading" @click="exportUsersCSV">导出 CSV</el-button>
+      <el-button :loading="importLoading" @click="triggerImportCSV">导入 CSV</el-button>
+      <el-button :loading="loading" type="primary" @click="reload">刷新</el-button>
+    </div>
+  </section>
+
   <el-card>
-    <template #header>
+    <template v-if="isMobile" #header>
       <div class="row">
         <div class="section-title-wrap">
           <span class="section-icon"><el-icon><UserFilled /></el-icon></span>
-          <div>
           <div class="title">平台用户管理</div>
-          <div class="sub">平台账号资料、状态控制、删除恢复、重复身份排查与 CSV 备份恢复</div>
-          </div>
         </div>
         <div class="row">
-          <input ref="importInputRef" type="file" accept=".csv,text/csv" style="display: none" @change="onImportCSVChange" />
           <el-button :loading="exportLoading" @click="exportUsersCSV">导出 CSV</el-button>
           <el-button :loading="importLoading" @click="triggerImportCSV">导入 CSV</el-button>
           <el-button :loading="loading" type="primary" @click="reload">刷新</el-button>
@@ -23,26 +37,26 @@
       <el-alert v-if="success" :title="success" type="success" show-icon />
 
       <nav v-if="isMobile" class="mobile-seg-tabs">
-        <button type="button" class="mobile-seg-tab" :class="{ active: activeMobileTab === 'users' }" @click="activeMobileTab = 'users'">
+        <button type="button" class="mobile-seg-tab" :class="{ active: activeTab === 'users' }" @click="activeTab = 'users'">
           <span>平台账号</span><em>{{ filteredRows.length }}</em>
         </button>
-        <button type="button" class="mobile-seg-tab" :class="{ active: activeMobileTab === 'deleted' }" @click="activeMobileTab = 'deleted'">
+        <button type="button" class="mobile-seg-tab" :class="{ active: activeTab === 'deleted' }" @click="activeTab = 'deleted'">
           <span>已删除</span><em>{{ deletedRows.length }}</em>
         </button>
-        <button type="button" class="mobile-seg-tab" :class="{ active: activeMobileTab === 'due' }" @click="activeMobileTab = 'due'">
+        <button type="button" class="mobile-seg-tab" :class="{ active: activeTab === 'due' }" @click="activeTab = 'due'">
           <span>毕业提醒</span><em>{{ dueRows.length }}</em>
         </button>
       </nav>
 
-      <template v-if="!isMobile || activeMobileTab === 'users'">
-      <div class="section-title-wrap">
+      <template v-if="activeTab === 'users'">
+      <div v-if="isMobile" class="section-title-wrap">
         <span class="section-icon tone-list"><el-icon><List /></el-icon></span>
         <div>
           <div class="title">
             平台账号列表
             <el-tag size="small" type="info" style="margin-left: 8px">当前注册 {{ registeredCount }} 人</el-tag>
+            <InfoTip content="筛选排序说明：未筛选时管理员始终置顶；输入筛选条件后，管理员不参与条件筛选。排序仅作用于当前匹配结果。" />
           </div>
-          <div class="sub">集中查看用户状态、身份冲突与账号操作。</div>
         </div>
       </div>
       <el-form inline>
@@ -63,14 +77,11 @@
         <el-form-item label="平台账号查询">
           <el-input v-model="keyword" :placeholder="keywordPlaceholder" clearable />
         </el-form-item>
+        <el-form-item v-if="!isMobile" class="toolbar-meta">
+          <el-tag type="info" effect="plain">当前注册 {{ registeredCount }} 人</el-tag>
+          <InfoTip content="筛选排序说明：未筛选时管理员始终置顶；输入筛选条件后，管理员不参与条件筛选。排序仅作用于当前匹配结果。" />
+        </el-form-item>
       </el-form>
-      <el-alert
-        title="筛选排序说明：未筛选时管理员始终置顶；输入筛选条件后，管理员不参与条件筛选。排序仅作用于当前匹配结果。"
-        type="info"
-        :closable="false"
-        show-icon
-        class="mb"
-      />
 
       <template v-if="isMobile">
         <div v-if="pagedMobileUsers.length === 0" class="mobile-empty-box">暂无数据</div>
@@ -115,7 +126,8 @@
         </div>
       </template>
 
-      <el-table v-else :data="filteredRows" stripe max-height="var(--ops-table-max-height)" empty-text="暂无数据" @sort-change="onAdminUserSortChange">
+      <template v-else>
+      <el-table :data="usersPager.rows" stripe empty-text="暂无数据" @sort-change="onAdminUserSortChange">
         <el-table-column type="expand">
           <template #default="{ row }">
             <div class="expand-wrap">
@@ -199,17 +211,15 @@
           </template>
         </el-table-column>
       </el-table>
+      <TablePager :pager="usersPager" />
+      </template>
       </template>
 
-      <template v-if="!isMobile || activeMobileTab === 'deleted'">
-      <el-divider v-if="!isMobile" />
-      <div class="row">
+      <template v-if="activeTab === 'deleted'">
+      <div v-if="isMobile" class="row">
         <div class="section-title-wrap">
           <span class="section-icon tone-delete"><el-icon><Delete /></el-icon></span>
-          <div>
-          <div class="title">已删除账号</div>
-          <div class="sub">恢复时会校验当前已注册与待审核注册申请，冲突会明确提示。</div>
-          </div>
+          <div class="title">已删除账号<InfoTip content="恢复时会校验当前已注册与待审核注册申请，冲突会明确提示。" /></div>
         </div>
       </div>
       <template v-if="isMobile">
@@ -242,7 +252,8 @@
           />
         </div>
       </template>
-      <el-table v-else :data="deletedRows" stripe height="280" empty-text="暂无数据">
+      <template v-else>
+      <el-table :data="deletedPager.rows" stripe empty-text="暂无数据">
         <el-table-column prop="deleted_id" label="删除ID" width="90" />
         <el-table-column prop="username" label="平台账号" width="150" />
         <el-table-column label="平台UID" width="110">
@@ -260,22 +271,23 @@
           <template #default="{ row }">{{ fmtUIDRelease(row) }}</template>
         </el-table-column>
         <el-table-column label="操作" width="150" fixed="right">
+          <template #header>
+            <span class="th-with-tip">操作<InfoTip content="恢复时会校验当前已注册与待审核注册申请，冲突会明确提示。" placement="bottom-end" /></span>
+          </template>
           <template #default="{ row }">
             <el-button size="small" type="primary" @click="restoreUser(row)">恢复</el-button>
           </template>
         </el-table-column>
       </el-table>
+      <TablePager :pager="deletedPager" />
+      </template>
       </template>
 
-      <template v-if="!isMobile || activeMobileTab === 'due'">
-      <el-divider v-if="!isMobile" />
-      <div class="row">
-        <div class="section-title-wrap">
+      <template v-if="activeTab === 'due'">
+      <div class="row due-toolbar">
+        <div v-if="isMobile" class="section-title-wrap">
           <span class="section-icon tone-remind"><el-icon><Bell /></el-icon></span>
-          <div>
-          <div class="title">毕业到期提醒</div>
-          <div class="sub">查询已达到预计毕业时间的用户，可单发或批量发送备份提醒邮件。</div>
-          </div>
+          <div class="title">毕业到期提醒<InfoTip content="查询已达到预计毕业时间的用户，可单发或批量发送备份提醒邮件。" /></div>
         </div>
         <div class="row">
           <el-button :loading="dueLoading" @click="loadGraduationDueUsers">查询毕业到期用户</el-button>
@@ -286,6 +298,7 @@
             <el-icon><Check /></el-icon>
             <span style="margin-left: 4px">勾选删除账号</span>
           </el-button>
+          <InfoTip v-if="!isMobile" content="查询已达到预计毕业时间的用户，可单发或批量发送备份提醒邮件。" />
         </div>
       </div>
       <template v-if="isMobile">
@@ -320,7 +333,8 @@
           />
         </div>
       </template>
-      <el-table v-else :data="dueRows" stripe height="320" @selection-change="onDueSelectionChange" empty-text="暂无数据">
+      <template v-else>
+      <el-table :data="duePager.rows" stripe empty-text="暂无数据" @selection-change="onDueSelectionChange">
         <el-table-column type="selection" width="48" />
         <el-table-column prop="username" label="用户名" width="140">
           <template #default="{ row }">
@@ -347,6 +361,8 @@
           </template>
         </el-table-column>
       </el-table>
+      <TablePager :pager="duePager" />
+      </template>
       </template>
     </div>
 
@@ -517,10 +533,11 @@
       </template>
     </el-dialog>
   </el-card>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { ApiClient, type AdminUserDetail, type DeletedUserAccount, type GraduationDueUser, type UserNodeAccount, type UserNodeUnbindRecord, type UserProfile } from "../../lib/api";
 import { settingsState } from "../../lib/settingsStore";
@@ -528,11 +545,16 @@ import { authState } from "../../lib/authStore";
 import { useRouter } from "vue-router";
 import { formatServerDateTime } from "../../lib/time";
 import { Bell, Check, Connection, Delete, List, UserFilled, WarningFilled } from "@element-plus/icons-vue";
+import InfoTip from "../../components/InfoTip.vue";
+import GlassTabs, { type GlassTabItem } from "../../components/GlassTabs.vue";
+import TablePager from "../../components/TablePager.vue";
 import { deviceState } from "../../lib/device";
+import { useClientPager } from "../../lib/pager";
 
+type UsersTab = "users" | "deleted" | "due";
 const MOBILE_PAGE_SIZE = 15;
 const isMobile = computed(() => deviceState.isMobile);
-const activeMobileTab = ref<"users" | "deleted" | "due">("users");
+const activeTab = ref<UsersTab>("users");
 const mobileUserPage = ref(1);
 const mobileDeletedPage = ref(1);
 const mobileDuePage = ref(1);
@@ -638,6 +660,15 @@ const duplicateDeletedRows = ref<DeletedUserAccount[]>([]);
 type GraduationDueView = GraduationDueUser & { send_success?: boolean; send_error?: string };
 const dueRows = ref<GraduationDueView[]>([]);
 const selectedDueRows = ref<GraduationDueView[]>([]);
+const usersPager = useClientPager(() => filteredRows.value);
+const deletedPager = useClientPager(() => deletedRows.value);
+const duePager = useClientPager(() => dueRows.value);
+const userTabs = computed<GlassTabItem<UsersTab>[]>(() => [
+  { key: "users", label: "平台账号", count: filteredRows.value.length },
+  { key: "deleted", label: "已删除", count: deletedRows.value.length },
+  { key: "due", label: "毕业提醒", count: dueRows.value.length },
+]);
+watch([keyword, keywordField, userSortKey, userSortOrder], () => usersPager.reset());
 
 function client() {
   return new ApiClient(settingsState.baseUrl, { csrfToken: authState.csrfToken });
@@ -1456,11 +1487,28 @@ reload();
 </script>
 
 <style scoped>
+.users-page {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
 .row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+.toolbar-meta :deep(.el-form-item__content) {
+  gap: 6px;
+}
+.th-with-tip {
+  display: inline-flex;
+  align-items: center;
+}
+.due-toolbar .row {
+  flex-wrap: wrap;
+  justify-content: flex-start;
 }
 .content-stack {
   width: 100%;
@@ -1523,11 +1571,6 @@ reload();
 }
 .mt10 {
   margin-top: 10px;
-}
-.sub {
-  margin-top: 4px;
-  font-size: 12px;
-  color: #6b7280;
 }
 .expand-wrap {
   padding: 8px 12px;

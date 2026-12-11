@@ -30,17 +30,14 @@
         <el-col :span="12"><el-form-item label="发件邮箱 *" required><el-input v-model="form.from_email" placeholder="建议与 SMTP 用户名一致" /></el-form-item></el-col>
         <el-col :span="12"><el-form-item label="发件人名称 *" required><el-input v-model="form.from_name" /></el-form-item></el-col>
       </el-row>
-      <el-form-item label="积分预警邮件阈值">
+      <el-form-item>
+        <template #label>
+          <span>积分预警邮件阈值</span>
+          <InfoTip content="邮件提醒按通用积分 + 结转积分计算，不包含节点专属积分；需要先正确配置 SMTP。" />
+        </template>
         <el-input-number v-model="form.points_warning_email_threshold" :min="0" :step="1" :precision="2" style="width: 220px" />
         <span class="field-hint">余额从阈值以上降到该值（含）以下时发送一次；填 0 关闭。默认 100。</span>
       </el-form-item>
-      <el-alert
-        title="邮件提醒按通用积分 + 结转积分计算，不包含节点专属积分；需要先正确配置 SMTP。"
-        type="info"
-        :closable="false"
-        show-icon
-        style="margin-bottom: 12px"
-      />
     </el-form>
 
     <el-button type="primary" :loading="saving" @click="save">保存设置</el-button>
@@ -136,6 +133,7 @@ import { ApiClient, type AdminUserDetail } from "../../lib/api";
 import { settingsState } from "../../lib/settingsStore";
 import { authState } from "../../lib/authStore";
 import { Bell, Message } from "@element-plus/icons-vue";
+import InfoTip from "../../components/InfoTip.vue";
 
 const saving = ref(false);
 const testing = ref(false);

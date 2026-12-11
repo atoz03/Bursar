@@ -4,20 +4,13 @@
       <div class="row">
         <div class="section-title-wrap">
           <span class="section-icon"><el-icon><Bell /></el-icon></span>
-          <div><div class="title">公告管理</div><div class="sub">发布后用户“公告与用户准则”页面可见</div></div>
+          <div class="title">公告管理 <InfoTip :items="['支持 Markdown + LaTeX：行内公式用 $...$，块级公式用 $$...$$；下方预览可直接查看效果。', '发布后用户“公告与用户准则”页面可见']" :width="340" /></div>
         </div>
         <el-button type="primary" :loading="loading" @click="reload">刷新</el-button>
       </div>
     </template>
 
     <el-alert v-if="error" :title="error" type="error" show-icon class="mb" />
-    <el-alert
-      title="支持 Markdown + LaTeX：行内公式用 $...$，块级公式用 $$...$$；下方预览可直接查看效果。"
-      type="info"
-      :closable="false"
-      show-icon
-      class="mb"
-    />
 
     <el-form label-position="top">
       <el-form-item label="标题"><el-input v-model="title" /></el-form-item>
@@ -50,7 +43,7 @@
       <div class="md-body" v-html="renderMarkdown(content)" />
     </el-card>
 
-    <el-table max-height="var(--ops-table-max-height)" :data="rows" stripe>
+    <el-table :data="rowsPager.rows" stripe>
       <el-table-column prop="announcement_id" label="ID" width="80" />
       <el-table-column prop="title" label="标题" width="220" />
       <el-table-column prop="pinned" label="置顶" width="80">
@@ -78,23 +71,28 @@
         </template>
       </el-table-column>
     </el-table>
+    <TablePager :pager="rowsPager" />
   </el-card>
 </template>
 
 <script setup lang="ts">
 import { ref } from "vue";
+import TablePager from "../../components/TablePager.vue";
+import { useClientPager } from "../../lib/pager";
 import { genFileId, type UploadProps, type UploadRawFile, type UploadUserFile } from "element-plus";
 import { ApiClient, type Announcement } from "../../lib/api";
 import { settingsState } from "../../lib/settingsStore";
 import { authState } from "../../lib/authStore";
 import { renderMarkdown } from "../../lib/markdown";
 import { Bell, Document, Download, UploadFilled } from "@element-plus/icons-vue";
+import InfoTip from "../../components/InfoTip.vue";
 import { formatServerDateTime } from "../../lib/time";
 
 const loading = ref(false);
 const publishing = ref(false);
 const error = ref("");
 const rows = ref<Announcement[]>([]);
+const rowsPager = useClientPager(() => rows.value);
 const title = ref("");
 const content = ref("");
 const pinned = ref(false);
@@ -188,7 +186,6 @@ reload();
 }
 .section-inline-title { display: inline-flex; align-items: center; gap: 8px; }
 .title { font-weight: 700; }
-.sub { color:#64748b; font-size:12px; }
 .mb { margin-bottom: 12px; }
 .preview-card { margin-bottom: 12px; }
 .upload-tip, .muted { color: #64748b; font-size: 12px; }

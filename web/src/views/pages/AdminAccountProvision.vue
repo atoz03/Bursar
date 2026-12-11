@@ -2,13 +2,9 @@
   <div class="admin-account-provision-page">
     <section class="ops-page-hero">
       <div class="ops-hero-copy">
-        <span class="ops-eyebrow">ACCOUNT PROVISIONING</span>
         <div class="ops-title-row">
           <span class="ops-hero-icon"><el-icon><Key /></el-icon></span>
-          <div>
-            <h1>账号开通</h1>
-            <p>处理节点账号申请、密钥下发和开通结果。</p>
-          </div>
+          <h1>账号开通</h1>
         </div>
       </div>
       <div class="ops-hero-actions">
@@ -257,7 +253,7 @@
           </div>
         </div>
       </template>
-      <el-table :data="openRequests" stripe size="small" max-height="420">
+      <el-table :data="openRequestsPager.rows" stripe size="small">
         <el-table-column type="expand" width="44">
           <template #default="{ row }">
             <el-descriptions v-if="findApplicant(row.billing_username)" :column="3" border size="small" class="note-user-detail">
@@ -359,14 +355,14 @@
           </template>
         </el-table-column>
       </el-table>
+      <TablePager :pager="openRequestsPager" />
     </el-card>
 
     <el-drawer v-model="provisionHistoryVisible" title="开通历史" size="72%" destroy-on-close class="glass-drawer">
       <div class="drawer-toolbar">
-        <span class="mini">仅在打开时加载，不影响开通页面速度。</span>
         <el-button size="small" :loading="provisionLogsLoading" @click="reloadProvisionLogs">刷新</el-button>
       </div>
-      <el-table v-loading="provisionLogsLoading" :data="provisionLogs" stripe size="small" max-height="var(--ops-table-max-height)" empty-text="暂无开通记录">
+      <el-table v-loading="provisionLogsLoading" :data="provisionLogsPager.rows" stripe size="small" empty-text="暂无开通记录">
         <el-table-column label="开通时间" min-width="172" align="left" header-align="left">
           <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
         </el-table-column>
@@ -382,6 +378,7 @@
         </el-table-column>
         <el-table-column prop="mail_error" label="失败原因" min-width="220" align="left" header-align="left" />
       </el-table>
+      <TablePager :pager="provisionLogsPager" />
     </el-drawer>
 
     <el-dialog v-model="openRejectHistoryVisible" title="开通申请驳回历史" width="1050px" destroy-on-close>
@@ -470,7 +467,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
   ApiClient,
@@ -487,6 +484,8 @@ import { authState } from "../../lib/authStore";
 import { formatServerDateTime, toServerEpochMs } from "../../lib/time";
 import { writeClipboardText } from "../../lib/clipboard";
 import PlatformUserDetailDialog from "../../components/PlatformUserDetailDialog.vue";
+import TablePager from "../../components/TablePager.vue";
+import { useClientPager } from "../../lib/pager";
 import { Document, Key, Monitor, UserFilled } from "@element-plus/icons-vue";
 
 const pageLoading = ref(false);
@@ -515,11 +514,14 @@ const provisionLogsLoading = ref(false);
 const provisionLogs = ref<AdminAccountProvisionLog[]>([]);
 const openRequestsLoading = ref(false);
 const openRequests = ref<UserRequest[]>([]);
+const openRequestsPager = useClientPager(() => openRequests.value);
+const provisionLogsPager = useClientPager(() => provisionLogs.value);
 const allOpenRequests = ref<UserRequest[]>([]);
 const openRejectHistoryVisible = ref(false);
 const openRejectHistoryLoading = ref(false);
 const openRejectHistoryRows = ref<UserRequest[]>([]);
 const openRequestStatus = ref<"pending" | "approved" | "rejected" | "">("pending");
+watch(openRequestStatus, () => openRequestsPager.reset());
 const openRequestActionLoadingId = ref(0);
 const pendingOpenRequests = ref<UserRequest[]>([]);
 const provisionUserLoading = ref(false);
@@ -1449,7 +1451,7 @@ reloadAll();
   font-weight: 600;
 }
 
-.drawer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.drawer-toolbar { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-bottom: 14px; }
 
 .section-icon {
   display: inline-flex;

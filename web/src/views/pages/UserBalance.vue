@@ -9,7 +9,6 @@
                 <span>我的积分</span>
               </el-badge>
             </h2>
-            <p class="user-fun-head-sub">登录态自动识别平台账号，积分与状态实时展示</p>
           </div>
           <el-space>
             <el-button :loading="loading" type="primary" @click="query">刷新</el-button>
@@ -133,7 +132,8 @@
             <div v-if="row.reason" class="mobile-record-reason">{{ row.reason }}</div>
           </div>
         </div>
-        <el-table v-else :data="pointsRecords" stripe size="small" max-height="280">
+        <template v-else>
+        <el-table :data="recordsPager.rows" stripe size="small">
           <el-table-column label="时间" width="180">
             <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
           </el-table-column>
@@ -151,6 +151,8 @@
             <template #default="{ row }">{{ row.reason || "-" }}</template>
           </el-table-column>
         </el-table>
+        <TablePager :pager="recordsPager" />
+        </template>
       </el-card>
 
       <el-descriptions v-if="resp" :column="isMobile ? 1 : 2" border>
@@ -174,7 +176,7 @@
       </el-descriptions>
       <el-card v-if="exclusiveRows.length > 0" style="margin-top: 12px">
         <template #header><b>节点专属积分明细</b></template>
-        <el-table :data="exclusiveRows" stripe size="small" max-height="260">
+        <el-table :data="exclusiveRows" stripe size="small">
           <el-table-column prop="node_id" label="节点编号" width="140" />
           <el-table-column label="专属积分余额" width="160">
             <template #default="{ row }">{{ fmt2(row.balance) }}</template>
@@ -191,6 +193,8 @@
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import TablePager from "../../components/TablePager.vue";
+import { useClientPager } from "../../lib/pager";
 import { ApiClient, type BalanceResp, type PointsOperationRecord } from "../../lib/api";
 import { settingsState } from "../../lib/settingsStore";
 import { useRouter } from "vue-router";
@@ -205,6 +209,7 @@ const error = ref("");
 const resp = ref<BalanceResp | null>(null);
 const accountCount = ref(0);
 const pointsRecords = ref<PointsOperationRecord[]>([]);
+const recordsPager = useClientPager(() => pointsRecords.value, { size: 10 });
 const pointsUnreadCount = ref(0);
 const pointsUnreadAmount = ref(0);
 const pointsLatestRechargeID = ref(0);

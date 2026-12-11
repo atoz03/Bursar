@@ -4,10 +4,7 @@
       <div class="head">
         <div class="section-title-wrap">
           <span class="section-icon"><el-icon><Document /></el-icon></span>
-          <div>
           <div class="title">管理员记事本</div>
-          <div class="sub">按日期记录、查看和修改管理事项</div>
-          </div>
         </div>
         <div class="row">
           <el-button :loading="loading" @click="loadNotes">刷新</el-button>
@@ -32,7 +29,7 @@
       </el-form-item>
     </el-form>
 
-    <el-table :data="rows" stripe max-height="var(--ops-table-max-height)" empty-text="暂无记事">
+    <el-table :data="rowsPager.rows" stripe empty-text="暂无记事">
       <el-table-column prop="note_date" label="日期" width="130" />
       <el-table-column prop="title" label="标题" min-width="180" />
       <el-table-column prop="content" label="内容" min-width="360" show-overflow-tooltip />
@@ -47,6 +44,7 @@
         </template>
       </el-table-column>
     </el-table>
+    <TablePager :pager="rowsPager" />
 
     <el-dialog v-model="editVisible" :title="editMode === 'create' ? '新增记事' : '编辑记事'" width="680px" destroy-on-close>
       <el-form label-width="84px">
@@ -72,6 +70,8 @@
 
 <script setup lang="ts">
 import { onMounted, reactive, ref } from "vue";
+import TablePager from "../../components/TablePager.vue";
+import { useClientPager } from "../../lib/pager";
 import { ElMessageBox } from "element-plus";
 import { ApiClient, type AdminNote } from "../../lib/api";
 import { settingsState } from "../../lib/settingsStore";
@@ -84,6 +84,7 @@ const saving = ref(false);
 const error = ref("");
 const success = ref("");
 const rows = ref<AdminNote[]>([]);
+const rowsPager = useClientPager(() => rows.value);
 const fromDate = ref("");
 const toDate = ref("");
 const editVisible = ref(false);
@@ -228,6 +229,5 @@ onMounted(() => {
   background: linear-gradient(135deg, #1d4ed8, #2563eb);
 }
 .title { font-weight: 700; }
-.sub { margin-top: 4px; color: #64748b; font-size: 12px; }
 .mb { margin-bottom: 12px; }
 </style>

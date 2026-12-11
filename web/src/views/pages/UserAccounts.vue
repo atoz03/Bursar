@@ -8,7 +8,6 @@
               <span>我的节点账号映射</span>
               <span v-if="headerNeedAttention" class="menu-red-dot" aria-label="账号已开通提醒" />
             </h2>
-            <p class="user-fun-head-sub">按步骤完成映射即可开始正常使用节点。</p>
           </div>
           <el-button :loading="loading" type="primary" @click="reload">刷新</el-button>
         </div>
@@ -51,7 +50,7 @@
           show-icon
           class="mb"
         />
-        <el-table :data="provisionMessages" stripe size="small" max-height="260">
+        <el-table :data="provisionMessagesPager.rows" stripe size="small">
           <el-table-column prop="created_at" label="开通时间" min-width="170" :formatter="tableTimeFormatter" />
           <el-table-column prop="node_id" label="节点编号" width="120" />
           <el-table-column prop="local_username" label="节点账号" width="140" />
@@ -84,6 +83,7 @@
             </template>
           </el-table-column>
         </el-table>
+        <TablePager :pager="provisionMessagesPager" />
       </el-card>
       <el-tabs v-model="accountMode" class="account-tabs">
         <el-tab-pane label="绑定已有节点账号" name="existing">
@@ -151,7 +151,7 @@
               show-icon
               class="mb"
             />
-            <el-table max-height="var(--ops-table-max-height)" :data="rows" stripe class="table" empty-text="暂无已绑定节点账号">
+            <el-table :data="rows" stripe class="table" empty-text="暂无已绑定节点账号">
               <el-table-column prop="node_id" label="节点编号" width="160" />
               <el-table-column prop="local_username" label="节点账号" width="200" />
               <el-table-column prop="billing_username" label="平台账号" width="180" />
@@ -214,7 +214,7 @@
             </p>
             <p class="quota-tip-line quota-tip-subline">关键数据请及时备份到本地，避免误删或覆盖。</p>
           </div>
-          <el-table max-height="var(--ops-table-max-height)" :data="mappedNodeInfos" stripe size="small">
+          <el-table :data="mappedNodeInfos" stripe size="small">
             <el-table-column prop="node_id" label="节点编号" width="120" />
             <el-table-column prop="local_username" label="节点账号" width="150" />
             <el-table-column label="配额分区" width="110">
@@ -333,7 +333,7 @@
               <strong>我的开通申请记录</strong>
               <span class="mini">管理员处理结果会显示在这里。</span>
             </div>
-            <el-table :data="userOpenRequests" stripe size="small" max-height="260" empty-text="暂无开通申请">
+            <el-table :data="openRequestsPager.rows" stripe size="small" empty-text="暂无开通申请">
             <el-table-column prop="request_id" label="ID" width="80" />
             <el-table-column label="分配节点" width="120">
               <template #default="{ row }">{{ (row.node_id || "").trim() || "-" }}</template>
@@ -348,6 +348,7 @@
             </el-table-column>
             <el-table-column prop="created_at" label="提交时间" min-width="170" :formatter="tableTimeFormatter" />
           </el-table>
+          <TablePager :pager="openRequestsPager" />
           </div>
         </el-tab-pane>
       </el-tabs>
@@ -361,6 +362,8 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import TablePager from "../../components/TablePager.vue";
+import { useClientPager } from "../../lib/pager";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { useRoute, useRouter } from "vue-router";
 import {
@@ -391,6 +394,8 @@ const bindCooldown = ref<UserNodeBindCooldown | null>(null);
 const provisionMessages = ref<UserProvisionMessage[]>([]);
 const userRequests = ref<UserRequest[]>([]);
 const userOpenRequests = ref<UserRequest[]>([]);
+const provisionMessagesPager = useClientPager(() => provisionMessages.value);
+const openRequestsPager = useClientPager(() => userOpenRequests.value);
 const nodeId = ref("");
 const localUsername = ref("");
 const nowTick = ref(Date.now());

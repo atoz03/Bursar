@@ -2,13 +2,9 @@
   <div class="board-wrap">
     <section class="ops-page-hero board-hero">
       <div class="ops-hero-copy">
-        <span class="ops-eyebrow">OPERATIONS OVERVIEW</span>
         <div class="ops-title-row">
           <span class="ops-hero-icon"><el-icon><DataBoard /></el-icon></span>
-          <div>
-            <h1>运营看板</h1>
-            <p>统一查看活跃用户、进程采样时长、积分消耗与积分变动。</p>
-          </div>
+          <h1>运营看板</h1>
         </div>
       </div>
       <div class="ops-hero-actions">
@@ -54,32 +50,25 @@
       <article class="ops-metric-card metric-compact ops-tone-green">
         <span>活跃用户</span>
         <strong>{{ activeUserCount }}<small> / {{ userRows.length }} 人</small></strong>
-        <small>区间内存在进程采样</small>
       </article>
       <article class="ops-metric-card metric-compact ops-tone-amber">
         <span>积分消耗</span>
         <strong>{{ fmt2(totalCost) }}</strong>
-        <small>区间累计计算资源扣费</small>
       </article>
       <article class="ops-metric-card metric-compact ops-tone-violet">
         <span>GPU 进程时长</span>
         <strong>{{ fmtCompactDuration(totalGPUSeconds) }}</strong>
-        <small>按 GPU 进程采样周期累计</small>
       </article>
       <article class="ops-metric-card metric-compact ops-tone-blue">
         <span>CPU 进程时长</span>
         <strong>{{ fmtCompactDuration(totalCPUSeconds) }}</strong>
-        <small>按 CPU 进程采样周期累计</small>
       </article>
     </section>
 
     <section class="overview-grid">
       <article class="panel trend-panel">
         <header class="panel-head">
-          <div>
-            <span class="section-eyebrow">DAILY TREND</span>
-            <h2>逐日趋势</h2>
-          </div>
+          <h2>逐日趋势</h2>
           <el-radio-group v-model="trendMetric" size="small">
             <el-radio-button value="cost">积分消耗</el-radio-button>
             <el-radio-button value="active">活跃用户</el-radio-button>
@@ -102,10 +91,7 @@
 
       <article class="panel points-overview">
         <header class="panel-head">
-          <div>
-            <span class="section-eyebrow">POINTS FLOW</span>
-            <h2>积分变动</h2>
-          </div>
+          <h2>积分变动</h2>
           <el-icon class="panel-icon"><Coin /></el-icon>
         </header>
         <div class="flow-item increase">
@@ -126,10 +112,7 @@
 
     <section class="panel users-panel">
       <header class="panel-head users-head">
-        <div>
-          <span class="section-eyebrow">USER RANKING</span>
-          <h2>用户使用排行</h2>
-        </div>
+        <h2>用户使用排行</h2>
         <div class="table-tools">
           <el-input v-model="userKeyword" clearable placeholder="搜索平台账号" class="keyword-input" />
           <el-select v-model="userActivityFilter" class="activity-select">
@@ -140,7 +123,7 @@
         </div>
       </header>
       <div class="table-wrap">
-        <el-table max-height="var(--ops-table-max-height)" :data="pagedUserRows" stripe table-layout="auto" v-loading="loading" empty-text="当前条件下暂无用户">
+        <el-table :data="pagedUserRows" stripe table-layout="auto" v-loading="loading" empty-text="当前条件下暂无用户">
           <el-table-column label="平台账号" min-width="150">
             <template #default="{ row }">
               <el-button class="user-link" link @click="openUserDrawer(row.platform_username)">{{ row.platform_username }}</el-button>
@@ -164,11 +147,11 @@
 
     <section class="panel changes-panel">
       <header class="panel-head users-head">
-        <div><span class="section-eyebrow">POINTS OPERATIONS</span><h2>用户积分变动</h2></div>
+        <h2>用户积分变动</h2>
         <el-input v-model="pointsKeyword" clearable placeholder="搜索平台账号" class="keyword-input" />
       </header>
       <div class="table-wrap">
-        <el-table max-height="var(--ops-table-max-height)" :data="filteredRechargeRows" stripe table-layout="auto" empty-text="当前区间暂无积分变动">
+        <el-table :data="rechargePager.rows" stripe table-layout="auto" empty-text="当前区间暂无积分变动">
           <el-table-column label="平台账号" min-width="150"><template #default="{ row }"><el-button class="user-link" link @click="openUserDrawer(row.username)">{{ row.username }}</el-button></template></el-table-column>
           <el-table-column label="发放" min-width="126"><template #default="{ row }"><span class="points-positive">+{{ fmt2(row.increase_total) }}</span><small class="cell-note">{{ row.increase_count }} 次</small></template></el-table-column>
           <el-table-column label="扣减" min-width="126"><template #default="{ row }"><span class="points-negative">-{{ fmt2(row.decrease_total) }}</span><small class="cell-note">{{ row.decrease_count }} 次</small></template></el-table-column>
@@ -176,14 +159,12 @@
           <el-table-column prop="last_recharge" label="最后操作" min-width="180" :formatter="tableTimeFormatter" />
         </el-table>
       </div>
+      <TablePager class="table-pagination" :pager="rechargePager" />
     </section>
 
     <section class="panel monthly-panel">
       <header class="panel-head users-head">
-        <div>
-          <span class="section-eyebrow">MONTHLY REPORT</span>
-          <h2>完整自然月报</h2>
-        </div>
+        <h2>完整自然月报</h2>
         <div class="table-tools">
           <el-date-picker v-model="monthlyMonth" type="month" value-format="YYYY-MM" :clearable="false" :editable="false" :disabled-date="disableIncompleteMonth" @change="loadMonthlyReport" />
           <el-input v-model="monthlyKeyword" clearable placeholder="搜索平台账号" class="keyword-input" />
@@ -200,7 +181,7 @@
         <span>消耗 <b>{{ fmt2(monthlyTotalCost) }}</b> 积分</span>
       </div>
       <div class="table-wrap">
-        <el-table max-height="var(--ops-table-max-height)" :data="pagedMonthlyRows" stripe table-layout="auto" v-loading="monthlyLoading" empty-text="该自然月暂无用户数据">
+        <el-table :data="pagedMonthlyRows" stripe table-layout="auto" v-loading="monthlyLoading" empty-text="该自然月暂无用户数据">
           <el-table-column prop="month" label="月份" width="100" />
           <el-table-column label="平台账号" min-width="140"><template #default="{ row }"><el-button class="user-link" link @click="openUserDrawer(row.username)">{{ row.username }}</el-button></template></el-table-column>
           <el-table-column label="状态" width="92"><template #default="{ row }"><el-tag size="small" :type="row.usage_records > 0 ? 'success' : 'info'">{{ row.usage_records > 0 ? '有使用' : '无使用' }}</el-tag></template></el-table-column>
@@ -224,7 +205,7 @@
       </div>
       <div class="drawer-actions" v-if="canOpenProfile"><el-button plain @click="openSelectedProfile">查看账号资料</el-button></div>
       <div class="table-wrap">
-        <el-table max-height="var(--ops-table-max-height)" :data="nodeRows" stripe table-layout="auto" v-loading="nodeLoading" empty-text="该区间无节点使用记录">
+        <el-table :data="nodeRows" stripe table-layout="auto" v-loading="nodeLoading" empty-text="该区间无节点使用记录">
           <el-table-column prop="node_id" label="节点" min-width="90" />
           <el-table-column prop="gpu_model" label="GPU" min-width="160" />
           <el-table-column prop="gpu_count" label="卡数" width="68" />
@@ -255,6 +236,8 @@ import { ApiClient } from "../../lib/api";
 import { settingsState } from "../../lib/settingsStore";
 import { authState } from "../../lib/authStore";
 import PlatformUserDetailDialog from "../../components/PlatformUserDetailDialog.vue";
+import TablePager from "../../components/TablePager.vue";
+import { useClientPager } from "../../lib/pager";
 import { formatServerDate, formatServerDateTime, getServerTodayDateText, normalizeServerDateInput, shiftServerDateText } from "../../lib/time";
 
 type TrendMetric = "cost" | "active";
@@ -331,6 +314,7 @@ const filteredRechargeRows = computed(() => {
   const keyword = pointsKeyword.value.trim().toLowerCase();
   return rechargeRows.value.filter((row) => !keyword || row.username.toLowerCase().includes(keyword));
 });
+const rechargePager = useClientPager(() => filteredRechargeRows.value);
 const filteredMonthlyRows = computed(() => {
   const keyword = monthlyKeyword.value.trim().toLowerCase();
   return monthlyRows.value.filter((row) => {
@@ -529,6 +513,7 @@ async function exportRangeCSV(): Promise<void> {
 
 watch([userKeyword, userActivityFilter, userPageSize], () => { userPage.value = 1; });
 watch([monthlyKeyword, monthlyUsageFilter, monthlyPageSize], () => { monthlyPage.value = 1; });
+watch(pointsKeyword, () => rechargePager.reset());
 onMounted(() => { void loadDashboard(true); });
 </script>
 
@@ -543,15 +528,12 @@ onMounted(() => { void loadDashboard(true); });
 .applied-range b { white-space: nowrap; }
 .board-metrics { gap: 10px; }
 .metric-compact { min-height: 94px; padding: 14px 16px; }
-.metric-compact::after { width: 76px; height: 76px; }
 .metric-compact > span { font-size: 11px; }
 .metric-compact > strong { margin-top: 8px; font-size: 23px; }
-.metric-compact > small { margin-top: 7px; font-size: 10px; }
 .overview-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(260px, .72fr); gap: 14px; }
 .panel { min-width: 0; overflow: hidden; padding: 16px; border: 1px solid rgba(148,163,184,.24); border-radius: 18px; background: linear-gradient(145deg, rgba(255,255,255,.82), rgba(247,250,252,.62)); box-shadow: 0 12px 30px rgba(45,71,112,.07); }
 .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 14px; }
-.panel-head h2 { margin: 3px 0 0; color: #17283c; font-size: 17px; }
-.section-eyebrow { color: #3b82f6; font-size: 9px; font-weight: 800; letter-spacing: .13em; }
+.panel-head h2 { margin: 0; color: #17283c; font-size: 17px; }
 .panel-icon { color: #f59e0b; font-size: 24px; }
 .trend-summary { display: flex; gap: 22px; margin-bottom: 10px; color: #7b8999; font-size: 10px; }
 .trend-summary b { color: #334155; font-size: 12px; }
@@ -586,6 +568,7 @@ onMounted(() => { void loadDashboard(true); });
 .activity-select { width: 116px; }
 .table-wrap { width: 100%; min-width: 0; overflow-x: auto; }
 .table-pagination { display: flex; justify-content: flex-end; padding: 10px 14px 14px; }
+.changes-panel > .table-pagination { margin-top: 0; }
 .user-link { font-weight: 700; }
 .cell-note { display: block; margin-top: 2px; color: #94a3b8; font-size: 9px; }
 .monthly-summary { display: flex; gap: 20px; padding: 0 16px 12px; color: #7b8999; font-size: 10px; }

@@ -3,22 +3,15 @@
     <el-card class="user-fun-card usage-card">
       <template #header>
         <div class="row">
-          <div>
-            <h2 class="user-fun-head-title">我的用量</h2>
-            <p class="user-fun-head-sub">仅展示当前登录平台账号的积分消耗记录</p>
-          </div>
+          <h2 class="user-fun-head-title">
+            我的用量
+            <InfoTip content="提示：如果你发现某台节点没有记录，请先在“节点账号”里补全映射。" />
+          </h2>
           <el-button :loading="loading" type="primary" @click="query">刷新</el-button>
         </div>
       </template>
 
       <el-alert v-if="error" :title="error" type="error" show-icon />
-      <el-alert
-        title="提示：如果你发现某台节点没有记录，请先在“节点账号”里补全映射。"
-        type="info"
-        :closable="false"
-        show-icon
-        class="mb"
-      />
 
       <el-form inline>
         <el-form-item label="条数">
@@ -53,7 +46,7 @@
         </el-form-item>
       </el-form>
 
-      <el-table :data="filteredRecords" stripe max-height="var(--ops-table-max-height)">
+      <el-table :data="usagePager.rows" stripe>
         <el-table-column prop="timestamp" label="时间" width="190" :formatter="tableTimeFormatter" />
         <el-table-column prop="node_id" label="节点" width="120" />
         <el-table-column prop="local_username" label="节点账号" width="160" />
@@ -84,15 +77,19 @@
           </template>
         </el-table-column>
       </el-table>
+      <TablePager :pager="usagePager" />
     </el-card>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { ApiClient, type UsageRecord } from "../../lib/api";
 import { settingsState } from "../../lib/settingsStore";
 import { formatServerDate, formatServerDateTime, getServerTodayDateText, toServerDateEndEpochMs, toServerDateStartEpochMs, toServerEpochMs } from "../../lib/time";
+import InfoTip from "../../components/InfoTip.vue";
+import TablePager from "../../components/TablePager.vue";
+import { useClientPager } from "../../lib/pager";
 
 const loading = ref(false);
 const error = ref("");
@@ -184,6 +181,8 @@ const filteredRecords = computed(() => {
     return true;
   });
 });
+const usagePager = useClientPager(() => filteredRecords.value);
+watch([nodeKeyword, localKeyword, usageType, usageRange], () => usagePager.reset());
 
 function resetFilters() {
   nodeKeyword.value = "";
