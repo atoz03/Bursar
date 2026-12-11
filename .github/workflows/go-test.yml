@@ -15,6 +15,23 @@ jobs:
   test:
     name: Go 单元测试
     runs-on: ubuntu-latest
+    services:
+      # 控制器的数据库集成测试（*Integration*）需要真实 PostgreSQL；库名必须以 _test 结尾。
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: gpuops
+          POSTGRES_DB: gpuops_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U gpuops -d gpuops_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      GPUOPS_TEST_DATABASE_URL: postgres://gpuops@127.0.0.1:5432/gpuops_test?sslmode=disable
     steps:
       - name: 拉取代码
         uses: actions/checkout@v7
@@ -55,8 +72,11 @@ jobs:
       - name: 安装依赖
         run: pnpm install --frozen-lockfile
 
-      - name: 构建 Web
+      - name: 构建 Web（含 vue-tsc 类型检查）
         run: pnpm build
+
+      - name: 检查英文界面词典覆盖
+        run: node scripts/check-ui-translations.mjs
 
   docs:
     name: Documentation checks
