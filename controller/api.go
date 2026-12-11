@@ -10809,7 +10809,8 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 						billedGPUByBillingUser[billingUsername] = seenGPU
 					}
 					chargeableGPUUsage := ChargeableGPUUsageForBilling(proc.GPUUsage, seenGPU)
-					gpuCost = CalculateGPUUsageCostWithPolicy(chargeableGPUUsage, nodeModelPriceIndex, nodePriceOverride, priceIndex, s.cfg.DefaultPricePerMinute)
+					// GPU 单价按分钟计，与 CPU 一样乘以本次上报覆盖的分钟数。
+					gpuCost = CalculateGPUUsageCostWithPolicy(chargeableGPUUsage, nodeModelPriceIndex, nodePriceOverride, priceIndex, s.cfg.DefaultPricePerMinute) * intervalMinutes
 				}
 			}
 			// 按字符边界截断：按字节截断会切开中文等多字节字符，PostgreSQL 拒绝写入非法 UTF-8。
