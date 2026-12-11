@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -430,5 +431,56 @@ func TestCompensateSharedWorkspaceDirsSkipsRowsWithoutIdentity(t *testing.T) {
 	}
 	if want := (sharedWorkspaceCompensation{failed: 1}); got != want {
 		t.Fatalf("summary=%+v, want %+v", got, want)
+	}
+}
+
+func TestCompensateSharedWorkspaceDirsLooksUpEachUIDOnce(t *testing.T) {
+	s, _, _ := newSharedWorkspaceTestServer(t, "n1", "n2", "n3")
+	rows := []UserNodeAccount{
+		{NodeID: "n1", BillingUsername: "alice"},
+		{NodeID: "n2", BillingUsername: " alice "},
+		{NodeID: "n1", BillingUsername: "bob"},
+		{NodeID: "n3", BillingUsername: "alice"},
+		{NodeID: "n2", BillingUsername: "bob"},
+		{NodeID: "n3", BillingUsername: "nouid"},
+		{NodeID: "n1", BillingUsername: "nouid"},
+	}
+	stubSharedWorkspaceCommands(t, nil)
+	lookups := map[string]int{}
+	got := s.compensateSharedWorkspaceDirs(context.Background(), rows, func(_ context.Context, billing string) (int, error) {
+		lookups[billing]++
+		return map[string]int{"alice": 30001, "bob": 30002}[billing], nil
+	})
+	want := map[string]int{"alice": 1, "bob": 1, "nouid": 1}
+	if fmt.Sprint(lookups) != fmt.Sprint(want) {
+		t.Fatalf("uid lookups=%v, want %v", lookups, want)
+	}
+	if got.confirmed != 5 || got.failed != 0 {
+		t.Fatalf("summary=%+v, want 5 confirmed and no failures", got)
+	}
+}
+
+func TestCompensateSharedWorkspaceDirsRetriesFailedUIDLookup(t *testing.T) {
+	s, _, _ := newSharedWorkspaceTestServer(t, "n1", "n2", "n3")
+	rows := []UserNodeAccount{
+		{NodeID: "n1", BillingUsername: "alice"},
+		{NodeID: "n2", BillingUsername: "alice"},
+		{NodeID: "n3", BillingUsername: "alice"},
+	}
+	stubSharedWorkspaceCommands(t, nil)
+	calls := 0
+	got := s.compensateSharedWorkspaceDirs(context.Background(), rows, func(context.Context, string) (int, error) {
+		calls++
+		if calls == 1 {
+			return 0, errors.New("lock timeout")
+		}
+		return 30001, nil
+	})
+	// 第一次失败不缓存，第二条映射重试成功后缓存，第三条映射直接复用。
+	if calls != 2 {
+		t.Fatalf("uid lookups=%d, want 2", calls)
+	}
+	if got.confirmed != 2 || got.failed != 1 {
+		t.Fatalf("summary=%+v, want 2 confirmed and 1 failed", got)
 	}
 }

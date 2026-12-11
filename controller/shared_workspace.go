@@ -227,13 +227,23 @@ func (s *Server) compensateSharedWorkspaceDirs(
 ) sharedWorkspaceCompensation {
 	var out sharedWorkspaceCompensation
 	confirmedCluster := make(map[sharedWorkspaceDirKey]struct{})
+	// 同一账号在多台节点上都有映射；一轮补偿里每个账号只查一次平台 UID（该查询会加锁并可能分配 UID）。
+	// 只缓存成功结果：查询失败时由该账号的下一条映射重试。
+	platformUIDCache := make(map[string]int)
 	for _, row := range rows {
 		nodeID := strings.TrimSpace(row.NodeID)
 		billing := strings.TrimSpace(row.BillingUsername)
 		if nodeID == "" || billing == "" {
 			continue
 		}
-		platformUID, uidErr := platformUIDOf(ctx, billing)
+		platformUID, cached := platformUIDCache[billing]
+		var uidErr error
+		if !cached {
+			platformUID, uidErr = platformUIDOf(ctx, billing)
+			if uidErr == nil {
+				platformUIDCache[billing] = platformUID
+			}
+		}
 		if uidErr != nil {
 			out.failed++
 			log.Printf("[warn] 启动补偿共享工作目录失败：读取平台 UID 失败 node=%s billing=%s err=%v", nodeID, billing, uidErr)
