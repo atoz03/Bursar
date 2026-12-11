@@ -44,6 +44,11 @@ type MetricsData struct {
 	UserDiskQuotas          []NodeUserDiskQuota       `json:"user_disk_quotas,omitempty"`
 	LocalUsers              []NodeLocalUser           `json:"local_users,omitempty"`
 	Users                   []UserProcess             `json:"users"`
+
+	// Replay 标记从 pending.jsonl 重放的补报：控制器只入账，不据此更新节点状态或下发动作。
+	Replay bool `json:"replay,omitempty"`
+	// ReplayAttempts 为该条补报的发送次数（含本次），写回 pending.jsonl 用于限制重试次数。
+	ReplayAttempts int `json:"replay_attempts,omitempty"`
 }
 
 type NodeSystemServiceStatus struct {

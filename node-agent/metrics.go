@@ -182,10 +182,7 @@ func (a *NodeAgent) CollectMetrics(ctx context.Context) (*MetricsData, error) {
 			memoryMB = float64(memInfo.RSS) / 1024 / 1024
 		}
 		cmdline, _ := proc.Cmdline()
-		cmdline = strings.TrimSpace(cmdline)
-		if len(cmdline) > 256 {
-			cmdline = cmdline[:256]
-		}
+		cmdline = sanitizeReportedCommand(cmdline)
 
 		metrics.Users = append(metrics.Users, UserProcess{
 			Username:   username,

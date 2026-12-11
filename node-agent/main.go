@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -31,6 +32,10 @@ type NodeAgent struct {
 	numCPU        int
 	lastCPUSample map[int32]cpuSample
 	tickMu        sync.Mutex
+	// pendingMu 串行化 pending.jsonl / pending.dead.jsonl 的读写。
+	pendingMu sync.Mutex
+	// deadLetterMaxBytes 为死信文件轮转阈值；0 表示使用 maxDeadLetterBytes。
+	deadLetterMaxBytes int64
 
 	forceSyncMu sync.Mutex
 	forceSyncOn bool
@@ -62,6 +67,14 @@ type NodeAgent struct {
 }
 
 func main() {
+	if len(os.Args) > 1 {
+		switch strings.TrimSpace(os.Args[1]) {
+		case "-version", "--version", "version":
+			// 部署脚本用它在替换前核对二进制的版本标签，不读取任何配置。
+			fmt.Println(currentAgentVersionLabel())
+			return
+		}
+	}
 	setDefaultTimezone()
 
 	agent := &NodeAgent{
@@ -249,6 +262,13 @@ func (a *NodeAgent) tick(ctx context.Context) error {
 		a.logger.Printf("内存限额巡检异常：%v", err)
 	}
 	cancel3()
+
+	// 本轮实时上报已成功（控制器可用），再补报积压的历史上报；数量与时长都有上限，坏记录会移入死信。
+	flushCtx, cancel4 := context.WithTimeout(ctx, pendingFlushTimeout)
+	if err := a.flushPending(flushCtx); err != nil {
+		a.logger.Printf("补报积压上报异常（下轮重试）：%v", err)
+	}
+	cancel4()
 
 	return nil
 }
