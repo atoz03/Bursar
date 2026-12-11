@@ -1,10 +1,12 @@
 <template>
-  <div class="login-shell">
-    <div class="aurora aurora-a" />
-    <div class="aurora aurora-b" />
+  <div class="login-shell" :class="{ 'is-mobile-login': isMobile }">
+    <template v-if="!isMobile">
+      <div class="aurora aurora-a" />
+      <div class="aurora aurora-b" />
+    </template>
 
     <div class="login-layout">
-      <section class="intro">
+      <section v-if="!isMobile" class="intro">
         <div class="intro-badge">{{ authState.platformName }}</div>
         <div class="lang-switch-wrap">
           <el-button text class="lang-switch" @click="toggleUiLanguage">{{ uiLocaleState.language === "en" ? "中" : "EN" }}</el-button>
@@ -14,8 +16,14 @@
       </section>
 
       <section class="panel">
+        <div v-if="isMobile" class="mobile-login-topbar">
+          <span class="mobile-brand-pill">{{ authState.platformName }}</span>
+          <button type="button" class="mobile-lang-toggle" @click="toggleUiLanguage">
+            {{ uiLocaleState.language === "en" ? "中" : "EN" }}
+          </button>
+        </div>
         <div class="brand">
-          <el-icon :size="40"><Cpu /></el-icon>
+          <el-icon :size="isMobile ? 32 : 40"><Cpu /></el-icon>
           <div>
             <h2>{{ t("账号登录", "Sign In") }}</h2>
             <p>{{ t("请输入平台账号与密码", "Enter your platform account and password") }}</p>
@@ -103,10 +111,12 @@ import { login, authState } from "../../lib/authStore";
 import { ApiClient } from "../../lib/api";
 import { settingsState } from "../../lib/settingsStore";
 import { pickText, toggleUiLanguage, uiLocaleState } from "../../lib/uiLocale";
+import { deviceState } from "../../lib/device";
 import { Cpu, Key, Lock, User } from "@element-plus/icons-vue";
 import TurnstileWidget from "../../components/TurnstileWidget.vue";
 
 const router = useRouter();
+const isMobile = computed(() => deviceState.isMobile);
 const loading = ref(false);
 const error = ref("");
 const username = ref("");
@@ -375,6 +385,84 @@ onMounted(() => {
 .actions a:hover {
   text-decoration: underline;
 }
+.mobile-login-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+.mobile-brand-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+}
+.mobile-lang-toggle {
+  min-width: 38px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid #dbe3ef;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.login-shell.is-mobile-login {
+  min-height: 100dvh;
+  padding: calc(16px + env(safe-area-inset-top, 0px)) 14px calc(20px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #f3f6fb;
+}
+.login-shell.is-mobile-login .login-layout {
+  width: 100%;
+  max-width: 440px;
+  grid-template-columns: 1fr;
+  gap: 0;
+}
+.login-shell.is-mobile-login .panel {
+  padding: 20px 18px 18px;
+  border-radius: 18px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+}
+.login-shell.is-mobile-login .brand h2 {
+  font-size: 22px;
+}
+.login-shell.is-mobile-login .brand p {
+  font-size: 13px;
+}
+.login-shell.is-mobile-login .captcha-head {
+  flex-direction: row;
+  align-items: center;
+}
+.login-shell.is-mobile-login .captcha-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+.login-shell.is-mobile-login .captcha-options :deep(.el-radio-button) {
+  width: 100%;
+}
+.login-shell.is-mobile-login .captcha-options :deep(.el-radio-button__inner) {
+  width: 100%;
+  min-width: 0;
+  height: 42px;
+  line-height: 22px;
+  border-radius: 10px !important;
+  border: 1px solid #cbd5e1 !important;
+  box-shadow: none !important;
+}
 @media (max-width: 920px) {
   .login-layout {
     grid-template-columns: 1fr;
@@ -387,10 +475,6 @@ onMounted(() => {
   }
   .intro p {
     font-size: 17px;
-  }
-  .captcha-head {
-    flex-direction: column;
-    align-items: flex-start;
   }
 }
 </style>

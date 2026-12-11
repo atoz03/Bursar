@@ -19,6 +19,23 @@
 
     <div class="content-stack">
       <el-alert v-if="error" :title="error" type="error" show-icon />
+
+      <nav v-if="isMobile" class="mobile-seg-tabs">
+        <button type="button" class="mobile-seg-tab" :class="{ active: activeMobileTab === 'pending' }" @click="activeMobileTab = 'pending'">
+          <span>待审核</span><em>{{ registrationPendingRows.length }}</em>
+        </button>
+        <button type="button" class="mobile-seg-tab" :class="{ active: activeMobileTab === 'profile' }" @click="activeMobileTab = 'profile'">
+          <span>资料变更</span><em>{{ profilePendingCount }}</em>
+        </button>
+        <button type="button" class="mobile-seg-tab" :class="{ active: activeMobileTab === 'conflict' }" @click="activeMobileTab = 'conflict'">
+          <span>冲突作废</span><em>{{ registrationConflictRows.length + registrationRejectedRows.length }}</em>
+        </button>
+        <button type="button" class="mobile-seg-tab" :class="{ active: activeMobileTab === 'security' }" @click="activeMobileTab = 'security'">
+          <span>安全防护</span>
+        </button>
+      </nav>
+
+      <template v-if="!isMobile || activeMobileTab === 'pending' || activeMobileTab === 'conflict'">
       <el-form inline class="compact-form">
         <el-form-item label="字段筛选">
           <el-select v-model="registrationFilterField" style="width: 160px" @change="reloadRegistration">
@@ -39,7 +56,9 @@
           <el-button :loading="loading" @click="reloadRegistration">筛选/刷新</el-button>
         </el-form-item>
       </el-form>
+      </template>
 
+      <template v-if="!isMobile || activeMobileTab === 'pending'">
       <div class="section-inline-title order-pending-title">
         <span class="section-icon tone-pending"><el-icon><Clock /></el-icon></span>
         <el-badge :is-dot="registrationTodoCount > 0" type="danger">
@@ -47,7 +66,43 @@
         </el-badge>
         <el-tag v-if="registrationTodoCount > 0" type="danger" size="small">{{ registrationTodoCount }}</el-tag>
       </div>
-      <el-table :data="registrationPendingRows" stripe height="280" class="order-pending-table">
+      <template v-if="isMobile">
+        <div v-if="pagedMobilePending.length === 0" class="mobile-empty-box">暂无待审核申请</div>
+        <div v-else class="mobile-card-list">
+          <article v-for="row in pagedMobilePending" :key="row.request_id" class="mobile-item-card">
+            <div class="mobile-item-head">
+              <div class="mobile-item-title">
+                <strong>{{ row.username }}</strong>
+                <span v-if="row.real_name" class="mobile-item-sub">{{ row.real_name }}</span>
+              </div>
+              <span class="mobile-item-sub">#{{ row.request_id }}</span>
+            </div>
+            <div class="mobile-item-kv">
+              <span v-if="row.student_id">{{ row.student_id }}</span>
+              <span v-if="row.advisor">{{ row.advisor }}</span>
+              <span v-if="row.phone">{{ row.phone }}</span>
+            </div>
+            <div v-if="row.email" class="mobile-item-sub">{{ row.email }}</div>
+            <div class="mobile-item-sub">{{ formatServerDateTime(row.created_at) }}</div>
+            <div class="mobile-item-actions">
+              <el-button size="small" type="success" :loading="registrationActionId === row.request_id" @click="approveRegistration(row.request_id)">通过</el-button>
+              <el-button size="small" type="danger" :loading="registrationActionId === row.request_id" @click="rejectRegistration(row.request_id)">退回</el-button>
+              <el-button size="small" :loading="registrationActionId === row.request_id" @click="ignoreRegistration(row)">忽略申请</el-button>
+            </div>
+          </article>
+        </div>
+        <div v-if="registrationPendingRows.length > MOBILE_PAGE_SIZE" class="mobile-pager-box">
+          <el-pagination
+            v-model:current-page="mobilePendingPage"
+            :page-size="MOBILE_PAGE_SIZE"
+            :total="registrationPendingRows.length"
+            layout="prev, pager, next"
+            small
+            background
+          />
+        </div>
+      </template>
+      <el-table v-else :data="registrationPendingRows" stripe height="280" class="order-pending-table">
         <el-table-column prop="request_id" label="ID" width="80" />
         <el-table-column prop="username" label="用户名" width="150" />
         <el-table-column prop="real_name" label="真实姓名" width="120" />
@@ -86,12 +141,34 @@
           </template>
         </el-table-column>
       </el-table>
+      </template>
 
+      <template v-if="!isMobile || activeMobileTab === 'conflict'">
       <div class="section-inline-title order-conflict-title">
         <span class="section-icon tone-risk"><el-icon><WarningFilled /></el-icon></span>
         <span class="title">唯一性冲突</span>
       </div>
-      <el-table :data="registrationConflictRows" stripe height="240" class="order-conflict-table" :row-class-name="conflictRowClassName">
+      <template v-if="isMobile">
+        <div v-if="registrationConflictRows.length === 0" class="mobile-empty-box">暂无冲突申请</div>
+        <div v-else class="mobile-card-list">
+          <article v-for="row in registrationConflictRows.slice(0, 30)" :key="row.request_id" class="mobile-item-card">
+            <div class="mobile-item-head">
+              <strong>{{ row.username }}</strong>
+              <el-tag size="small" type="danger">{{ formatConflictFields(row.conflict_fields) }}</el-tag>
+            </div>
+            <div class="mobile-item-kv">
+              <span v-if="row.student_id">{{ row.student_id }}</span>
+              <span v-if="row.email">{{ row.email }}</span>
+            </div>
+            <div v-if="row.conflict_reason" class="mobile-item-sub">{{ row.conflict_reason }}</div>
+            <div class="mobile-item-actions">
+              <el-button size="small" type="danger" :loading="registrationActionId === row.request_id" @click="rejectRegistration(row.request_id, '自动退回：学号/邮箱/用户名重复，请修改后重新提交')">退回</el-button>
+              <el-button size="small" :loading="registrationActionId === row.request_id" @click="ignoreRegistration(row)">忽略申请</el-button>
+            </div>
+          </article>
+        </div>
+      </template>
+      <el-table v-else :data="registrationConflictRows" stripe height="240" class="order-conflict-table" :row-class-name="conflictRowClassName">
         <el-table-column prop="request_id" label="ID" width="80" />
         <el-table-column prop="username" label="用户名" width="150" />
         <el-table-column prop="student_id" label="学号" width="140" />
@@ -127,7 +204,34 @@
         <span class="section-icon tone-reject"><el-icon><Document /></el-icon></span>
         <span class="title">已作废申请</span>
       </div>
-      <el-table :data="registrationRejectedRows" stripe height="220" class="order-rejected-table">
+      <template v-if="isMobile">
+        <div v-if="pagedMobileRejected.length === 0" class="mobile-empty-box">暂无已作废申请</div>
+        <div v-else class="mobile-card-list">
+          <article v-for="row in pagedMobileRejected" :key="row.request_id" class="mobile-item-card">
+            <div class="mobile-item-head">
+              <strong>{{ row.username }}</strong>
+              <el-tag size="small" :type="row.status === 'ignored' ? 'info' : 'danger'">{{ row.status === 'ignored' ? "已忽略" : "已退回" }}</el-tag>
+            </div>
+            <div class="mobile-item-kv">
+              <span v-if="row.real_name">{{ row.real_name }}</span>
+              <span v-if="row.student_id">{{ row.student_id }}</span>
+              <span>{{ formatServerDateTime(row.reviewed_at || "") }}</span>
+            </div>
+            <div v-if="row.reject_reason" class="mobile-item-sub">{{ row.reject_reason }}</div>
+          </article>
+        </div>
+        <div v-if="registrationRejectedRows.length > MOBILE_PAGE_SIZE" class="mobile-pager-box">
+          <el-pagination
+            v-model:current-page="mobileRejectedPage"
+            :page-size="MOBILE_PAGE_SIZE"
+            :total="registrationRejectedRows.length"
+            layout="prev, pager, next"
+            small
+            background
+          />
+        </div>
+      </template>
+      <el-table v-else :data="registrationRejectedRows" stripe height="220" class="order-rejected-table">
         <el-table-column prop="request_id" label="ID" width="80" />
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
@@ -157,8 +261,10 @@
         <el-table-column prop="reviewed_by" label="处理人" width="120" />
         <el-table-column prop="reviewed_at" label="处理时间" min-width="170" :formatter="tableTimeFormatter" />
       </el-table>
+      </template>
 
-      <el-divider class="order-security-divider" />
+      <template v-if="!isMobile || activeMobileTab === 'security'">
+      <el-divider v-if="!isMobile" class="order-security-divider" />
       <div class="section-inline-title order-security-title">
         <span class="section-icon tone-security"><el-icon><Lock /></el-icon></span>
         <span class="title">注册安全防护查询</span>
@@ -256,8 +362,10 @@
           </template>
         </el-table-column>
       </el-table>
+      </template>
 
-      <el-divider class="order-profile-divider" />
+      <template v-if="!isMobile || activeMobileTab === 'profile'">
+      <el-divider v-if="!isMobile" class="order-profile-divider" />
       <div class="section-inline-title order-profile-title">
         <span class="section-icon tone-profile"><el-icon><Document /></el-icon></span>
         <el-badge :is-dot="profilePendingCount > 0" type="danger">
@@ -281,7 +389,37 @@
           <el-button :loading="profileLoading" type="primary" @click="reloadProfileChanges">刷新</el-button>
         </el-form-item>
       </el-form>
-      <el-table :data="profileRows" stripe height="320" class="order-profile-table">
+      <template v-if="isMobile">
+        <div v-if="pagedMobileProfile.length === 0" class="mobile-empty-box">暂无资料变更申请</div>
+        <div v-else class="mobile-card-list">
+          <article v-for="row in pagedMobileProfile" :key="row.request_id" class="mobile-item-card">
+            <div class="mobile-item-head">
+              <el-button link type="primary" @click="openProfile(row.billing_username)">{{ row.billing_username }}</el-button>
+              <el-tag size="small" :type="row.status === 'pending' ? 'warning' : (row.status === 'approved' ? 'success' : 'info')">{{ row.status }}</el-tag>
+            </div>
+            <div class="mobile-item-kv">
+              <span>#{{ row.request_id }}</span>
+              <span v-if="row.old_username !== row.new_username">{{ row.old_username }} → {{ row.new_username }}</span>
+              <span v-if="row.old_email !== row.new_email">{{ row.old_email }} → {{ row.new_email }}</span>
+            </div>
+            <div class="mobile-item-actions">
+              <el-button size="small" type="success" :disabled="row.status !== 'pending'" :loading="profileActionId === row.request_id" @click="approveProfileChange(row.request_id)">通过</el-button>
+              <el-button size="small" type="danger" :disabled="row.status !== 'pending'" :loading="profileActionId === row.request_id" @click="rejectProfileChange(row.request_id)">拒绝</el-button>
+            </div>
+          </article>
+        </div>
+        <div v-if="profileRows.length > MOBILE_PAGE_SIZE" class="mobile-pager-box">
+          <el-pagination
+            v-model:current-page="mobileProfilePage"
+            :page-size="MOBILE_PAGE_SIZE"
+            :total="profileRows.length"
+            layout="prev, pager, next"
+            small
+            background
+          />
+        </div>
+      </template>
+      <el-table v-else :data="profileRows" stripe height="320" class="order-profile-table">
         <el-table-column prop="request_id" label="ID" width="80" />
         <el-table-column label="申请用户" width="140">
           <template #default="{ row }">
@@ -369,6 +507,7 @@
           </template>
         </el-table-column>
       </el-table>
+      </template>
     </div>
     <PlatformUserDetailDialog v-model="profileVisible" :username="selectedProfileUsername" />
   </el-card>
@@ -390,6 +529,26 @@ import { authState } from "../../lib/authStore";
 import PlatformUserDetailDialog from "../../components/PlatformUserDetailDialog.vue";
 import { Clock, Document, Lock, UserFilled, WarningFilled } from "@element-plus/icons-vue";
 import { formatServerDateTime } from "../../lib/time";
+import { deviceState } from "../../lib/device";
+
+const MOBILE_PAGE_SIZE = 15;
+const isMobile = computed(() => deviceState.isMobile);
+const activeMobileTab = ref<"pending" | "profile" | "conflict" | "security">("pending");
+const mobilePendingPage = ref(1);
+const mobileRejectedPage = ref(1);
+const mobileProfilePage = ref(1);
+const pagedMobilePending = computed(() => {
+  const start = (mobilePendingPage.value - 1) * MOBILE_PAGE_SIZE;
+  return registrationPendingRows.value.slice(start, start + MOBILE_PAGE_SIZE);
+});
+const pagedMobileRejected = computed(() => {
+  const start = (mobileRejectedPage.value - 1) * MOBILE_PAGE_SIZE;
+  return registrationRejectedRows.value.slice(start, start + MOBILE_PAGE_SIZE);
+});
+const pagedMobileProfile = computed(() => {
+  const start = (mobileProfilePage.value - 1) * MOBILE_PAGE_SIZE;
+  return profileRows.value.slice(start, start + MOBILE_PAGE_SIZE);
+});
 
 const loading = ref(false);
 const error = ref("");

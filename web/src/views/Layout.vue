@@ -8,6 +8,15 @@
           <div class="brand-title">{{ authState.platformName }}</div>
           <div class="brand-sub">{{ t("GPU 运维平台", "GPU Operations Platform") }}</div>
         </div>
+        <button
+          v-if="isMobile"
+          type="button"
+          class="mobile-drawer-close"
+          :aria-label="t('关闭菜单', 'Close menu')"
+          @click="mobileMenuOpen = false"
+        >
+          <el-icon :size="18"><Close /></el-icon>
+        </button>
       </div>
 
       <el-menu :default-active="activePath" :default-openeds="defaultOpeneds" router class="menu" @select="onMenuSelect">
@@ -114,81 +123,175 @@
           </el-sub-menu>
         </template>
       </el-menu>
+
+      <div v-if="isMobile && authState.role === 'admin'" class="mobile-aside-footer">
+        <button type="button" class="mobile-conn-toggle" @click="showControllerConfig = !showControllerConfig">
+          <el-icon><Link /></el-icon>
+          <span>{{ showControllerConfig ? t("收起连接设置", "Hide Connection Settings") : t("连接设置", "Connection Settings") }}</span>
+        </button>
+        <div v-if="showControllerConfig" class="mobile-conn-editor">
+          <el-input
+            v-model="settingsState.baseUrl"
+            :placeholder="t('留空表示当前站点', 'Leave empty to use current site')"
+            size="small"
+            clearable
+            @change="persist"
+          />
+          <el-button type="primary" size="small" @click="persist">
+            {{ t("保存", "Save") }}
+          </el-button>
+        </div>
+      </div>
     </el-aside>
 
-    <el-container>
-      <el-header class="header">
-        <div class="header-left">
-          <el-button v-if="isMobile" text class="mobile-menu-toggle" @click="toggleMobileMenu">
-            <el-icon><Menu /></el-icon>
-            <span>{{ t("菜单", "Menu") }}</span>
-          </el-button>
-          <template v-if="authState.role === 'admin'">
-            <el-button text class="controller-toggle" @click="showControllerConfig = !showControllerConfig">
-              <el-icon><Link /></el-icon>
-              <span>{{ showControllerConfig ? t("收起连接设置", "Hide Connection Settings") : t("连接设置", "Connection Settings") }}</span>
-            </el-button>
-            <div v-if="showControllerConfig" class="controller-editor">
-              <span class="muted">{{ t("控制器地址", "Controller URL") }}</span>
-              <el-input
-                v-model="settingsState.baseUrl"
-                :placeholder="t('留空表示当前站点', 'Leave empty to use current site')"
-                style="max-width: 320px"
-                @change="persist"
-                clearable
-              />
-              <el-button @click="persist" type="primary" size="small">
-                <el-icon><Check /></el-icon>
-                {{ t("保存", "Save") }}
+    <el-container class="content-shell">
+      <el-header class="header" :class="{ 'mobile-header': isMobile }">
+        <template v-if="isMobile">
+          <div class="mobile-bar-left">
+            <button
+              type="button"
+              class="mobile-icon-btn"
+              :aria-label="t('菜单', 'Menu')"
+              @click="toggleMobileMenu"
+            >
+              <el-icon :size="20"><Menu /></el-icon>
+            </button>
+            <div class="mobile-page-title">{{ currentPageTitle }}</div>
+          </div>
+          <div class="mobile-bar-right">
+            <button
+              type="button"
+              class="mobile-icon-btn"
+              :aria-label="t('搜索功能', 'Search features')"
+              @click="openMobileSearch"
+            >
+              <el-icon :size="18"><Search /></el-icon>
+            </button>
+            <button type="button" class="mobile-lang-btn" @click="toggleUiLanguage">
+              {{ uiLocaleState.language === "en" ? "中" : "EN" }}
+            </button>
+            <el-dropdown trigger="click" @command="onUserCommand">
+              <button type="button" class="mobile-avatar-btn" :aria-label="authState.username">
+                <span class="user-avatar">{{ userInitial }}</span>
+              </button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item disabled>
+                    <span class="mobile-dropdown-user">{{ authState.username }} · {{ accountRoleLabel }}</span>
+                  </el-dropdown-item>
+                  <el-dropdown-item divided command="profile"><el-icon><User /></el-icon>{{ t("个人资料", "Profile") }}</el-dropdown-item>
+                  <el-dropdown-item command="password"><el-icon><Key /></el-icon>{{ t("修改密码", "Change Password") }}</el-dropdown-item>
+                  <el-dropdown-item divided command="logout"><el-icon><SwitchButton /></el-icon>{{ t("退出登录", "Logout") }}</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+          </div>
+        </template>
+        <template v-else>
+          <div class="header-left">
+            <template v-if="authState.role === 'admin'">
+              <el-button text class="controller-toggle" @click="showControllerConfig = !showControllerConfig">
+                <el-icon><Link /></el-icon>
+                <span>{{ showControllerConfig ? t("收起连接设置", "Hide Connection Settings") : t("连接设置", "Connection Settings") }}</span>
               </el-button>
-            </div>
-          </template>
-        </div>
-        <div class="header-search">
-          <el-autocomplete
-            ref="featureSearchRef"
-            v-model="featureSearchText"
-            :fetch-suggestions="queryFeatureSearch"
-            :trigger-on-focus="true"
-            clearable
-            fit-input-width
-            popper-class="feature-search-popper"
-            :placeholder="t('搜索功能 / 设置', 'Search features / settings')"
-            @select="openSearchEntry"
-          >
-            <template #prefix><el-icon><Search /></el-icon></template>
-            <template #suffix><kbd>{{ shortcutLabel }}</kbd></template>
-            <template #default="{ item }">
-              <div class="feature-search-option">
-                <div><strong>{{ item.title }}</strong><span>{{ item.group }}</span></div>
-                <small>{{ item.description }}</small>
+              <div v-if="showControllerConfig" class="controller-editor">
+                <span class="muted">{{ t("控制器地址", "Controller URL") }}</span>
+                <el-input
+                  v-model="settingsState.baseUrl"
+                  :placeholder="t('留空表示当前站点', 'Leave empty to use current site')"
+                  style="max-width: 320px"
+                  @change="persist"
+                  clearable
+                />
+                <el-button @click="persist" type="primary" size="small">
+                  <el-icon><Check /></el-icon>
+                  {{ t("保存", "Save") }}
+                </el-button>
               </div>
             </template>
-          </el-autocomplete>
-        </div>
-        <div class="header-right">
-          <el-button text @click="toggleUiLanguage">{{ uiLocaleState.language === "en" ? "中" : "EN" }}</el-button>
-          <el-dropdown trigger="click" @command="onUserCommand">
-            <button type="button" class="user-menu-trigger">
-              <span class="user-avatar">{{ userInitial }}</span>
-              <span class="user-meta">
-                <strong>{{ authState.username }}</strong>
-                <small>{{ accountRoleLabel }}</small>
-              </span>
-              <el-icon><ArrowDown /></el-icon>
-            </button>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item command="profile"><el-icon><User /></el-icon>{{ t("个人资料", "Profile") }}</el-dropdown-item>
-                <el-dropdown-item command="password"><el-icon><Key /></el-icon>{{ t("修改密码", "Change Password") }}</el-dropdown-item>
-                <el-dropdown-item divided command="logout"><el-icon><SwitchButton /></el-icon>{{ t("退出登录", "Logout") }}</el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
-        </div>
+          </div>
+          <div class="header-search">
+            <el-autocomplete
+              ref="featureSearchRef"
+              v-model="featureSearchText"
+              :fetch-suggestions="queryFeatureSearch"
+              :trigger-on-focus="true"
+              clearable
+              fit-input-width
+              popper-class="feature-search-popper"
+              :placeholder="t('搜索功能 / 设置', 'Search features / settings')"
+              @select="openSearchEntry"
+            >
+              <template #prefix><el-icon><Search /></el-icon></template>
+              <template #suffix><kbd>{{ shortcutLabel }}</kbd></template>
+              <template #default="{ item }">
+                <div class="feature-search-option">
+                  <div><strong>{{ item.title }}</strong><span>{{ item.group }}</span></div>
+                  <small>{{ item.description }}</small>
+                </div>
+              </template>
+            </el-autocomplete>
+          </div>
+          <div class="header-right">
+            <el-button text @click="toggleUiLanguage">{{ uiLocaleState.language === "en" ? "中" : "EN" }}</el-button>
+            <el-dropdown trigger="click" @command="onUserCommand">
+              <button type="button" class="user-menu-trigger">
+                <span class="user-avatar">{{ userInitial }}</span>
+                <span class="user-meta">
+                  <strong>{{ authState.username }}</strong>
+                  <small>{{ accountRoleLabel }}</small>
+                </span>
+                <el-icon><ArrowDown /></el-icon>
+              </button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="profile"><el-icon><User /></el-icon>{{ t("个人资料", "Profile") }}</el-dropdown-item>
+                  <el-dropdown-item command="password"><el-icon><Key /></el-icon>{{ t("修改密码", "Change Password") }}</el-dropdown-item>
+                  <el-dropdown-item divided command="logout"><el-icon><SwitchButton /></el-icon>{{ t("退出登录", "Logout") }}</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+          </div>
+        </template>
       </el-header>
 
-      <el-main class="main">
+      <div v-if="isMobile && mobileSearchOpen" class="mobile-search-sheet" @click.self="closeMobileSearch">
+        <div class="mobile-search-panel">
+          <div class="mobile-search-bar">
+            <el-input
+              ref="mobileSearchInputRef"
+              v-model="featureSearchText"
+              clearable
+              :placeholder="t('搜索功能 / 设置', 'Search features / settings')"
+            >
+              <template #prefix><el-icon><Search /></el-icon></template>
+            </el-input>
+            <button type="button" class="mobile-search-cancel" @click="closeMobileSearch">
+              {{ t("取消", "Cancel") }}
+            </button>
+          </div>
+          <div class="mobile-search-list">
+            <button
+              v-for="item in mobileSearchResults"
+              :key="`${item.path}-${item.title}`"
+              type="button"
+              class="mobile-search-item"
+              @click="openSearchEntry(item)"
+            >
+              <div class="mobile-search-item-head">
+                <strong>{{ item.title }}</strong>
+                <span>{{ item.group }}</span>
+              </div>
+              <small>{{ item.description }}</small>
+            </button>
+            <div v-if="mobileSearchResults.length === 0" class="mobile-search-empty">
+              {{ t("未找到匹配的功能", "No matching features") }}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <el-main class="main" :class="{ 'mobile-main': isMobile }">
         <el-alert
           v-if="showApiBaseWarning"
           :title="t(`当前页面 API 实际连接到：${effectiveApiBase}`, `Current API base: ${effectiveApiBase}`)"
@@ -199,12 +302,30 @@
         />
         <router-view :key="activePath" />
       </el-main>
+
+      <nav v-if="isMobile" class="mobile-tabbar" :aria-label="t('底部导航', 'Bottom Navigation')">
+        <button
+          v-for="tab in mobileBottomTabs"
+          :key="tab.key"
+          type="button"
+          class="mobile-tab-item"
+          :class="{ active: tab.path ? activePath === tab.path : mobileMenuOpen }"
+          @click="onMobileTabClick(tab)"
+        >
+          <span class="mobile-tab-icon">
+            <el-icon :size="20"><component :is="tab.icon" /></el-icon>
+            <i v-if="tab.dot" class="mobile-tab-dot" />
+            <em v-else-if="tab.badge && tab.badge > 0" class="mobile-tab-badge">{{ tab.badge > 99 ? "99+" : tab.badge }}</em>
+          </span>
+          <span class="mobile-tab-label">{{ tab.label }}</span>
+        </button>
+      </nav>
     </el-container>
   </el-container>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { persistSettings, settingsState } from "../lib/settingsStore";
 import { authState, logout } from "../lib/authStore";
@@ -212,15 +333,22 @@ import { ElMessage } from "element-plus";
 import { ApiClient } from "../lib/api";
 import { toServerEpochMs } from "../lib/time";
 import { pickText, toggleUiLanguage, uiLocaleState } from "../lib/uiLocale";
+import { deviceState } from "../lib/device";
 import {
   ArrowDown,
+  Bell,
   Check,
+  Checked,
+  Close,
+  Coin,
   Cpu,
   DataBoard,
+  DataLine,
   Key,
   Link,
   Menu,
   Monitor,
+  Odometer,
   Search,
   SwitchButton,
   Setting,
@@ -254,13 +382,126 @@ const showControllerConfig = ref(false);
 const userNoticeHasNew = ref(false);
 const userPointsUnreadCount = ref(0);
 const userAccountProvisionHasNew = ref(false);
-const isMobile = ref(false);
+const isMobile = computed(() => deviceState.isMobile);
 const mobileMenuOpen = ref(false);
+const mobileSearchOpen = ref(false);
+const mobileSearchInputRef = ref<any>(null);
 let reviewTodoTimer: ReturnType<typeof setInterval> | null = null;
 let userNoticeTimer: ReturnType<typeof setInterval> | null = null;
 let userPointsTimer: ReturnType<typeof setInterval> | null = null;
 let userAccountProvisionTimer: ReturnType<typeof setInterval> | null = null;
-const NAV_POLL_INTERVAL_MS = 60 * 1000;
+const navPollIntervalMs = computed(() => (deviceState.isMobileUA ? 120 * 1000 : 60 * 1000));
+const NAV_POLL_COOLDOWN_MS = 15 * 1000;
+let lastReviewPollAt = 0;
+let lastNoticePollAt = 0;
+let lastPointsPollAt = 0;
+let lastProvisionPollAt = 0;
+
+type MobileBottomTab = {
+  key: string;
+  label: string;
+  path?: string;
+  icon: any;
+  dot?: boolean;
+  badge?: number;
+};
+
+const currentPageTitle = computed(() => {
+  const path = route.path;
+  const map: Record<string, [string, string]> = {
+    "/admin/board": ["运营看板", "Dashboard"],
+    "/admin/status": ["集群总览", "Cluster Overview"],
+    "/admin/racks": ["机柜功率", "Rack Power"],
+    "/admin/nodes": ["节点管理", "Node Management"],
+    "/admin/usage": ["进程审计", "Process Audit"],
+    "/admin/points": ["积分管理", "Points"],
+    "/admin/users": ["平台用户", "Platform Users"],
+    "/admin/accounts": ["账号映射", "Account Mapping"],
+    "/admin/account-provision": ["账号开通", "Account Provision"],
+    "/admin/requests": ["审核中心", "Account Review"],
+    "/admin/power-users": ["高级用户", "Power Users"],
+    "/admin/whitelist": ["SSH 名单", "SSH Lists"],
+    "/admin/setup": ["系统设置", "System Setup"],
+    "/admin/ha": ["容灾同步", "HA Sync"],
+    "/admin/announcements": ["公告管理", "Announcements"],
+    "/admin/guideline": ["用户准则", "Guidelines"],
+    "/admin/notebook": ["记事本", "Notebook"],
+    "/admin/mail": ["邮件设置", "Mail Settings"],
+    "/admin/demo": ["界面演示", "Interface Demo"],
+    "/admin/profile": ["管理员资料", "Admin Profile"],
+    "/user/notices": ["公告与准则", "Notices"],
+    "/user/balance": ["我的积分", "My Points"],
+    "/user/usage": ["我的用量", "My Usage"],
+    "/user/accounts": ["节点账号", "Node Accounts"],
+    "/user/profile": ["个人资料", "Profile"],
+    "/user/change-password": ["修改密码", "Change Password"],
+  };
+  const pair = map[path];
+  return pair ? t(pair[0], pair[1]) : authState.platformName;
+});
+
+const mobileBottomTabs = computed<MobileBottomTab[]>(() => {
+  if (authState.role === "admin") {
+    return [
+      { key: "points", label: t("积分", "Points"), path: "/admin/points", icon: Coin },
+      { key: "requests", label: t("审核", "Review"), path: "/admin/requests", icon: Checked, badge: reviewTodoCount.value },
+      { key: "status", label: t("集群", "Cluster"), path: "/admin/status", icon: Odometer },
+      { key: "nodes", label: t("节点", "Nodes"), path: "/admin/nodes", icon: Monitor },
+      { key: "more", label: t("更多", "More"), icon: Menu, dot: accountProvisionTodoCount.value > 0 || accountMappingTodoCount.value > 0 },
+    ];
+  }
+  if (authState.role === "power_user") {
+    const tabs: MobileBottomTab[] = [];
+    const canPoints = !!(
+      authState.canManagePoints ||
+      authState.canPointsUsers ||
+      authState.canPointsBatchFiltered ||
+      authState.canPointsBatchAll ||
+      authState.canPointsRecords ||
+      authState.canPointsMonthly ||
+      authState.canPointsSpecialRules
+    );
+    if (canPoints) tabs.push({ key: "admin-points", label: t("积分管理", "Points"), path: "/admin/points", icon: Coin });
+    if (authState.canReviewRequests && tabs.length < 3) {
+      tabs.push({ key: "requests", label: t("审核", "Review"), path: "/admin/requests", icon: Checked, badge: reviewTodoCount.value });
+    }
+    if (authState.canViewNodes && tabs.length < 3) tabs.push({ key: "nodes", label: t("节点", "Nodes"), path: "/admin/nodes", icon: Monitor });
+    if (tabs.length < 4) tabs.push({ key: "balance", label: t("积分", "My Points"), path: "/user/balance", icon: WalletFilled, dot: userPointsUnreadCount.value > 0 });
+    if (tabs.length < 4) tabs.push({ key: "accounts", label: t("账号", "Accounts"), path: "/user/accounts", icon: UserFilled, dot: userAccountProvisionHasNew.value });
+    tabs.push({ key: "more", label: t("更多", "More"), icon: Menu, dot: userNoticeHasNew.value });
+    return tabs.slice(0, 5);
+  }
+  return [
+    { key: "balance", label: t("积分", "Points"), path: "/user/balance", icon: WalletFilled, dot: userPointsUnreadCount.value > 0 },
+    { key: "usage", label: t("用量", "Usage"), path: "/user/usage", icon: DataLine },
+    { key: "accounts", label: t("账号", "Accounts"), path: "/user/accounts", icon: UserFilled, dot: userAccountProvisionHasNew.value },
+    { key: "notices", label: t("公告", "Notices"), path: "/user/notices", icon: Bell, dot: userNoticeHasNew.value },
+  ];
+});
+
+function onMobileTabClick(tab: MobileBottomTab) {
+  if (!tab.path) {
+    mobileMenuOpen.value = !mobileMenuOpen.value;
+    return;
+  }
+  mobileMenuOpen.value = false;
+  if (route.path !== tab.path) {
+    void router.push(tab.path);
+  }
+}
+
+function openMobileSearch() {
+  mobileMenuOpen.value = false;
+  mobileSearchOpen.value = true;
+  void nextTick(() => {
+    mobileSearchInputRef.value?.focus?.();
+  });
+}
+
+function closeMobileSearch() {
+  mobileSearchOpen.value = false;
+  featureSearchText.value = "";
+}
 const accountRoleLabel = computed(() => authState.role === "admin"
   ? t("管理员", "Admin")
   : authState.role === "power_user"
@@ -436,8 +677,20 @@ function queryFeatureSearch(query: string, callback: (items: FeatureSearchEntry[
   callback(results);
 }
 
+const mobileSearchResults = computed<FeatureSearchEntry[]>(() => {
+  const value = featureSearchText.value.trim();
+  if (!value) return searchableEntries.value.slice(0, 12);
+  return searchableEntries.value
+    .map((item, index) => ({ item, index, score: featureSearchScore(value, item) }))
+    .filter((row) => row.score >= 0)
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .slice(0, 14)
+    .map((row) => row.item);
+});
+
 async function openSearchEntry(item: FeatureSearchEntry) {
   featureSearchText.value = "";
+  mobileSearchOpen.value = false;
   if (route.path !== item.path) await router.push(item.path);
   if (isMobile.value) mobileMenuOpen.value = false;
 }
@@ -469,14 +722,6 @@ async function onUserCommand(command: string) {
   }
   if (command === "password") {
     await router.push("/user/change-password");
-  }
-}
-
-function syncMobileState() {
-  const next = window.innerWidth <= 920;
-  isMobile.value = next;
-  if (!next) {
-    mobileMenuOpen.value = false;
   }
 }
 
@@ -595,16 +840,21 @@ async function loadReviewTodoCount() {
   }
 }
 
-function resetReviewTodoPolling() {
+function resetReviewTodoPolling(force = false) {
   clearReviewTodoTimer();
   if (route.path.startsWith("/admin/demo")) return;
   if (!isDocumentVisible()) return;
-  loadReviewTodoCount();
+  const now = Date.now();
+  if (force || now - lastReviewPollAt >= NAV_POLL_COOLDOWN_MS) {
+    lastReviewPollAt = now;
+    loadReviewTodoCount();
+  }
   if (!canLoadReviewTodo()) return;
   reviewTodoTimer = setInterval(() => {
     if (!isDocumentVisible()) return;
+    lastReviewPollAt = Date.now();
     loadReviewTodoCount();
-  }, NAV_POLL_INTERVAL_MS);
+  }, navPollIntervalMs.value);
 }
 
 async function loadUserNoticeState() {
@@ -637,16 +887,21 @@ async function loadUserNoticeState() {
   }
 }
 
-function resetUserNoticePolling() {
+function resetUserNoticePolling(force = false) {
   clearUserNoticeTimer();
   if (route.path.startsWith("/admin/demo")) return;
   if (!isDocumentVisible()) return;
-  loadUserNoticeState();
+  const now = Date.now();
+  if (force || now - lastNoticePollAt >= NAV_POLL_COOLDOWN_MS) {
+    lastNoticePollAt = now;
+    loadUserNoticeState();
+  }
   if (!canLoadUserNotice()) return;
   userNoticeTimer = setInterval(() => {
     if (!isDocumentVisible()) return;
+    lastNoticePollAt = Date.now();
     loadUserNoticeState();
-  }, NAV_POLL_INTERVAL_MS);
+  }, navPollIntervalMs.value);
 }
 
 async function loadUserPointsState() {
@@ -671,16 +926,21 @@ async function loadUserPointsState() {
   }
 }
 
-function resetUserPointsPolling() {
+function resetUserPointsPolling(force = false) {
   clearUserPointsTimer();
   if (route.path.startsWith("/admin/demo")) return;
   if (!isDocumentVisible()) return;
-  loadUserPointsState();
+  const now = Date.now();
+  if (force || now - lastPointsPollAt >= NAV_POLL_COOLDOWN_MS) {
+    lastPointsPollAt = now;
+    loadUserPointsState();
+  }
   if (!canLoadUserPoints()) return;
   userPointsTimer = setInterval(() => {
     if (!isDocumentVisible()) return;
+    lastPointsPollAt = Date.now();
     loadUserPointsState();
-  }, NAV_POLL_INTERVAL_MS);
+  }, navPollIntervalMs.value);
 }
 
 function isProvisionMessageDestroyedLike(row: any): boolean {
@@ -716,16 +976,21 @@ async function loadUserAccountProvisionState() {
   }
 }
 
-function resetUserAccountProvisionPolling() {
+function resetUserAccountProvisionPolling(force = false) {
   clearUserAccountProvisionTimer();
   if (route.path.startsWith("/admin/demo")) return;
   if (!isDocumentVisible()) return;
-  loadUserAccountProvisionState();
+  const now = Date.now();
+  if (force || now - lastProvisionPollAt >= NAV_POLL_COOLDOWN_MS) {
+    lastProvisionPollAt = now;
+    loadUserAccountProvisionState();
+  }
   if (!canLoadUserAccountProvision()) return;
   userAccountProvisionTimer = setInterval(() => {
     if (!isDocumentVisible()) return;
+    lastProvisionPollAt = Date.now();
     loadUserAccountProvisionState();
-  }, NAV_POLL_INTERVAL_MS);
+  }, navPollIntervalMs.value);
 }
 
 function onVisibilityChange() {
@@ -745,12 +1010,27 @@ function onVisibilityChange() {
 watch(
   () => [authState.authenticated, authState.role, authState.canReviewRequests, settingsState.baseUrl, authState.csrfToken],
   () => {
-    resetReviewTodoPolling();
-    resetUserNoticePolling();
-    resetUserPointsPolling();
-    resetUserAccountProvisionPolling();
+    resetReviewTodoPolling(true);
+    resetUserNoticePolling(true);
+    resetUserPointsPolling(true);
+    resetUserAccountProvisionPolling(true);
   },
   { immediate: true },
+);
+
+watch(isMobile, (mobile) => {
+  if (!mobile) {
+    mobileMenuOpen.value = false;
+    mobileSearchOpen.value = false;
+  }
+});
+
+watch(
+  () => [mobileMenuOpen.value, mobileSearchOpen.value],
+  ([menuOpen, searchOpen]) => {
+    if (typeof document === "undefined") return;
+    document.body.style.overflow = (menuOpen || searchOpen) ? "hidden" : "";
+  },
 );
 
 watch(
@@ -758,17 +1038,16 @@ watch(
   () => {
     if (isMobile.value) {
       mobileMenuOpen.value = false;
+      mobileSearchOpen.value = false;
     }
-    resetReviewTodoPolling();
-    resetUserNoticePolling();
-    resetUserPointsPolling();
-    resetUserAccountProvisionPolling();
+    resetReviewTodoPolling(false);
+    resetUserNoticePolling(false);
+    resetUserPointsPolling(false);
+    resetUserAccountProvisionPolling(false);
   },
 );
 
 onMounted(() => {
-  syncMobileState();
-  window.addEventListener("resize", syncMobileState);
   window.addEventListener("gpuops-announcement-seen", loadUserNoticeState);
   window.addEventListener("gpuops-points-seen", loadUserPointsState);
   document.addEventListener("visibilitychange", onVisibilityChange);
@@ -780,7 +1059,9 @@ onBeforeUnmount(() => {
   clearUserNoticeTimer();
   clearUserPointsTimer();
   clearUserAccountProvisionTimer();
-  window.removeEventListener("resize", syncMobileState);
+  if (typeof document !== "undefined") {
+    document.body.style.overflow = "";
+  }
   window.removeEventListener("gpuops-announcement-seen", loadUserNoticeState);
   window.removeEventListener("gpuops-points-seen", loadUserPointsState);
   document.removeEventListener("visibilitychange", onVisibilityChange);
@@ -1174,70 +1455,327 @@ onBeforeUnmount(() => {
   position: relative;
   z-index: 1;
 }
+.content-shell {
+  min-width: 0;
+  flex-direction: column;
+}
 .mobile-mask {
   position: fixed;
   inset: 0;
   z-index: 1100;
-  background: rgba(15, 23, 42, 0.45);
+  background: rgba(15, 23, 42, 0.48);
 }
-.mobile-menu-toggle {
+.mobile-drawer-close {
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 10px;
+  color: #cbd5e1;
+  background: rgba(255, 255, 255, 0.06);
+  cursor: pointer;
+}
+.mobile-aside-footer {
+  padding: 10px 12px calc(14px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(9, 19, 33, 0.72);
+}
+.mobile-conn-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 10px;
+  color: #cbd5e1;
+  background: rgba(255, 255, 255, 0.05);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mobile-conn-editor {
+  margin-top: 8px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.mobile-header {
+  min-height: calc(48px + env(safe-area-inset-top, 0px)) !important;
+  height: auto !important;
+  padding: env(safe-area-inset-top, 0px) 8px 0 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  flex-wrap: nowrap !important;
+  gap: 6px !important;
+  background: #ffffff !important;
+  border-bottom: 1px solid #e2e8f0 !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
+}
+.mobile-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.mobile-page-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: #0f172a;
-  font-weight: 700;
+  font-size: 16px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+}
+.mobile-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.mobile-icon-btn {
+  width: 38px;
+  height: 38px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   padding: 0;
+  border: none;
+  border-radius: 10px;
+  color: #1e293b;
+  background: transparent;
+  cursor: pointer;
+}
+.mobile-icon-btn:active {
+  background: #f1f5f9;
+}
+.mobile-lang-btn {
+  min-width: 34px;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid #dbe3ef;
+  border-radius: 8px;
+  color: #334155;
+  background: #f8fafc;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.mobile-avatar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  cursor: pointer;
+}
+.mobile-dropdown-user {
+  color: #475569;
+  font-size: 12px;
+  font-weight: 600;
+}
+.mobile-search-sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  background: rgba(15, 23, 42, 0.46);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+}
+.mobile-search-panel {
+  width: 100%;
+  max-height: 82dvh;
+  display: flex;
+  flex-direction: column;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 14px;
+  border-radius: 0 0 18px 18px;
+  background: #ffffff;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.16);
+}
+.mobile-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mobile-search-cancel {
+  flex: 0 0 auto;
+  padding: 6px 8px;
+  border: none;
+  background: transparent;
+  color: #2563eb;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mobile-search-list {
+  margin-top: 10px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mobile-search-item {
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid #edf2f7;
+  border-radius: 11px;
+  background: #f8fafc;
+  text-align: left;
+  cursor: pointer;
+}
+.mobile-search-item:active {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+}
+.mobile-search-item-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mobile-search-item-head strong {
+  color: #0f172a;
+  font-size: 14px;
+}
+.mobile-search-item-head span {
+  color: #2563eb;
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.mobile-search-item small {
+  display: block;
+  margin-top: 3px;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.35;
+}
+.mobile-search-empty {
+  padding: 24px 0;
+  text-align: center;
+  color: #94a3b8;
+  font-size: 13px;
+}
+.mobile-tabbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1050;
+  display: flex;
+  align-items: stretch;
+  justify-content: space-around;
+  min-height: calc(56px + env(safe-area-inset-bottom, 0px));
+  padding: 4px 4px calc(4px + env(safe-area-inset-bottom, 0px));
+  background: #ffffff;
+  border-top: 1px solid #e2e8f0;
+  box-shadow: 0 -2px 10px rgba(15, 23, 42, 0.04);
+}
+.mobile-tab-item {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 4px 2px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: #64748b;
+  cursor: pointer;
+}
+.mobile-tab-item.active {
+  color: #2563eb;
+}
+.mobile-tab-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+}
+.mobile-tab-label {
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.mobile-tab-dot {
+  position: absolute;
+  top: 0;
+  right: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ef4444;
+  border: 1.5px solid #ffffff;
+}
+.mobile-tab-badge {
+  position: absolute;
+  top: -4px;
+  right: -10px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #ffffff;
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
 }
 
-@media (max-width: 920px) {
-  .shell {
-    overflow-x: hidden;
-  }
-  .mobile-shell .aside {
-    position: fixed;
-    top: 0;
-    left: 0;
-    bottom: 0;
-    width: 244px !important;
-    z-index: 1200;
-    overflow-y: auto;
-    transform: translateX(-104%);
-    transition: transform 0.2s ease;
-  }
-  .mobile-shell.mobile-menu-open .aside {
-    transform: translateX(0);
-  }
-  .mobile-shell .header {
-    padding: 8px 12px;
-  }
-  .mobile-shell .main {
-    padding: 10px;
-  }
-  .header {
-    flex-wrap: wrap;
-  }
-  .header-left {
-    width: auto;
-    flex: 1 1 auto;
-  }
-  .header-right {
-    width: auto;
-    justify-content: flex-end;
-    overflow-x: auto;
-  }
-  .header-search {
-    order: 3;
-    width: 100%;
-    min-width: 0;
-    flex: 1 0 100%;
-  }
-  .user-menu-trigger {
-    min-width: 0;
-    padding-right: 7px;
-  }
-  .user-meta {
-    display: none;
-  }
-  .controller-editor {
-    width: 100%;
-    flex-wrap: wrap;
-  }
+.mobile-shell {
+  overflow-x: hidden;
+}
+.mobile-shell .aside {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: min(82vw, 286px) !important;
+  height: 100dvh;
+  z-index: 1200;
+  background: #0f172a;
+  box-shadow: 6px 0 24px rgba(15, 23, 42, 0.25);
+  transform: translate3d(-104%, 0, 0);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+.mobile-shell.mobile-menu-open .aside {
+  transform: translate3d(0, 0, 0);
+}
+.mobile-shell .brand {
+  min-height: 60px;
+  padding: calc(12px + env(safe-area-inset-top, 0px)) 12px 12px 14px;
+}
+.mobile-shell .menu :deep(.el-sub-menu__title) {
+  height: 44px;
+  font-size: 14px;
+}
+.mobile-shell .menu :deep(.el-menu-item) {
+  height: 44px;
+  font-size: 13.5px;
+}
+.mobile-shell .main.mobile-main {
+  padding: 8px 10px calc(68px + env(safe-area-inset-bottom, 0px));
 }
 </style>

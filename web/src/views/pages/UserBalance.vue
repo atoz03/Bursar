@@ -77,6 +77,34 @@
         :closable="false"
         style="margin-bottom: 12px; border: 2px solid #dc2626"
       />
+      <div v-if="isMobile && resp" class="mobile-balance-hero">
+        <div class="mobile-balance-top">
+          <div>
+            <span class="mobile-balance-label">总可用积分</span>
+            <strong class="mobile-balance-total">{{ fmt2(resp.total_balance ?? (usableBalance + (resp.exclusive_balance ?? 0))) }}</strong>
+          </div>
+          <el-tag :type="tagType(resp.status)" effect="dark">{{ statusLabel(resp.status) }}</el-tag>
+        </div>
+        <div class="mobile-balance-grid">
+          <div class="mobile-balance-cell">
+            <span>通用积分</span>
+            <b>{{ fmt2(resp.general_balance ?? resp.balance) }}</b>
+          </div>
+          <div class="mobile-balance-cell">
+            <span>结转积分</span>
+            <b>{{ fmt2(resp.carryover_balance ?? 0) }}</b>
+          </div>
+          <div class="mobile-balance-cell">
+            <span>充值积分</span>
+            <b>{{ fmt2(resp.topup_balance ?? 0) }}</b>
+          </div>
+          <div class="mobile-balance-cell">
+            <span>专属积分</span>
+            <b>{{ fmt2(resp.exclusive_balance ?? 0) }}</b>
+          </div>
+        </div>
+      </div>
+
       <el-card style="margin-bottom: 12px">
         <template #header>
           <div class="row">
@@ -93,6 +121,18 @@
           </div>
         </template>
         <div v-if="pointsRecords.length === 0" class="empty-tip">暂无积分新增记录</div>
+        <div v-else-if="isMobile" class="mobile-record-list">
+          <div v-for="(row, idx) in pointsRecords.slice(0, 30)" :key="row.recharge_id ?? idx" class="mobile-record-item">
+            <div class="mobile-record-head">
+              <span class="mobile-record-method">{{ pointsMethodLabel(row.method) }}</span>
+              <span :class="Number(row.amount || 0) >= 0 ? 'delta-plus' : 'delta-minus'">
+                {{ Number(row.amount || 0) >= 0 ? "+" : "" }}{{ fmt2(row.amount || 0) }}
+              </span>
+            </div>
+            <div class="mobile-record-meta">{{ fmtTime(row.created_at) }}</div>
+            <div v-if="row.reason" class="mobile-record-reason">{{ row.reason }}</div>
+          </div>
+        </div>
         <el-table v-else :data="pointsRecords" stripe size="small" max-height="280">
           <el-table-column label="时间" width="180">
             <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
@@ -113,7 +153,7 @@
         </el-table>
       </el-card>
 
-      <el-descriptions v-if="resp" :column="2" border>
+      <el-descriptions v-if="resp" :column="isMobile ? 1 : 2" border>
         <el-descriptions-item label="用户名">{{ resp.username }}</el-descriptions-item>
         <el-descriptions-item label="通用积分">{{ fmt2(resp.general_balance ?? resp.balance) }}</el-descriptions-item>
         <el-descriptions-item label="结转积分">{{ fmt2(resp.carryover_balance ?? 0) }}</el-descriptions-item>
@@ -156,6 +196,9 @@ import { settingsState } from "../../lib/settingsStore";
 import { useRouter } from "vue-router";
 import { authState } from "../../lib/authStore";
 import { formatServerDate, formatServerDateTime, getServerTodayDateText } from "../../lib/time";
+import { deviceState } from "../../lib/device";
+
+const isMobile = computed(() => deviceState.isMobile);
 
 const loading = ref(false);
 const error = ref("");
@@ -329,6 +372,87 @@ query();
 .empty-tip { color: #64748b; font-size: 13px; }
 .delta-plus { color: #15803d; font-weight: 700; }
 .delta-minus { color: #b91c1c; font-weight: 700; }
+.mobile-balance-hero {
+  margin-bottom: 12px;
+  padding: 14px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #1d4ed8 0%, #2563eb 100%);
+  color: #ffffff;
+}
+.mobile-balance-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.mobile-balance-label {
+  display: block;
+  font-size: 12px;
+  opacity: 0.86;
+}
+.mobile-balance-total {
+  display: block;
+  margin-top: 4px;
+  font-size: 28px;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+.mobile-balance-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+.mobile-balance-cell {
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.14);
+}
+.mobile-balance-cell span {
+  display: block;
+  font-size: 11px;
+  opacity: 0.85;
+}
+.mobile-balance-cell b {
+  display: block;
+  margin-top: 3px;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.mobile-record-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mobile-record-item {
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+.mobile-record-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mobile-record-method {
+  color: #0f172a;
+  font-size: 13px;
+  font-weight: 650;
+}
+.mobile-record-meta {
+  margin-top: 3px;
+  color: #64748b;
+  font-size: 11.5px;
+}
+.mobile-record-reason {
+  margin-top: 4px;
+  color: #334155;
+  font-size: 12px;
+  line-height: 1.4;
+}
 @media (max-width: 900px) {
   .row {
     flex-wrap: wrap;

@@ -1,6 +1,6 @@
 <template>
   <div class="page-container fade-in">
-    <section class="ops-page-hero nodes-hero">
+    <section v-if="!isMobile" class="ops-page-hero nodes-hero">
       <div class="ops-hero-copy">
         <span class="ops-eyebrow">NODE OPERATIONS</span>
         <div class="ops-title-row">
@@ -19,6 +19,17 @@
         </el-button>
       </div>
     </section>
+
+    <div v-if="isMobile" class="mobile-nodes-bar">
+      <div class="mobile-nodes-summary">
+        <span><b>{{ onlineNodeCount }}/{{ rows.length }}</b> {{ t("在线", "Online") }}</span>
+        <span><b>{{ totalGpuProcesses }}</b> GPU</span>
+        <span><b>{{ totalCpuProcesses }}</b> CPU</span>
+      </div>
+      <el-button :loading="loading" size="small" type="primary" @click="reload">
+        <el-icon><Refresh /></el-icon>
+      </el-button>
+    </div>
 
     <el-alert v-if="error" :title="error" type="error" show-icon closable class="error-alert" role="alert" @close="error = ''" />
     <el-alert v-if="success" :title="success" type="success" show-icon closable class="success-alert" @close="success = ''" />
@@ -47,7 +58,7 @@
     </el-alert>
 
     <!-- 统计卡片 -->
-    <div v-if="rows.length > 0" class="ops-metric-grid nodes-metric-grid">
+    <div v-if="!isMobile && rows.length > 0" class="ops-metric-grid nodes-metric-grid">
       <article class="ops-metric-card ops-tone-green">
         <span>{{ t("在线节点", "Online nodes") }}</span>
         <strong>{{ onlineNodeCount }}<small>/ {{ rows.length }}</small></strong>
@@ -71,7 +82,87 @@
     </div>
 
     <!-- 节点列表 -->
-    <el-card class="table-card">
+    <template v-if="isMobile">
+      <div v-if="sortedRows.length === 0" class="mobile-empty-box">{{ t("暂无节点数据", "No nodes") }}</div>
+      <div v-else class="mobile-nodes-list">
+        <article v-for="row in sortedRows" :key="row.node_id" class="mobile-node-card">
+          <div class="mobile-node-head">
+            <div class="mobile-node-id-wrap">
+              <button type="button" class="mobile-node-id-btn" @click="openNodeDetail(row)">{{ row.node_id }}</button>
+              <span v-if="hasNodeSecurityRisk(row)" class="risk-emoji">{{ nodeRiskEmoji(row) }}</span>
+              <el-tag size="small" effect="plain" :type="nodeStatusTagType(row)" @click="onNodeHeartbeatTagClick(row)">
+                {{ nodeStatusText(row) }}
+              </el-tag>
+              <el-tag v-if="nodeServiceHealthText(row)" size="small" effect="plain" :type="nodeServiceHealthTagType(row)" @click="onNodeServiceTagClick(row)">
+                {{ nodeServiceHealthText(row) }}
+              </el-tag>
+              <el-tag v-if="row.ssh_exclusive_enabled" size="small" type="danger" effect="dark">独享中</el-tag>
+            </div>
+            <el-button size="small" type="primary" plain @click="openNodeDetail(row)">详情</el-button>
+          </div>
+
+          <div class="mobile-node-stats">
+            <div><span>GPU进程</span><b>{{ row.gpu_process_count ?? 0 }}</b></div>
+            <div><span>CPU进程</span><b>{{ row.cpu_process_count ?? 0 }}</b></div>
+            <div><span>SSH在线</span><b>{{ row.ssh_active_count ?? 0 }}</b></div>
+            <div><span>当次积分</span><b>{{ Number(row.cost_total || 0).toFixed(2) }}</b></div>
+          </div>
+
+          <div class="mobile-node-meta">
+            <span v-if="row.gpu_model || row.gpu_count">{{ row.gpu_model || "GPU" }} × {{ row.gpu_count || 0 }}</span>
+            <span>Agent {{ displayAgentVersion(row.agent_version) }}</span>
+            <span>/ {{ fmtGB(row.disk_used_gb) }}/{{ fmtGB(row.disk_total_gb) }}</span>
+            <span>{{ formatTime(row.last_seen_at) }}</span>
+          </div>
+
+          <div class="mobile-node-switches">
+            <div class="mobile-node-sw">
+              <span>SSH拦截</span>
+              <el-switch
+                :model-value="!!row.ssh_guard_enabled"
+                size="small"
+                :loading="guardUpdatingNodeId === row.node_id"
+                :disabled="!canManageNodes || guardUpdatingNodeId === row.node_id"
+                @change="(v: boolean) => onNodeSSHGuardToggle(row, v)"
+              />
+            </div>
+            <div class="mobile-node-sw">
+              <span>积分拦截</span>
+              <el-switch
+                :model-value="!!row.points_intercept_enabled"
+                size="small"
+                :loading="pointsUpdatingNodeId === row.node_id"
+                :disabled="!canManageNodes || pointsUpdatingNodeId === row.node_id"
+                @change="(v: boolean) => onNodePointsInterceptToggle(row, v)"
+              />
+            </div>
+            <div class="mobile-node-sw">
+              <span>硬盘配额</span>
+              <el-switch
+                :model-value="!!row.disk_quota_enabled"
+                size="small"
+                :loading="diskQuotaUpdatingNodeId === row.node_id"
+                :disabled="!canManageNodes || diskQuotaUpdatingNodeId === row.node_id"
+                @change="(v: boolean) => onNodeDiskQuotaToggle(row, v)"
+              />
+            </div>
+          </div>
+
+          <div class="mobile-node-actions">
+            <el-button size="small" type="primary" :loading="syncingNodeId === row.node_id" :disabled="!canManageNodes" @click="syncNodeNow(row.node_id)">同步</el-button>
+            <el-button size="small" type="danger" :loading="disconnectingNodeId === row.node_id" :disabled="!canManageNodes" @click="disconnectAllSSH(row)">踢SSH</el-button>
+            <el-button size="small" type="danger" plain :loading="killingProcNodeId === row.node_id" :disabled="!canManageNodes" @click="killAllUserProcesses(row)">清进程</el-button>
+            <el-button v-if="canManageNodes" size="small" @click="openNodePointsPolicyDialog(row)">限速</el-button>
+            <el-button v-if="canManageNodes" size="small" @click="openNodeDiskQuotaDialog(row)">配额</el-button>
+            <el-button v-if="canManageNodes" size="small" @click="openNodePriceDialog(row)">计费</el-button>
+            <el-button v-if="canManageNodes" size="small" @click="openNodeExclusiveDialog(row)">独享</el-button>
+            <el-button v-if="canManageNodes" size="small" @click="openNodeVisibilityDialog(row)">可见</el-button>
+          </div>
+        </article>
+      </div>
+    </template>
+
+    <el-card v-else class="table-card">
       <template #header>
         <div class="card-header">
           <div class="card-title">
@@ -416,7 +507,7 @@
     <el-drawer
       v-model="detailVisible"
       :title="`节点详情：${detailNodeId || '-'}`"
-      size="78%"
+      :size="isMobile ? '96%' : '78%'"
       :destroy-on-close="false"
       @closed="stopDetailAutoRefresh"
     >
@@ -1458,8 +1549,11 @@ import { settingsState } from "../../lib/settingsStore";
 import { authState } from "../../lib/authStore";
 import { formatServerDateTime } from "../../lib/time";
 import { pickText } from "../../lib/uiLocale";
+import { deviceState } from "../../lib/device";
 import { Monitor, Refresh, Cpu, Coin, Clock, List, Document, User, UserFilled, WarningFilled } from "@element-plus/icons-vue";
 import dayjs from "dayjs";
+
+const isMobile = computed(() => deviceState.isMobile);
 
 const loading = ref(false);
 const error = ref("");
@@ -3793,6 +3887,121 @@ onBeforeUnmount(() => {
   .charts-grid {
     grid-template-columns: 1fr;
   }
+}
+
+.mobile-nodes-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #ffffff;
+}
+.mobile-nodes-summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: #475569;
+  font-size: 12.5px;
+}
+.mobile-nodes-summary b {
+  color: #0f172a;
+  font-size: 14px;
+}
+.mobile-nodes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mobile-node-card {
+  padding: 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+.mobile-node-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mobile-node-id-wrap {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mobile-node-id-btn {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #2563eb;
+  font-size: 16px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.mobile-node-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 9px;
+  padding: 8px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #edf2f7;
+}
+.mobile-node-stats span {
+  display: block;
+  color: #64748b;
+  font-size: 10.5px;
+}
+.mobile-node-stats b {
+  display: block;
+  margin-top: 2px;
+  color: #0f172a;
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+}
+.mobile-node-meta {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: #64748b;
+  font-size: 11.5px;
+}
+.mobile-node-switches {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px solid #edf2f7;
+}
+.mobile-node-sw {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  color: #475569;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.mobile-node-actions {
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px solid #edf2f7;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mobile-node-actions .el-button {
+  margin-left: 0 !important;
 }
 
 @keyframes fadeIn {

@@ -21,6 +21,20 @@
     <div class="content-stack">
       <el-alert v-if="error" :title="error" type="error" show-icon />
       <el-alert v-if="success" :title="success" type="success" show-icon />
+
+      <nav v-if="isMobile" class="mobile-seg-tabs">
+        <button type="button" class="mobile-seg-tab" :class="{ active: activeMobileTab === 'users' }" @click="activeMobileTab = 'users'">
+          <span>平台账号</span><em>{{ filteredRows.length }}</em>
+        </button>
+        <button type="button" class="mobile-seg-tab" :class="{ active: activeMobileTab === 'deleted' }" @click="activeMobileTab = 'deleted'">
+          <span>已删除</span><em>{{ deletedRows.length }}</em>
+        </button>
+        <button type="button" class="mobile-seg-tab" :class="{ active: activeMobileTab === 'due' }" @click="activeMobileTab = 'due'">
+          <span>毕业提醒</span><em>{{ dueRows.length }}</em>
+        </button>
+      </nav>
+
+      <template v-if="!isMobile || activeMobileTab === 'users'">
       <div class="section-title-wrap">
         <span class="section-icon tone-list"><el-icon><List /></el-icon></span>
         <div>
@@ -58,7 +72,50 @@
         class="mb"
       />
 
-      <el-table :data="filteredRows" stripe max-height="var(--ops-table-max-height)" empty-text="暂无数据" @sort-change="onAdminUserSortChange">
+      <template v-if="isMobile">
+        <div v-if="pagedMobileUsers.length === 0" class="mobile-empty-box">暂无数据</div>
+        <div v-else class="mobile-card-list">
+          <article v-for="row in pagedMobileUsers" :key="row.username" class="mobile-item-card">
+            <div class="mobile-item-head">
+              <div class="mobile-item-title">
+                <button type="button" class="username-link" @click="openProfile(row.username)">{{ row.username }}</button>
+                <span v-if="isBlack(row)" class="black-badge">黑</span>
+                <span v-if="isWhite(row)" class="white-badge">白</span>
+                <span v-if="isExempt(row)" class="exempt-badge">豁</span>
+                <el-tag size="small" type="info">{{ roleText(row.role) }}</el-tag>
+              </div>
+              <el-tag size="small" :type="row.two_factor_enabled ? 'success' : 'info'">2FA {{ row.two_factor_enabled ? "开" : "关" }}</el-tag>
+            </div>
+            <div class="mobile-item-kv">
+              <span>总积分 <b>{{ fmt2(row.total_balance ?? ((row.balance ?? 0) + (row.carryover_balance ?? 0) + (row.topup_balance ?? 0) + (row.exclusive_balance ?? 0))) }}</b></span>
+              <span>状态 <b>{{ effectiveStatus(row) }}</b></span>
+              <span v-if="row.real_name">{{ row.real_name }}</span>
+              <span v-if="row.student_id">{{ row.student_id }}</span>
+              <span v-if="row.platform_uid != null">UID {{ row.platform_uid }}</span>
+            </div>
+            <div v-if="row.email" class="mobile-item-sub">{{ row.email }}</div>
+            <div class="mobile-item-actions">
+              <el-button v-if="authState.role === 'admin' || authState.canPointsUsers" size="small" :disabled="row.role !== 'user'" @click="goPoints(row)">积分</el-button>
+              <el-button v-if="!isBlack(row)" size="small" type="danger" :disabled="row.role !== 'user'" @click="blockUser(row)">拉黑</el-button>
+              <el-button v-else size="small" type="success" :disabled="row.role !== 'user'" @click="unblockUser(row)">解黑</el-button>
+              <el-button size="small" type="warning" :disabled="row.role !== 'user'" @click="deleteUser(row)">删除</el-button>
+              <el-button size="small" @click="queryDuplicates(row)">查重</el-button>
+            </div>
+          </article>
+        </div>
+        <div v-if="filteredRows.length > MOBILE_PAGE_SIZE" class="mobile-pager-box">
+          <el-pagination
+            v-model:current-page="mobileUserPage"
+            :page-size="MOBILE_PAGE_SIZE"
+            :total="filteredRows.length"
+            layout="prev, pager, next"
+            small
+            background
+          />
+        </div>
+      </template>
+
+      <el-table v-else :data="filteredRows" stripe max-height="var(--ops-table-max-height)" empty-text="暂无数据" @sort-change="onAdminUserSortChange">
         <el-table-column type="expand">
           <template #default="{ row }">
             <div class="expand-wrap">
@@ -142,8 +199,10 @@
           </template>
         </el-table-column>
       </el-table>
+      </template>
 
-      <el-divider />
+      <template v-if="!isMobile || activeMobileTab === 'deleted'">
+      <el-divider v-if="!isMobile" />
       <div class="row">
         <div class="section-title-wrap">
           <span class="section-icon tone-delete"><el-icon><Delete /></el-icon></span>
@@ -153,7 +212,37 @@
           </div>
         </div>
       </div>
-      <el-table :data="deletedRows" stripe height="280" empty-text="暂无数据">
+      <template v-if="isMobile">
+        <div v-if="pagedMobileDeleted.length === 0" class="mobile-empty-box">暂无数据</div>
+        <div v-else class="mobile-card-list">
+          <article v-for="row in pagedMobileDeleted" :key="row.deleted_id" class="mobile-item-card">
+            <div class="mobile-item-head">
+              <div class="mobile-item-title">
+                <strong>{{ row.username }}</strong>
+                <span v-if="row.real_name" class="mobile-item-sub">{{ row.real_name }}</span>
+              </div>
+              <el-button size="small" type="primary" @click="restoreUser(row)">恢复</el-button>
+            </div>
+            <div class="mobile-item-kv">
+              <span>UID {{ row.platform_uid ?? "-" }}</span>
+              <span v-if="row.student_id">{{ row.student_id }}</span>
+              <span>{{ fmtTime(row.deleted_at) }}</span>
+            </div>
+            <div v-if="row.delete_reason" class="mobile-item-sub">{{ row.delete_reason }}</div>
+          </article>
+        </div>
+        <div v-if="deletedRows.length > MOBILE_PAGE_SIZE" class="mobile-pager-box">
+          <el-pagination
+            v-model:current-page="mobileDeletedPage"
+            :page-size="MOBILE_PAGE_SIZE"
+            :total="deletedRows.length"
+            layout="prev, pager, next"
+            small
+            background
+          />
+        </div>
+      </template>
+      <el-table v-else :data="deletedRows" stripe height="280" empty-text="暂无数据">
         <el-table-column prop="deleted_id" label="删除ID" width="90" />
         <el-table-column prop="username" label="平台账号" width="150" />
         <el-table-column label="平台UID" width="110">
@@ -176,8 +265,10 @@
           </template>
         </el-table-column>
       </el-table>
+      </template>
 
-      <el-divider />
+      <template v-if="!isMobile || activeMobileTab === 'due'">
+      <el-divider v-if="!isMobile" />
       <div class="row">
         <div class="section-title-wrap">
           <span class="section-icon tone-remind"><el-icon><Bell /></el-icon></span>
@@ -197,7 +288,39 @@
           </el-button>
         </div>
       </div>
-      <el-table :data="dueRows" stripe height="320" @selection-change="onDueSelectionChange" empty-text="暂无数据">
+      <template v-if="isMobile">
+        <div v-if="pagedMobileDue.length === 0" class="mobile-empty-box">暂无数据</div>
+        <div v-else class="mobile-card-list">
+          <article v-for="row in pagedMobileDue" :key="row.username" class="mobile-item-card">
+            <div class="mobile-item-head">
+              <div class="mobile-item-title">
+                <button type="button" class="username-link" @click="openProfile(row.username)">{{ row.username }}</button>
+                <span v-if="row.real_name" class="mobile-item-sub">{{ row.real_name }}</span>
+              </div>
+              <el-button size="small" type="primary" :loading="sendLoading" @click="sendSingleDueUser(row)">发送</el-button>
+            </div>
+            <div class="mobile-item-kv">
+              <span>毕业 {{ fmtGrad(row.expected_graduation_year, row.expected_graduation_month) }}</span>
+              <span>已到期 {{ row.overdue_months }} 月</span>
+              <span :style="{ color: row.send_success ? '#16a34a' : (row.send_error ? '#dc2626' : '#475569') }">
+                {{ row.send_success ? "发送成功" : (row.send_error || "未发送") }}
+              </span>
+            </div>
+            <div v-if="row.email" class="mobile-item-sub">{{ row.email }}</div>
+          </article>
+        </div>
+        <div v-if="dueRows.length > MOBILE_PAGE_SIZE" class="mobile-pager-box">
+          <el-pagination
+            v-model:current-page="mobileDuePage"
+            :page-size="MOBILE_PAGE_SIZE"
+            :total="dueRows.length"
+            layout="prev, pager, next"
+            small
+            background
+          />
+        </div>
+      </template>
+      <el-table v-else :data="dueRows" stripe height="320" @selection-change="onDueSelectionChange" empty-text="暂无数据">
         <el-table-column type="selection" width="48" />
         <el-table-column prop="username" label="用户名" width="140">
           <template #default="{ row }">
@@ -224,6 +347,7 @@
           </template>
         </el-table-column>
       </el-table>
+      </template>
     </div>
 
     <el-dialog v-model="profileVisible" width="680px">
@@ -404,6 +528,26 @@ import { authState } from "../../lib/authStore";
 import { useRouter } from "vue-router";
 import { formatServerDateTime } from "../../lib/time";
 import { Bell, Check, Connection, Delete, List, UserFilled, WarningFilled } from "@element-plus/icons-vue";
+import { deviceState } from "../../lib/device";
+
+const MOBILE_PAGE_SIZE = 15;
+const isMobile = computed(() => deviceState.isMobile);
+const activeMobileTab = ref<"users" | "deleted" | "due">("users");
+const mobileUserPage = ref(1);
+const mobileDeletedPage = ref(1);
+const mobileDuePage = ref(1);
+const pagedMobileUsers = computed(() => {
+  const start = (mobileUserPage.value - 1) * MOBILE_PAGE_SIZE;
+  return filteredRows.value.slice(start, start + MOBILE_PAGE_SIZE);
+});
+const pagedMobileDeleted = computed(() => {
+  const start = (mobileDeletedPage.value - 1) * MOBILE_PAGE_SIZE;
+  return deletedRows.value.slice(start, start + MOBILE_PAGE_SIZE);
+});
+const pagedMobileDue = computed(() => {
+  const start = (mobileDuePage.value - 1) * MOBILE_PAGE_SIZE;
+  return dueRows.value.slice(start, start + MOBILE_PAGE_SIZE);
+});
 
 const loading = ref(false);
 const exportLoading = ref(false);

@@ -400,9 +400,10 @@ async function loadMonitor(): Promise<void> {
 }
 
 function startRefresh(): void {
+  const intervalMs = (document.documentElement.classList.contains("is-mobile-ua") ? AUTO_REFRESH_SECONDS * 2 : AUTO_REFRESH_SECONDS) * 1000;
   refreshTimer = setInterval(() => {
     if (!document.hidden) void loadMonitor();
-  }, AUTO_REFRESH_SECONDS * 1000);
+  }, intervalMs);
 }
 
 onMounted(() => {
@@ -584,21 +585,25 @@ onBeforeUnmount(() => {
 .node-footer .heartbeat { justify-self: stretch; }
 
 @media (max-width: 950px) {
-  .monitor-summary-grid { grid-template-columns: repeat(2, 1fr); }
+  .monitor-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 760px) {
-  .monitor-toolbar { align-items: stretch; flex-direction: column; }
+  .monitor-toolbar { align-items: stretch; flex-direction: column; gap: 10px; }
+  .filter-tabs { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .filter-tabs button { flex: 0 0 auto; white-space: nowrap; }
   .node-grid, .skeleton-grid { grid-template-columns: minmax(0, 1fr); }
-  .node-grid { grid-auto-rows: 485px; }
+  .node-grid { grid-auto-rows: auto; }
+  .gpu-grid { overflow: visible; max-height: none; padding-right: 0; }
   .node-search { width: 100%; }
+  .node-card { height: auto; padding: 14px; background: #ffffff; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05); }
+  .node-card:hover { transform: none; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05); }
 }
 
 @media (max-width: 500px) {
-  .monitor-summary-grid { grid-template-columns: 1fr; }
-  .primary-metrics, .gpu-grid { grid-template-columns: 1fr; }
-  .node-grid { grid-auto-rows: 535px; }
-  .gpu-grid { max-height: none; }
-  .node-card { padding: 15px; }
+  .monitor-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .primary-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }
+  .gpu-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .node-footer { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
 }
 </style>

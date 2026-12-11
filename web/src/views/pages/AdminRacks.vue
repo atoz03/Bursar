@@ -640,9 +640,11 @@ onBeforeUnmount(() => {
   .rack-actions { justify-content: flex-end; }
   .rack-grid { grid-template-columns: minmax(0, 1fr); }
   .section-heading { align-items: flex-start; flex-direction: column; }
+  .rack-card, .unassigned-card { background: #ffffff; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05); }
+  .rack-card:hover { transform: none; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05); }
 }
 @media (max-width: 520px) {
-  .rack-summary-grid { grid-template-columns: 1fr; }
+  .rack-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .form-grid { grid-template-columns: 1fr; }
   .rack-card { padding: 14px; }
 }

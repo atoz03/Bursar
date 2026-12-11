@@ -604,11 +604,16 @@ onMounted(() => { void loadDashboard(true); });
   .overview-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 760px) {
+  .range-panel { padding: 12px; gap: 10px; background: #ffffff; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05); }
   .range-picker-wrap { align-items: stretch; flex-direction: column; }
   .range-picker-wrap :deep(.el-date-editor) { width: 100%; }
-  .users-head { align-items: flex-start; flex-direction: column; }
+  .quick-ranges { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; padding-bottom: 2px; }
+  .quick-ranges :deep(.el-button) { flex: 0 0 auto; }
+  .panel { padding: 12px 14px; border-radius: 14px; background: #ffffff; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05); }
+  .trend-summary, .monthly-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; }
+  .users-head { align-items: flex-start; flex-direction: column; gap: 10px; }
   .table-tools { justify-content: flex-start; width: 100%; }
-  .keyword-input { width: min(100%, 240px); }
-  .drawer-metrics { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .keyword-input, .activity-select { width: 100%; }
+  .drawer-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 </style>

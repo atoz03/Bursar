@@ -1,6 +1,6 @@
 <template>
-  <div class="content-stack">
-    <section class="ops-page-hero">
+  <div class="content-stack" :class="{ 'mobile-points-stack': isMobile }">
+    <section v-if="!isMobile" class="ops-page-hero">
       <div class="ops-hero-copy">
         <span class="ops-eyebrow">POINTS OPERATIONS</span>
         <div class="ops-title-row">
@@ -16,8 +16,27 @@
       </div>
     </section>
 
-    <el-card v-if="allowPointsUsers" class="section-card">
-      <template #header>
+    <div v-if="isMobile" class="mobile-points-topbar">
+      <nav v-if="mobileTabs.length > 1" class="mobile-section-tabs">
+        <button
+          v-for="tab in mobileTabs"
+          :key="tab.key"
+          type="button"
+          class="mobile-section-tab"
+          :class="{ active: activeMobileTab === tab.key }"
+          @click="selectMobileTab(tab.key)"
+        >
+          <span>{{ tab.label }}</span>
+          <em v-if="tab.count != null">{{ tab.count }}</em>
+        </button>
+      </nav>
+      <el-button :loading="loading" size="small" circle class="mobile-refresh-btn" @click="reloadAll">
+        <el-icon><Refresh /></el-icon>
+      </el-button>
+    </div>
+
+    <el-card v-if="allowPointsUsers && showMobileSection('users')" class="section-card">
+      <template v-if="!isMobile" #header>
         <div class="section-head">
           <div class="section-title-wrap">
             <span class="section-icon tone-points"><el-icon><Coin /></el-icon></span>
@@ -30,16 +49,39 @@
       </template>
 
       <el-alert
+        v-if="!isMobile"
         title="积分低于 -10 时，系统将中断关联节点上的进程。"
         type="warning"
         :closable="false"
         show-icon
         style="margin-bottom: 12px"
       />
-      <el-alert v-if="error" :title="error" type="error" show-icon style="margin-bottom: 12px" />
-      <el-alert v-if="success" :title="success" type="success" show-icon style="margin-bottom: 12px" />
+      <el-alert v-if="error" :title="error" type="error" show-icon style="margin-bottom: 8px" />
+      <el-alert v-if="success" :title="success" type="success" show-icon style="margin-bottom: 8px" />
 
-      <el-form inline>
+      <div v-if="isMobile" class="mobile-search-row">
+        <el-select v-model="keywordField" size="small" class="mobile-field-select" @change="loadUsers">
+          <el-option label="全字段" value="all" />
+          <el-option label="用户名" value="username" />
+          <el-option label="姓名" value="real_name" />
+          <el-option label="学号" value="student_id" />
+          <el-option label="导师" value="advisor" />
+          <el-option label="邮箱" value="email" />
+          <el-option label="手机号" value="phone" />
+        </el-select>
+        <el-input
+          v-model="keyword"
+          size="small"
+          class="mobile-keyword-input"
+          :placeholder="keywordPlaceholder"
+          clearable
+          @keyup.enter="loadUsers"
+          @clear="loadUsers"
+        />
+        <el-button size="small" type="primary" @click="loadUsers">查</el-button>
+      </div>
+
+      <el-form v-else inline>
         <el-form-item label="匹配字段">
           <el-select v-model="keywordField" style="width: 160px" @change="loadUsers">
             <el-option label="全字段" value="all" />
@@ -66,7 +108,57 @@
         </el-form-item>
       </el-form>
 
-      <el-table :data="displayUsers" stripe height="420" @sort-change="onPointsUserSortChange">
+      <template v-if="isMobile">
+        <div class="mobile-list-meta">
+          <span>共 {{ displayUsers.length }} 人</span>
+          <el-select v-model="mobileUserSort" size="small" style="width: 148px" @change="applyMobileUserSort">
+            <el-option label="默认排序" value="" />
+            <el-option label="总积分高→低" value="total_desc" />
+            <el-option label="总积分低→高" value="total_asc" />
+            <el-option label="通用积分高→低" value="general_desc" />
+            <el-option label="充值积分高→低" value="topup_desc" />
+          </el-select>
+        </div>
+        <div v-if="pagedMobileUsers.length === 0" class="mobile-empty">暂无用户数据</div>
+        <div v-else class="mobile-points-list">
+          <article v-for="row in pagedMobileUsers" :key="row.username" class="mobile-user-card">
+            <div class="mobile-user-head">
+              <div class="mobile-user-id">
+                <button type="button" class="mobile-user-name" @click="openUserDetail(row.username)">
+                  {{ row.username }}
+                </button>
+                <span v-if="row.real_name" class="mobile-user-realname">{{ row.real_name }}</span>
+                <el-tag size="small" :type="roleTagType(row.role ?? '')">{{ roleText(row.role ?? "") }}</el-tag>
+              </div>
+              <el-button size="small" type="primary" @click="openAdjust(row)">调整</el-button>
+            </div>
+            <div class="mobile-balance-strip">
+              <div><span>总积分</span><b>{{ fmt2(pointsUserTotalBalance(row)) }}</b></div>
+              <div><span>通用</span><b>{{ fmt2(row.general_balance ?? row.balance) }}</b></div>
+              <div><span>结转</span><b>{{ fmt2(row.carryover_balance ?? 0) }}</b></div>
+              <div><span>充值</span><b>{{ fmt2(row.topup_balance ?? 0) }}</b></div>
+            </div>
+            <div class="mobile-user-foot">
+              <span v-if="Number(row.exclusive_balance || 0) !== 0">专属 {{ fmt2(row.exclusive_balance ?? 0) }}</span>
+              <span v-if="row.student_id">{{ row.student_id }}</span>
+              <span v-if="row.advisor">{{ row.advisor }}</span>
+              <span v-if="row.status">{{ row.status }}</span>
+            </div>
+          </article>
+        </div>
+        <div v-if="displayUsers.length > MOBILE_PAGE_SIZE" class="mobile-pager">
+          <el-pagination
+            v-model:current-page="mobileUserPage"
+            :page-size="MOBILE_PAGE_SIZE"
+            :total="displayUsers.length"
+            layout="prev, pager, next"
+            small
+            background
+          />
+        </div>
+      </template>
+
+      <el-table v-else :data="displayUsers" stripe height="420" @sort-change="onPointsUserSortChange">
         <el-table-column label="调整" width="94" fixed="left">
           <template #default="{ row }">
             <el-button size="small" type="primary" @click="openAdjust(row)">调整</el-button>
@@ -106,7 +198,7 @@
       </el-table>
     </el-card>
 
-    <el-card v-if="allowPointsBatchFiltered" class="section-card">
+    <el-card v-if="allowPointsBatchFiltered && showMobileSection('batch')" class="section-card">
       <template #header>
         <div class="section-head">
           <div class="section-title-wrap">
@@ -164,7 +256,7 @@
       </el-form>
     </el-card>
 
-    <el-card v-if="allowPointsBatchAll" class="section-card">
+    <el-card v-if="allowPointsBatchAll && showMobileSection('batch')" class="section-card">
       <template #header>
         <div class="section-head">
           <div class="section-title-wrap">
@@ -200,7 +292,7 @@
       </el-form>
     </el-card>
 
-    <el-card v-if="allowPointsRecords" class="section-card">
+    <el-card v-if="allowPointsRecords && showMobileSection('records')" class="section-card">
       <template #header>
         <div class="section-head">
           <div class="section-title-wrap">
@@ -228,7 +320,33 @@
           <el-button @click="loadRecords">查询记录</el-button>
         </el-form-item>
       </el-form>
-      <el-table :data="records" stripe height="320">
+      <template v-if="isMobile">
+        <div v-if="pagedMobileRecords.length === 0" class="mobile-empty">暂无操作记录</div>
+        <div v-else class="mobile-points-list">
+          <article v-for="(row, idx) in pagedMobileRecords" :key="row.recharge_id ?? idx" class="mobile-record-card">
+            <div class="mobile-record-top">
+              <strong>{{ opLabel(row.method) }}</strong>
+              <span :class="Number(row.amount || 0) >= 0 ? 'delta-plus' : 'delta-minus'">{{ fmtSigned(row.amount) }}</span>
+            </div>
+            <div class="mobile-record-sub">
+              <span>{{ targetAccountLabel(row) }}</span>
+              <span>{{ pointsScopeLabel(row.points_scope ?? "") }}<template v-if="row.node_id"> · {{ row.node_id }}</template></span>
+            </div>
+            <div class="mobile-record-time">{{ fmtTime(row.created_at) }}</div>
+          </article>
+        </div>
+        <div v-if="records.length > MOBILE_PAGE_SIZE" class="mobile-pager">
+          <el-pagination
+            v-model:current-page="mobileRecordPage"
+            :page-size="MOBILE_PAGE_SIZE"
+            :total="records.length"
+            layout="prev, pager, next"
+            small
+            background
+          />
+        </div>
+      </template>
+      <el-table v-else :data="records" stripe height="320">
         <el-table-column label="时间" min-width="180">
           <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
         </el-table-column>
@@ -253,7 +371,7 @@
       </el-table>
     </el-card>
 
-    <el-card v-if="allowPointsMonthly" class="section-card">
+    <el-card v-if="allowPointsMonthly && showMobileSection('monthly')" class="section-card">
       <template #header>
         <div class="section-head">
           <div class="section-title-wrap">
@@ -311,7 +429,7 @@
       </div>
     </el-card>
 
-    <el-card v-if="allowPointsSpecialRules" class="section-card">
+    <el-card v-if="allowPointsSpecialRules && showMobileSection('rules')" class="section-card">
       <template #header>
         <div class="section-head">
           <div class="section-title-wrap">
@@ -348,7 +466,38 @@
         </el-form-item>
       </el-form>
 
-      <el-table :data="rules" stripe height="300">
+      <template v-if="isMobile">
+        <div v-if="pagedMobileRules.length === 0" class="mobile-empty">暂无特殊规则</div>
+        <div v-else class="mobile-points-list">
+          <article v-for="row in pagedMobileRules" :key="row.username" class="mobile-record-card">
+            <div class="mobile-record-top">
+              <button type="button" class="username-link" @click="openUserDetail(row.username)">{{ row.username }}</button>
+              <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? "已启用" : "已停用" }}</el-tag>
+            </div>
+            <div class="mobile-record-sub">
+              <span>每月 {{ fmt2(row.monthly_points) }}</span>
+              <span>{{ fmtTime(row.updated_at) }}</span>
+            </div>
+            <div v-if="row.note" class="mobile-record-note">{{ row.note }}</div>
+            <div class="mobile-rule-actions">
+              <el-button size="small" @click="editRule(row)">编辑</el-button>
+              <el-button size="small" type="danger" plain @click="removeRule(row.username)">删除</el-button>
+            </div>
+          </article>
+        </div>
+        <div v-if="rules.length > MOBILE_PAGE_SIZE" class="mobile-pager">
+          <el-pagination
+            v-model:current-page="mobileRulePage"
+            :page-size="MOBILE_PAGE_SIZE"
+            :total="rules.length"
+            layout="prev, pager, next"
+            small
+            background
+          />
+        </div>
+      </template>
+
+      <el-table v-else :data="rules" stripe height="300">
         <el-table-column prop="username" label="用户名" width="180">
           <template #default="{ row }">
             <button type="button" class="username-link" @click="openUserDetail(row.username)">{{ row.username }}</button>
@@ -435,7 +584,17 @@ import { authState } from "../../lib/authStore";
 import { useRoute } from "vue-router";
 import { formatServerDateTime } from "../../lib/time";
 import PlatformUserDetailDialog from "../../components/PlatformUserDetailDialog.vue";
-import { Clock, Coin, DataBoard, Document, UserFilled } from "@element-plus/icons-vue";
+import { Clock, Coin, DataBoard, Document, Refresh, UserFilled } from "@element-plus/icons-vue";
+import { deviceState } from "../../lib/device";
+
+type MobilePointsTab = "users" | "batch" | "records" | "monthly" | "rules";
+const MOBILE_PAGE_SIZE = 15;
+const isMobile = computed(() => deviceState.isMobile);
+const activeMobileTab = ref<MobilePointsTab>("users");
+const mobileUserPage = ref(1);
+const mobileRecordPage = ref(1);
+const mobileRulePage = ref(1);
+const mobileUserSort = ref("");
 
 type PointsKeywordField = "all" | "username" | "real_name" | "student_id" | "advisor" | "email" | "phone";
 type PointsScope = "general" | "carryover" | "topup" | "node_exclusive";
@@ -988,6 +1147,78 @@ async function loadMonthlyConfig() {
   maxOverdraftLimit.value = Number(r.config?.max_overdraft_limit ?? 500);
 }
 
+const mobileTabs = computed(() => {
+  const tabs: Array<{ key: MobilePointsTab; label: string; count?: number }> = [];
+  if (allowPointsUsers.value) tabs.push({ key: "users", label: "用户积分", count: displayUsers.value.length });
+  if (allowPointsBatchFiltered.value || allowPointsBatchAll.value) tabs.push({ key: "batch", label: "批量调整" });
+  if (allowPointsRecords.value) tabs.push({ key: "records", label: "操作记录", count: records.value.length });
+  if (allowPointsMonthly.value) tabs.push({ key: "monthly", label: "月初重置" });
+  if (allowPointsSpecialRules.value) tabs.push({ key: "rules", label: "特殊规则", count: rules.value.length });
+  return tabs;
+});
+
+function showMobileSection(tab: MobilePointsTab): boolean {
+  if (!isMobile.value) return true;
+  if (mobileTabs.value.some((item) => item.key === activeMobileTab.value)) {
+    return activeMobileTab.value === tab;
+  }
+  return mobileTabs.value[0]?.key === tab;
+}
+
+function selectMobileTab(tab: MobilePointsTab) {
+  activeMobileTab.value = tab;
+}
+
+function applyMobileUserSort(value: string) {
+  mobileUserPage.value = 1;
+  if (value === "total_desc") {
+    pointsUserSortKey.value = "total_balance";
+    pointsUserSortOrder.value = "descending";
+  } else if (value === "total_asc") {
+    pointsUserSortKey.value = "total_balance";
+    pointsUserSortOrder.value = "ascending";
+  } else if (value === "general_desc") {
+    pointsUserSortKey.value = "general_balance";
+    pointsUserSortOrder.value = "descending";
+  } else if (value === "topup_desc") {
+    pointsUserSortKey.value = "topup_balance";
+    pointsUserSortOrder.value = "descending";
+  } else {
+    pointsUserSortKey.value = "";
+    pointsUserSortOrder.value = null;
+  }
+}
+
+const pagedMobileUsers = computed(() => {
+  const start = (mobileUserPage.value - 1) * MOBILE_PAGE_SIZE;
+  return displayUsers.value.slice(start, start + MOBILE_PAGE_SIZE);
+});
+
+const pagedMobileRecords = computed(() => {
+  const start = (mobileRecordPage.value - 1) * MOBILE_PAGE_SIZE;
+  return records.value.slice(start, start + MOBILE_PAGE_SIZE);
+});
+
+const pagedMobileRules = computed(() => {
+  const start = (mobileRulePage.value - 1) * MOBILE_PAGE_SIZE;
+  return rules.value.slice(start, start + MOBILE_PAGE_SIZE);
+});
+
+watch(() => displayUsers.value.length, () => {
+  const maxPage = Math.max(1, Math.ceil(displayUsers.value.length / MOBILE_PAGE_SIZE));
+  if (mobileUserPage.value > maxPage) mobileUserPage.value = maxPage;
+});
+
+watch(() => records.value.length, () => {
+  const maxPage = Math.max(1, Math.ceil(records.value.length / MOBILE_PAGE_SIZE));
+  if (mobileRecordPage.value > maxPage) mobileRecordPage.value = maxPage;
+});
+
+watch(() => rules.value.length, () => {
+  const maxPage = Math.max(1, Math.ceil(rules.value.length / MOBILE_PAGE_SIZE));
+  if (mobileRulePage.value > maxPage) mobileRulePage.value = maxPage;
+});
+
 async function reloadAll() {
   loading.value = true;
   error.value = "";
@@ -995,7 +1226,8 @@ async function reloadAll() {
   try {
     const tasks: Array<Promise<void>> = [];
     if (allowPointsUsers.value) {
-      tasks.push(loadUsers(), loadAllUsers());
+      tasks.push(loadUsers());
+      if (!isMobile.value) tasks.push(loadAllUsers());
     }
     if (allowPointsRecords.value) {
       tasks.push(loadRecords());
@@ -1606,6 +1838,207 @@ onBeforeUnmount(() => {
 }
 .username-link:hover {
   text-decoration: underline;
+}
+.mobile-points-stack {
+  gap: 8px;
+}
+.mobile-points-topbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mobile-points-topbar .mobile-section-tabs {
+  flex: 1;
+  min-width: 0;
+}
+.mobile-refresh-btn {
+  flex: 0 0 auto;
+}
+.mobile-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mobile-field-select {
+  width: 84px;
+  flex: 0 0 84px;
+}
+.mobile-keyword-input {
+  flex: 1;
+  min-width: 0;
+}
+.mobile-section-tabs {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 2px 0;
+  scrollbar-width: none;
+}
+.mobile-section-tabs::-webkit-scrollbar {
+  display: none;
+}
+.mobile-section-tab {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid #dbe3ef;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #475569;
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.mobile-section-tab em {
+  font-style: normal;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #64748b;
+  font-size: 11px;
+}
+.mobile-section-tab.active {
+  border-color: #2563eb;
+  background: #2563eb;
+  color: #ffffff;
+}
+.mobile-section-tab.active em {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+.mobile-list-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 7px 0 6px;
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 600;
+}
+.mobile-empty {
+  padding: 24px 0;
+  text-align: center;
+  color: #94a3b8;
+  font-size: 13px;
+}
+.mobile-points-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mobile-user-card,
+.mobile-record-card {
+  padding: 11px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #f8fafc;
+}
+.mobile-user-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mobile-user-id {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mobile-user-name {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #2563eb;
+  font-size: 14.5px;
+  font-weight: 750;
+  cursor: pointer;
+}
+.mobile-user-realname {
+  color: #334155;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.mobile-balance-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 9px;
+  padding: 8px;
+  border-radius: 9px;
+  background: #ffffff;
+  border: 1px solid #edf2f7;
+}
+.mobile-balance-strip span {
+  display: block;
+  color: #64748b;
+  font-size: 10.5px;
+}
+.mobile-balance-strip b {
+  display: block;
+  margin-top: 2px;
+  color: #0f172a;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mobile-user-foot {
+  margin-top: 7px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  color: #64748b;
+  font-size: 11.5px;
+}
+.mobile-record-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mobile-record-top strong {
+  color: #0f172a;
+  font-size: 13.5px;
+}
+.mobile-record-sub {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: #475569;
+  font-size: 12px;
+}
+.mobile-record-time {
+  margin-top: 3px;
+  color: #94a3b8;
+  font-size: 11px;
+}
+.mobile-record-note {
+  margin-top: 5px;
+  color: #475569;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.mobile-rule-actions {
+  margin-top: 8px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.mobile-pager {
+  margin-top: 12px;
+  display: flex;
+  justify-content: center;
 }
 @media (max-width: 900px) {
   .section-head {

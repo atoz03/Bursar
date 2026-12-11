@@ -29,7 +29,7 @@
       </el-tabs>
     </el-card>
 
-    <el-card v-show="activeSection === 'security'" class="section-card bind-policy-card">
+    <el-card v-if="activeSection === 'security'" class="section-card bind-policy-card">
       <template #header>
         <div class="head">
           <div class="section-title-wrap">
@@ -192,7 +192,7 @@
       </template>
     </el-card>
 
-    <el-card v-show="activeSection === 'security'" class="section-card">
+    <el-card v-if="activeSection === 'security'" class="section-card">
       <template #header>
         <div class="head">
           <div class="section-title-wrap">
@@ -249,7 +249,7 @@
       </el-table>
     </el-card>
 
-    <el-card v-show="activeSection === 'security'" class="section-card risk-card">
+    <el-card v-if="activeSection === 'security'" class="section-card risk-card">
       <template #header>
         <div class="head">
           <div class="section-title-wrap">
@@ -333,7 +333,7 @@
       </el-table>
     </el-card>
 
-    <el-card v-show="activeSection === 'mapping'" class="section-card mapping-query-card">
+    <el-card v-if="activeSection === 'mapping'" class="section-card mapping-query-card">
       <template #header>
         <div class="section-title-wrap">
           <span class="section-icon tone-query"><el-icon><Search /></el-icon></span>
@@ -396,7 +396,7 @@
       </div>
     </el-card>
 
-    <el-card v-show="activeSection === 'mapping'" class="section-card mapping-list-card">
+    <el-card v-if="activeSection === 'mapping'" class="section-card mapping-list-card">
       <template #header>
         <div class="head">
           <div class="section-title-wrap">
@@ -443,7 +443,7 @@
       </el-table>
     </el-card>
 
-    <el-card v-show="activeSection === 'restricted'" class="section-card restricted-card">
+    <el-card v-if="activeSection === 'restricted'" class="section-card restricted-card">
       <template #header>
         <div class="head">
           <div class="section-title-wrap">
@@ -566,7 +566,7 @@
       </el-table>
     </el-card>
 
-    <el-card v-show="activeSection === 'unbind'" class="section-card unbind-records-card">
+    <el-card v-if="activeSection === 'unbind'" class="section-card unbind-records-card">
       <template #header>
         <div class="head">
           <div class="section-title-wrap">
