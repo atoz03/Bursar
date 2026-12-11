@@ -843,7 +843,8 @@ func (a *NodeAgent) killAllProcessesByUser(ctx context.Context, username string,
 	if username == "" {
 		return errors.New("username 不能为空")
 	}
-	if username == "root" {
+	if isProtectedSystemAccount(username) {
+		log.Printf("跳过 kill_all_processes：user=%s 是系统账号 reason=%s", username, strings.TrimSpace(reason))
 		return nil
 	}
 	cmd := exec.CommandContext(ctx, "pkill", "-KILL", "-u", username)
@@ -1078,6 +1079,10 @@ func (a *NodeAgent) killProcesses(ctx context.Context, username string, pids []i
 		return errors.New("username 不能为空")
 	}
 	if len(pids) == 0 {
+		return nil
+	}
+	if isProtectedSystemAccount(username) {
+		log.Printf("跳过 kill_process：user=%s 是系统账号 pids=%v reason=%s", username, pids, strings.TrimSpace(reason))
 		return nil
 	}
 

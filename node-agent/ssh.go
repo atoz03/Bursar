@@ -14,7 +14,7 @@ func (a *NodeAgent) getSSHUsers(ctx context.Context) []string {
 
 	addUser := func(raw string) {
 		u := strings.TrimSpace(raw)
-		if u == "" || u == "root" {
+		if u == "" || isProtectedSystemAccount(u) {
 			return
 		}
 		if _, ok := seen[u]; ok {

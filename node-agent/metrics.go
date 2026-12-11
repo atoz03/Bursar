@@ -163,6 +163,11 @@ func (a *NodeAgent) CollectMetrics(ctx context.Context) (*MetricsData, error) {
 		}
 		seen[pid] = struct{}{}
 
+		// 系统账号（真实 UID < 1000 或 nobody）的进程不上报：守护进程不是平台用户，不应计费。
+		uids, err := proc.UidsWithContext(ctx)
+		if err != nil || len(uids) == 0 || isSystemAccountUID(int64(uids[0])) {
+			continue
+		}
 		username, err := proc.Username()
 		if err != nil || username == "" || username == "root" {
 			continue

@@ -126,7 +126,7 @@ func (a *NodeAgent) killUserProcessesExceptSSH(ctx context.Context, username str
 	if username == "" {
 		return 0, 0, errors.New("username 不能为空")
 	}
-	if username == "root" {
+	if isProtectedSystemAccount(username) {
 		return 0, 0, nil
 	}
 	killed := 0
