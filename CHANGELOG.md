@@ -6,6 +6,15 @@ Notable changes are recorded here. Releases follow [Semantic Versioning](https:/
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-14
+
+### Fixed
+
+- **Account status with exclusive points** — account-level `status` (`users.status` and balance/user endpoints) now evaluates total usable balance (`general + carryover + topup + exclusive_balance`) so users with positive node-exclusive points are no longer shown as `blocked` or `warning` while per-node CPU/GPU/memory enforcement remains strictly isolated per node. When general pools are in overdraft but exclusive points keep the account active, the UI displays an "Exclusive nodes only" indicator.
+- **Desktop Liquid Glass scroll flicker** — fixed compositor flickering during scrolling by placing the fixed ambient mesh at `z-index: 0` below `#app`, keeping real `backdrop-filter` pinned on floating overlays (sticky header, dialogs, drawers, poppers, toasts) without overlapping per-card `backdrop-filter` passes, and pausing pointer specular updates while scrolling.
+
+## [0.1.0] - 2026-12-14
+
 ### Added
 
 - **Rack power dashboard** (`/admin/racks`) — racks, slot assignments, allocated power budgets, live GPU power draw, and flags for unreported or under-budgeted nodes. Racks start empty.
