@@ -894,6 +894,7 @@ type AdminUserDetail struct {
 	ExclusiveBalance       float64           `json:"exclusive_balance"`
 	TotalBalance           float64           `json:"total_balance"`
 	Status                 string            `json:"status"`
+	ManualBlocked          bool              `json:"manual_blocked,omitempty"`
 	UsageRecords           int               `json:"usage_records"`
 	TotalCost              float64           `json:"total_cost"`
 	LastUsageAt            time.Time         `json:"last_usage_at"`

@@ -123,6 +123,7 @@
               <span v-if="row.student_id">{{ row.student_id }}</span>
               <span v-if="row.advisor">{{ row.advisor }}</span>
               <span v-if="row.status">{{ row.status }}</span>
+              <el-tag v-if="isExclusiveOnlyUsable(row)" size="small" type="warning" effect="plain">仅专属节点可用</el-tag>
             </div>
           </article>
         </div>
@@ -170,7 +171,12 @@
             <el-tag :type="roleTagType(row.role)">{{ roleText(row.role) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="status" label="状态" width="120" sortable="custom" />
+        <el-table-column prop="status" label="状态" width="160" sortable="custom">
+          <template #default="{ row }">
+            <span>{{ row.status }}</span>
+            <el-tag v-if="isExclusiveOnlyUsable(row)" size="small" type="warning" effect="plain" style="margin-left: 6px">仅专属节点可用</el-tag>
+          </template>
+        </el-table-column>
         <el-table-column prop="real_name" label="姓名" width="120" show-overflow-tooltip sortable="custom" />
         <el-table-column prop="student_id" label="学号" width="180" show-overflow-tooltip sortable="custom" />
         <el-table-column prop="advisor" label="导师" width="160" show-overflow-tooltip sortable="custom" />
@@ -917,6 +923,12 @@ function roleText(role: string): string {
   if (v === "admin") return "管理员";
   if (v === "power_user") return "高级用户";
   return "普通用户";
+}
+
+function isExclusiveOnlyUsable(row: PointsUser): boolean {
+  if (String(row.status || "").trim() === "blocked") return false;
+  const generalUsable = Number(row.general_balance ?? row.balance ?? 0) + Number(row.carryover_balance ?? 0) + Number(row.topup_balance ?? 0);
+  return generalUsable < 0 && Number(row.exclusive_balance ?? 0) > 0;
 }
 
 function roleTagType(role: string): "danger" | "warning" | "info" {

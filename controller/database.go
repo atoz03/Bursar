@@ -579,7 +579,12 @@ func (s *Store) writeUserLedgerTx(ctx context.Context, tx *sql.Tx, prev User, ne
 	}
 	prevUsable := prev.UsableBalance()
 	usable := next.UsableBalance()
-	next.Status = StatusForBalance(usable, cfg.WarningThreshold, cfg.LimitedThreshold)
+	exclusiveTotal, err := s.GetUserExclusiveBalanceTotalTx(ctx, tx, next.Username)
+	if err != nil {
+		return BalanceUpdateResult{}, err
+	}
+	totalBalance := round4(usable + exclusiveTotal)
+	next.Status = StatusForBalance(totalBalance, cfg.WarningThreshold, cfg.LimitedThreshold)
 	next.BlockedAt = nil
 	if next.Status == "blocked" {
 		next.BlockedAt = prev.BlockedAt
@@ -656,6 +661,33 @@ func rechargeReasonFromContext(ctx context.Context) string {
 	}
 	v := strings.TrimSpace(fmt.Sprintf("%v", ctx.Value(rechargeReasonCtxKey{})))
 	return v
+}
+
+// recomputeUserStatusFromTotalBalanceTx 在节点专属积分变动后，按总可用积分（通用三池 + 专属积分汇总）
+// 重算并写回 users.status 与 users.blocked_at，保持账号级状态与总积分一致。
+func (s *Store) recomputeUserStatusFromTotalBalanceTx(ctx context.Context, tx *sql.Tx, username string, now time.Time, cfg Config) error {
+	u, err := lockUserLedgerTx(ctx, tx, username)
+	if err != nil {
+		return err
+	}
+	exclusiveTotal, err := s.GetUserExclusiveBalanceTotalTx(ctx, tx, username)
+	if err != nil {
+		return err
+	}
+	totalBalance := round4(u.UsableBalance() + exclusiveTotal)
+	nextStatus := StatusForBalance(totalBalance, cfg.WarningThreshold, cfg.LimitedThreshold)
+	var nextBlockedAt *time.Time
+	if nextStatus == "blocked" {
+		nextBlockedAt = u.BlockedAt
+		if nextBlockedAt == nil {
+			nextBlockedAt = &now
+		}
+	}
+	_, err = tx.ExecContext(ctx, `
+UPDATE users
+SET status=$2, blocked_at=$3
+WHERE username=$1`, username, nextStatus, nextBlockedAt)
+	return err
 }
 
 func (s *Store) insertRechargeRecordTx(ctx context.Context, tx *sql.Tx, username string, amount float64, method string, pointsScope string, nodeID string) error {
@@ -1203,6 +1235,9 @@ RETURNING username, node_id, balance, updated_by, created_at, updated_at`,
 	if err := s.insertRechargeRecordTx(ctx, tx, username, delta, method, "node_exclusive", nodeID); err != nil {
 		return NodeExclusivePointsBalance{}, 0, err
 	}
+	if err := s.recomputeUserStatusFromTotalBalanceTx(ctx, tx, username, time.Now(), cfg); err != nil {
+		return NodeExclusivePointsBalance{}, 0, err
+	}
 	return out, delta, nil
 }
 
@@ -1266,6 +1301,9 @@ RETURNING username, node_id, balance, updated_by, created_at, updated_at`,
 		return NodeExclusivePointsBalance{}, err
 	}
 	if err := s.insertRechargeRecordTx(ctx, tx, username, delta, method, "node_exclusive", nodeID); err != nil {
+		return NodeExclusivePointsBalance{}, err
+	}
+	if err := s.recomputeUserStatusFromTotalBalanceTx(ctx, tx, username, time.Now(), cfg); err != nil {
 		return NodeExclusivePointsBalance{}, err
 	}
 	return out, nil
@@ -13876,6 +13914,13 @@ SELECT uu.username, uu.platform_uid, uu.is_platform_user, uu.role, uu.created_at
        COALESCE(ea.exclusive_balance, 0) AS exclusive_balance,
        COALESCE(u.balance, 0) + COALESCE(u.carryover_balance, 0) + COALESCE(u.topup_balance, 0) + COALESCE(ea.exclusive_balance, 0) AS total_balance,
        COALESCE(u.status, 'normal'),
+       EXISTS(
+         SELECT 1
+         FROM ssh_list_sources sls
+         WHERE sls.list_type='blacklist'
+           AND sls.source_type='platform'
+           AND sls.source_platform_username=uu.username
+       ) AS manual_blocked,
        COALESCE(x.usage_records, 0), COALESCE(x.total_cost, 0), COALESCE(x.last_usage_at, to_timestamp(0))
 FROM union_users uu
 LEFT JOIN users u ON u.username=uu.username
@@ -13894,7 +13939,7 @@ LIMIT $1`, limit)
 		if err := rows.Scan(
 			&d.Username, &uidRaw, &d.IsPlatformUser, &d.Role, &d.CreatedAt, &d.CanViewBoard, &d.CanViewNodes, &d.CanReviewRequest, &d.CanManagePlatformUsers, &d.TwoFactorEnabled,
 			&d.Email, &d.StudentID, &d.RealName, &d.Advisor, &d.ExpectedGradYear, &d.ExpectedGradMonth, &d.Phone,
-			&d.Balance, &d.CarryoverBalance, &d.TopupBalance, &d.ExclusiveBalance, &d.TotalBalance, &d.Status, &d.UsageRecords, &d.TotalCost, &d.LastUsageAt,
+			&d.Balance, &d.CarryoverBalance, &d.TopupBalance, &d.ExclusiveBalance, &d.TotalBalance, &d.Status, &d.ManualBlocked, &d.UsageRecords, &d.TotalCost, &d.LastUsageAt,
 		); err != nil {
 			return nil, err
 		}

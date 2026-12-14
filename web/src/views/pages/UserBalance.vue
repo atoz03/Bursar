@@ -42,6 +42,14 @@
       </div>
 
       <el-alert
+        v-if="resp && resp.status !== 'blocked' && usableBalance < 0 && Number(resp.exclusive_balance || 0) > 0"
+        title="通用积分已欠费，当前仅专属节点可用。"
+        type="warning"
+        show-icon
+        :closable="false"
+        class="mb"
+      />
+      <el-alert
         v-if="resp && resp.status === 'warning'"
         :title="`积分已进入预警区：当前可用积分 ${fmt2(usableBalance)}，预警阈值 ${fmt2(resp.warning_threshold_points ?? 0)}。请尽快充值，避免触发限速。`"
         type="warning"

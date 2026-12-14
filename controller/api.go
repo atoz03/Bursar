@@ -2170,7 +2170,8 @@ func (s *Server) handleBalance(c *gin.Context) {
 		return
 	}
 	effectiveBalance := u.UsableBalance()
-	effectiveStatus := EffectiveStatusForBalance(u.Status, manualBlocked, effectiveBalance, s.cfg.WarningThreshold, s.cfg.LimitedThreshold)
+	totalBalance := round4(effectiveBalance + exclusiveTotal)
+	effectiveStatus := EffectiveStatusForBalance(u.Status, manualBlocked, totalBalance, s.cfg.WarningThreshold, s.cfg.LimitedThreshold)
 	currentOverdraft := 0.0
 	if effectiveBalance < 0 {
 		currentOverdraft = -effectiveBalance
@@ -2184,7 +2185,7 @@ func (s *Server) handleBalance(c *gin.Context) {
 		"carryover_balance":           u.CarryoverBalance,
 		"topup_balance":               u.TopupBalance,
 		"exclusive_balance":           exclusiveTotal,
-		"total_balance":               round4(effectiveBalance + exclusiveTotal),
+		"total_balance":               totalBalance,
 		"status":                      effectiveStatus,
 		"warning_threshold_points":    s.cfg.WarningThreshold,
 		"limited_threshold_points":    s.cfg.LimitedThreshold,
@@ -2346,6 +2347,9 @@ func (s *Server) handleAdminUserDetails(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
+	}
+	for i := range rows {
+		rows[i].Status = EffectiveStatusForBalance(rows[i].Status, rows[i].ManualBlocked, rows[i].TotalBalance, s.cfg.WarningThreshold, s.cfg.LimitedThreshold)
 	}
 	c.JSON(http.StatusOK, gin.H{"users": rows, "registered_count": s.queryCount(c.Request.Context(), `SELECT COUNT(1) FROM user_accounts`)})
 }
@@ -2920,6 +2924,13 @@ func (s *Server) handleAdminUserProfile(c *gin.Context) {
 			exclusiveRows = filteredExclusive
 		}
 	}
+	manualBlocked, err := s.store.IsUserManuallyBlocked(ctx, username)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	totalBalance := round4(balance + carryoverBalance + topupBalance + exclusiveTotal)
+	effectiveStatus := EffectiveStatusForBalance(status, manualBlocked, totalBalance, s.cfg.WarningThreshold, s.cfg.LimitedThreshold)
 	c.JSON(http.StatusOK, gin.H{
 		"user": gin.H{
 			"username":                  username,
@@ -2938,11 +2949,11 @@ func (s *Server) handleAdminUserProfile(c *gin.Context) {
 			"carryover_balance":         carryoverBalance,
 			"topup_balance":             topupBalance,
 			"exclusive_balance":         exclusiveTotal,
-			"total_balance":             round4(balance + carryoverBalance + topupBalance + exclusiveTotal),
+			"total_balance":             totalBalance,
 			"exclusive_balances":        exclusiveRows,
 			"month_used_points":         monthUsedPoints,
 			"total_used_points":         totalUsedPoints,
-			"status":                    status,
+			"status":                    effectiveStatus,
 			"created_at":                createdAt,
 			"updated_at":                updatedAt,
 			"node_accounts":             accounts,
@@ -3826,13 +3837,13 @@ func (s *Server) handleUserMyBalance(c *gin.Context) {
 		return
 	}
 	effectiveBalance := round4(balance + carryoverBalance + topupBalance)
-	effectiveStatus := EffectiveStatusForBalance(status, manualBlocked, effectiveBalance, s.cfg.WarningThreshold, s.cfg.LimitedThreshold)
+	totalBalance := round4(effectiveBalance + exclusiveTotal)
+	effectiveStatus := EffectiveStatusForBalance(status, manualBlocked, totalBalance, s.cfg.WarningThreshold, s.cfg.LimitedThreshold)
 	currentOverdraft := 0.0
 	if effectiveBalance < 0 {
 		currentOverdraft = -effectiveBalance
 	}
 	maxOverdraftLimit := normalizeMonthlyMaxOverdraftLimit(monthlyCfg.MaxOverdraftLimit)
-	totalBalance := round4(effectiveBalance + exclusiveTotal)
 	c.JSON(http.StatusOK, gin.H{
 		"username":                    username,
 		"balance":                     balance,

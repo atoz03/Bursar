@@ -3,6 +3,8 @@
 // in at runtime; its text is the source expression, and the English must use the same ones.
 // Check after changing the UI: node scripts/check-ui-translations.mjs
 export const zhToEnDictionary: Record<string, string> = {
+  "仅专属节点可用": "Exclusive nodes only",
+  "通用积分已欠费，当前仅专属节点可用。": "General points are in overdraft; currently usable on exclusive nodes only.",
   "${(hours / 1000).toFixed(1)}k 小时": "${(hours / 1000).toFixed(1)}k hours",
   "${(provisionUserDetail.node_accounts || []).length} 条": "${(provisionUserDetail.node_accounts || []).length} records",
   "${AUTO_REFRESH_SECONDS} 秒自动刷新 · ${lastRefreshText}": "Auto-refresh every ${AUTO_REFRESH_SECONDS} seconds · ${lastRefreshText}",

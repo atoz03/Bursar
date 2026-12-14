@@ -149,3 +149,18 @@ func TestRound4HandlesNegativeValues(t *testing.T) {
 		}
 	}
 }
+
+func TestEffectiveStatusForBalance_IncludesExclusivePoints(t *testing.T) {
+	// 通用池 -100、专属池 +3000 => 总可用积分 2900，账号级状态应为 normal（除非管理员手动拉黑）
+	if got := EffectiveStatusForBalance("blocked", false, 2900, 100, 3); got != "normal" {
+		t.Fatalf("total=2900 status=%q want=normal", got)
+	}
+	// 通用池 +50、专属池 +3000 => 总可用积分 3050，应为 normal 而非 warning
+	if got := EffectiveStatusForBalance("warning", false, 3050, 100, 3); got != "normal" {
+		t.Fatalf("total=3050 status=%q want=normal", got)
+	}
+	// 管理员手动拉黑仍保持 blocked
+	if got := EffectiveStatusForBalance("blocked", true, 2900, 100, 3); got != "blocked" {
+		t.Fatalf("manualBlocked status=%q want=blocked", got)
+	}
+}
