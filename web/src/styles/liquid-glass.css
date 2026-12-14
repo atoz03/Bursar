@@ -6,22 +6,27 @@
    Scope: desktop pointer devices only (html:not(.is-mobile-ui) inside a
    hover/fine-pointer query). Mobile keeps the flat styles from mobile.css.
 
-   The frosted material of a panel lives on its ::before layer, never on the panel
-   itself. backdrop-filter, filter and contain:layout make an element the
-   containing block of position:fixed descendants, and Element Plus renders
-   el-dialog / el-drawer in place (appendToBody is false by default), so a blurred
-   card would trap any dialog declared inside it.
+   Anti-flicker architecture:
+   - The fixed ambient color mesh sits on body::before at z-index: 0 (with #app
+     at z-index: 1) so scrolled surfaces never race a negative z-index layer.
+   - Real backdrop-filter is reserved for floating surfaces that genuinely
+     overlay sharp content (sticky header, dialogs, drawers, poppers, toasts),
+     pinned with translateZ(0).
+   - In-flow cards sit directly over the already-soft fixed color mesh, so they
+     use translucent glass gradients + specular rim lights without per-card
+     backdrop-filter — preserving the exact frosted translucency and color-shift
+     on scroll while eliminating overlapping backdrop-filter scroll flicker and
+     never trapping position:fixed Element Plus dialogs/drawers.
    ========================================================================== */
 
 @media (hover: hover) and (pointer: fine) {
   html:not(.is-mobile-ui) {
     --lg-spring: cubic-bezier(0.22, 1.28, 0.36, 1);
     --lg-smooth: cubic-bezier(0.22, 1, 0.36, 1);
-    --lg-blur: blur(14px) saturate(155%);
-    --lg-border: rgba(255, 255, 255, 0.74);
-    --lg-fill: linear-gradient(152deg, rgba(255, 255, 255, 0.8), rgba(246, 249, 255, 0.62));
-    --lg-fill-soft: linear-gradient(152deg, rgba(255, 255, 255, 0.7), rgba(246, 249, 255, 0.5));
-    --lg-rim: inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 1px 0 0 rgba(255, 255, 255, 0.58);
+    --lg-border: rgba(255, 255, 255, 0.78);
+    --lg-fill: linear-gradient(152deg, rgba(255, 255, 255, 0.76), rgba(246, 249, 255, 0.58));
+    --lg-fill-soft: linear-gradient(152deg, rgba(255, 255, 255, 0.68), rgba(246, 249, 255, 0.48));
+    --lg-rim: inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 1px 0 0 rgba(255, 255, 255, 0.62);
     --lg-elevation:
       0 0 0 1px rgba(15, 23, 42, 0.045),
       0 1px 2px rgba(15, 23, 42, 0.04),
@@ -33,17 +38,22 @@
     background: #edf2fa;
   }
 
-  /* 0. Ambient mesh canvas: one fixed, composited layer behind every glass panel.
-        It never repaints on scroll, so panels pick up its colour as they move. */
+  /* 0. Ambient mesh canvas: one fixed layer behind #app. It stays stationary on
+        scroll so translucent glass panels pick up its shifting colour as they move. */
   html:not(.is-mobile-ui) body {
     background: transparent;
+  }
+
+  html:not(.is-mobile-ui) #app {
+    position: relative;
+    z-index: 1;
   }
 
   html:not(.is-mobile-ui) body::before {
     content: "";
     position: fixed;
     inset: 0;
-    z-index: -1;
+    z-index: 0;
     pointer-events: none;
     background:
       radial-gradient(58vw 52vh at 4% 0%, rgba(56, 189, 248, 0.28), transparent 70%),
@@ -51,15 +61,16 @@
       radial-gradient(44vw 44vh at 74% 62%, rgba(244, 114, 182, 0.08), transparent 70%),
       radial-gradient(70vw 60vh at 46% 106%, rgba(45, 212, 191, 0.18), transparent 72%),
       linear-gradient(145deg, #edf5ff 0%, #f5f7ff 48%, #edf7f5 100%);
-    transform: translateZ(0);
   }
 
   /* 1. App shell: frosted sticky header (content really scrolls under it) */
   html:not(.is-mobile-ui) .el-header.header {
     border-bottom: 1px solid rgba(255, 255, 255, 0.72) !important;
-    background: rgba(255, 255, 255, 0.6) !important;
+    background: rgba(255, 255, 255, 0.66) !important;
     -webkit-backdrop-filter: blur(18px) saturate(160%);
     backdrop-filter: blur(18px) saturate(160%);
+    transform: translateZ(0);
+    backface-visibility: hidden;
     box-shadow:
       0 1px 0 rgba(15, 23, 42, 0.05),
       0 8px 24px -14px rgba(15, 23, 42, 0.18),
@@ -144,8 +155,9 @@
       inset 0 -1px 0 rgba(15, 23, 42, 0.2) !important;
   }
 
-  /* 2. Hold: glass panels. The panel keeps its border and outer shadow; the
-        ::before layer carries the blur, the fill and the top/left rim light. */
+  /* 2. Hold: translucent glass panels over the fixed ambient mesh. No per-card
+        backdrop-filter so scrolling under the frosted sticky header never
+        triggers overlapping backdrop-filter flicker. */
   html:not(.is-mobile-ui) :is(
     .el-card,
     .user-fun-card,
@@ -157,11 +169,9 @@
     .lg-surface
   ) {
     position: relative;
-    isolation: isolate;
-    background: transparent !important;
-    box-shadow: var(--lg-elevation) !important;
+    background: var(--lg-fill) !important;
+    box-shadow: var(--lg-elevation), var(--lg-rim) !important;
     transition:
-      transform 0.32s var(--lg-spring),
       box-shadow 0.24s var(--lg-smooth),
       border-color 0.24s var(--lg-smooth);
   }
@@ -170,43 +180,15 @@
     border: 1px solid var(--lg-border) !important;
   }
 
-  html:not(.is-mobile-ui) :is(
-    .el-card,
-    .user-fun-card,
-    .ops-page-hero,
-    .ops-metric-card,
-    .board-wrap .panel,
-    .board-wrap .range-panel,
-    .unassigned-card,
-    .lg-surface
-  )::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    border-radius: inherit;
-    pointer-events: none;
-    background: var(--lg-fill);
-    box-shadow: var(--lg-rim);
-    -webkit-backdrop-filter: var(--lg-blur);
-    backdrop-filter: var(--lg-blur);
-  }
-
-  /* Glass inside glass gets no second blur: a translucent sheet is enough. */
-  html:not(.is-mobile-ui) :is(.el-card, .user-fun-card, .el-dialog, .el-drawer, .el-message-box) :is(.el-card, .lg-surface)::before {
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-    background: rgba(255, 255, 255, 0.5);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  }
-
+  /* Nested cards inside cards/overlays stay lighter. */
   html:not(.is-mobile-ui) :is(.el-card, .user-fun-card, .el-dialog, .el-drawer, .el-message-box) :is(.el-card, .lg-surface) {
-    box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.04) !important;
+    background: rgba(255, 255, 255, 0.56) !important;
+    box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.9) !important;
   }
 
   html:not(.is-mobile-ui) .el-card:hover,
   html:not(.is-mobile-ui) .board-wrap .panel:hover {
-    box-shadow: var(--lg-elevation-hover) !important;
+    box-shadow: var(--lg-elevation-hover), var(--lg-rim) !important;
   }
 
   html:not(.is-mobile-ui) .el-card__header {
@@ -214,16 +196,21 @@
     background: linear-gradient(180deg, rgba(255, 255, 255, 0.5), rgba(248, 250, 252, 0.18)) !important;
   }
 
-  html:not(.is-mobile-ui) .ops-metric-card:hover {
-    transform: translateY(-2px);
-    box-shadow: var(--lg-elevation-hover) !important;
+  html:not(.is-mobile-ui) .ops-metric-card {
+    transition:
+      transform 0.32s var(--lg-spring),
+      box-shadow 0.24s var(--lg-smooth),
+      border-color 0.24s var(--lg-smooth);
   }
 
-  /* Repeated grid items (node and rack cards) stay unblurred: dozens of backdrop
-     layers would cost frames on scroll, and the mesh behind them is already soft. */
+  html:not(.is-mobile-ui) .ops-metric-card:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--lg-elevation-hover), var(--lg-rim) !important;
+  }
+
+  /* Repeated grid items (node and rack cards). */
   html:not(.is-mobile-ui) :is(.node-card, .rack-card) {
     position: relative;
-    isolation: isolate;
     box-shadow: var(--lg-elevation), inset 0 1px 0 rgba(255, 255, 255, 0.95), inset 1px 0 0 rgba(255, 255, 255, 0.5) !important;
     transition:
       transform 0.32s var(--lg-spring),
@@ -236,21 +223,21 @@
   }
 
   /* Specular sheen that follows the pointer (set by src/lib/liquidGlass.ts). Idle
-     unless the pointer moves over that exact surface. */
+     unless the pointer moves over that exact surface, and paused while scrolling. */
   html:not(.is-mobile-ui) :is(.ops-page-hero, .ops-metric-card, .board-wrap .panel, .node-card, .rack-card)::after {
     content: "";
     position: absolute;
     inset: 0;
     width: auto;
     height: auto;
-    z-index: -1;
+    z-index: 1;
     border-radius: inherit;
     pointer-events: none;
     opacity: 0;
     background: radial-gradient(
       240px circle at var(--lg-x, 50%) var(--lg-y, 0%),
-      rgba(255, 255, 255, 0.62),
-      rgba(147, 197, 253, 0.12) 42%,
+      rgba(255, 255, 255, 0.42),
+      rgba(147, 197, 253, 0.1) 42%,
       transparent 70%
     );
     transition: opacity 0.3s var(--lg-smooth);
@@ -430,6 +417,8 @@
     box-shadow: var(--lg-rim);
     -webkit-backdrop-filter: blur(20px) saturate(160%);
     backdrop-filter: blur(20px) saturate(160%);
+    transform: translateZ(0);
+    backface-visibility: hidden;
   }
 
   html:not(.is-mobile-ui) .el-popper.is-light,
@@ -470,11 +459,12 @@
     .board-wrap .panel,
     .board-wrap .range-panel,
     .unassigned-card,
-    .lg-surface,
-    .el-dialog,
-    .el-drawer,
-    .el-message-box
-  )::before {
+    .lg-surface
+  ) {
+    background: rgba(255, 255, 255, 0.97) !important;
+  }
+
+  html:not(.is-mobile-ui) :is(.el-dialog, .el-drawer, .el-message-box)::before {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
     background: rgba(255, 255, 255, 0.97);

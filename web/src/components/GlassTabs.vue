@@ -385,9 +385,7 @@ function onKeydown(event: KeyboardEvent) {
 
 @media (hover: hover) and (pointer: fine) {
   .glass-tabs {
-    background: rgba(226, 232, 240, 0.48);
-    -webkit-backdrop-filter: blur(14px) saturate(155%);
-    backdrop-filter: blur(14px) saturate(155%);
+    background: rgba(226, 232, 240, 0.52);
   }
 }
 

@@ -8,6 +8,8 @@ const TARGET_SELECTOR = ".ops-page-hero, .ops-metric-card, .board-wrap .panel, .
 let initialized = false;
 let activeTarget: HTMLElement | null = null;
 let rafId: number | null = null;
+let scrollTimer: number | null = null;
+let scrolling = false;
 let pointerX = 0;
 let pointerY = 0;
 let finePointer: MediaQueryList | null = null;
@@ -18,6 +20,7 @@ function clampPercent(value: number): number {
 }
 
 function isEnabled(): boolean {
+  if (scrolling) return false;
   if (document.documentElement.classList.contains("is-mobile-ui")) return false;
   if (reducedMotion?.matches) return false;
   return Boolean(finePointer?.matches);
@@ -32,6 +35,7 @@ function setActive(next: HTMLElement | null) {
 
 function flush() {
   rafId = null;
+  if (scrolling) return;
   const target = activeTarget;
   if (!target) return;
   const rect = target.getBoundingClientRect();
@@ -53,6 +57,20 @@ function onPointerMove(event: PointerEvent) {
   if (rafId === null) rafId = window.requestAnimationFrame(flush);
 }
 
+function onScroll() {
+  scrolling = true;
+  if (rafId !== null) {
+    window.cancelAnimationFrame(rafId);
+    rafId = null;
+  }
+  setActive(null);
+  if (scrollTimer !== null) window.clearTimeout(scrollTimer);
+  scrollTimer = window.setTimeout(() => {
+    scrollTimer = null;
+    scrolling = false;
+  }, 120);
+}
+
 function clearActive() {
   setActive(null);
 }
@@ -64,5 +82,6 @@ export function setupLiquidGlass() {
   reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)") ?? null;
   document.addEventListener("pointermove", onPointerMove, { passive: true });
   document.documentElement.addEventListener("pointerleave", clearActive, { passive: true });
+  window.addEventListener("scroll", onScroll, { passive: true });
   window.addEventListener("blur", clearActive);
 }
