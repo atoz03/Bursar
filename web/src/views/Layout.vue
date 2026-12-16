@@ -62,6 +62,7 @@
             <el-menu-item index="/admin/guideline">{{ t("用户准则", "Guidelines") }}</el-menu-item>
             <el-menu-item index="/admin/notebook">{{ t("管理员记事本", "Notebook") }}</el-menu-item>
             <el-menu-item index="/admin/mail">{{ t("邮件设置", "Mail Settings") }}</el-menu-item>
+            <el-menu-item index="/admin/notifications">{{ t("消息通知", "Notifications") }}</el-menu-item>
             <el-menu-item index="/admin/demo" class="demo-menu-item">
               <span>{{ t("界面演示", "Interface Demo") }}</span>
               <el-tag class="menu-demo-tag" size="small" effect="dark" type="warning">DEMO</el-tag>
@@ -80,6 +81,7 @@
                 <span>{{ t("注册与资料审核", "Account Review") }}</span>
               </el-badge>
             </el-menu-item>
+            <el-menu-item v-if="canAccessAdminNotifications" index="/admin/notifications">{{ t("消息通知", "Notifications") }}</el-menu-item>
           </el-sub-menu>
           <el-sub-menu index="grp-user">
             <template #title><el-icon><WalletFilled /></el-icon><span>{{ t("我的中心", "My Center") }}</span></template>
@@ -99,6 +101,7 @@
                 <span>{{ t("节点账号", "Node Accounts") }}</span>
               </el-badge>
             </el-menu-item>
+            <el-menu-item index="/user/notifications">{{ t("消息通知", "Notifications") }}</el-menu-item>
           </el-sub-menu>
         </template>
         <template v-else>
@@ -120,6 +123,7 @@
                 <span>{{ t("节点账号", "Node Accounts") }}</span>
               </el-badge>
             </el-menu-item>
+            <el-menu-item index="/user/notifications">{{ t("消息通知", "Notifications") }}</el-menu-item>
           </el-sub-menu>
         </template>
       </el-menu>
@@ -404,8 +408,16 @@ const showApiBaseWarning = computed(() => {
 const showControllerConfig = ref(false);
 const noticeDrawerOpen = ref(false);
 const noticeDrawerTab = ref<"announcements" | "guideline">("announcements");
-let lastAutoOpenedAnnouncementTs = "";
+let lastAutoOpenedAnnouncementKey = "";
+let lastAutoOpenedAnnouncementId = 0;
 const userNoticeHasNew = ref(false);
+const canAccessAdminNotifications = computed(() => {
+  if (authState.role === "admin") return true;
+  if (authState.role === "power_user") {
+    return !!(authState.canReviewRequests || authState.canManagePoints || authState.canPointsUsers || authState.canManageNodes);
+  }
+  return false;
+});
 const userPointsUnreadCount = ref(0);
 const userAccountProvisionHasNew = ref(false);
 const userGPURequestPendingCount = ref(0);
@@ -454,9 +466,11 @@ const currentPageTitle = computed(() => {
     "/admin/guideline": ["用户准则", "Guidelines"],
     "/admin/notebook": ["记事本", "Notebook"],
     "/admin/mail": ["邮件设置", "Mail Settings"],
+    "/admin/notifications": ["消息通知", "Notifications"],
     "/admin/demo": ["界面演示", "Interface Demo"],
     "/admin/profile": ["管理员资料", "Admin Profile"],
     "/user/notices": ["公告与准则", "Notices"],
+    "/user/notifications": ["消息通知", "Notifications"],
     "/user/balance": ["我的积分", "My Points"],
     "/user/usage": ["我的用量", "My Usage"],
     "/user/accounts": ["节点账号", "Node Accounts"],
@@ -591,6 +605,7 @@ const adminSearchEntries: FeatureSearchEntry[] = [
   searchEntry("用户准则", "系统与容灾", "/admin/guideline", "编辑注册和资源使用规范", "规则 guideline zhunze yz"),
   searchEntry("管理员记事本", "系统与容灾", "/admin/notebook", "记录内部运维事项", "note notebook 记录 jsb"),
   searchEntry("邮件设置", "系统与容灾", "/admin/mail", "配置 SMTP 与通知邮件", "smtp mail 邮箱 发信 yj"),
+  searchEntry("消息通知", "系统与容灾", "/admin/notifications", "配置 Telegram / Bark / Webhook 实时通知", "telegram bark webhook bot 通知 机器人 tz"),
   searchEntry("界面演示", "系统与容灾", "/admin/demo", "使用 Mock 数据预览不同身份页面", "demo mock 预览 身份 ys"),
   searchEntry("管理员资料", "账号安全", "/admin/profile", "查看管理员资料和安全状态", "profile 2fa grzl"),
 ];
@@ -605,6 +620,7 @@ const searchableEntries = computed(() => {
   if (authState.canManagePoints || authState.canPointsUsers || authState.canPointsBatchFiltered || authState.canPointsBatchAll || authState.canPointsRecords || authState.canPointsMonthly || authState.canPointsSpecialRules) authorized.push(...adminSearchEntries.filter((item) => item.path === "/admin/points"));
   if (authState.canManagePlatformUsers) authorized.push(...adminSearchEntries.filter((item) => item.path === "/admin/users"));
   if (authState.canReviewRequests) authorized.push(...adminSearchEntries.filter((item) => item.path === "/admin/requests"));
+  if (canAccessAdminNotifications.value) authorized.push(...adminSearchEntries.filter((item) => item.path === "/admin/notifications"));
   return [...authorized, ...localizedUsers];
 });
 
@@ -906,10 +922,42 @@ async function loadUserNoticeState() {
     userNoticeHasNew.value = false;
     return;
   }
+  const accountKey = `${authState.role}:${authState.username}`;
+  if (accountKey !== lastAutoOpenedAnnouncementKey) {
+    lastAutoOpenedAnnouncementKey = accountKey;
+    lastAutoOpenedAnnouncementId = 0;
+  }
   try {
     const client = new ApiClient(settingsState.baseUrl, { csrfToken: authState.csrfToken });
-    const r = await client.announcements(1);
-    const latest = String(r.announcements?.[0]?.created_at || "").trim();
+    try {
+      const status = await client.announcementStatus();
+      const latestId = Number(status.latest_announcement_id || 0);
+      const hasNew = !!status.has_unread && latestId > 0;
+      userNoticeHasNew.value = hasNew;
+      if (
+        hasNew &&
+        latestId > lastAutoOpenedAnnouncementId &&
+        !noticeDrawerOpen.value &&
+        !route.path.startsWith("/admin/demo") &&
+        route.path !== "/user/notices"
+      ) {
+        lastAutoOpenedAnnouncementId = latestId;
+        openNoticeDrawer("announcements");
+      }
+      return;
+    } catch (e: any) {
+      if (e?.status !== 404) throw e;
+    }
+
+    // 兼容旧版后端回退逻辑
+    const r = await client.announcements(100);
+    const rows = r.announcements ?? [];
+    const latest = rows
+      .map((x) => String(x.created_at || "").trim())
+      .filter(Boolean)
+      .sort((a, b) => toServerEpochMs(a) - toServerEpochMs(b))
+      .at(-1) || "";
+    const latestId = rows.reduce((acc, x) => Math.max(acc, Number(x.announcement_id || 0)), 0);
     if (!latest) {
       userNoticeHasNew.value = false;
       return;
@@ -926,13 +974,13 @@ async function loadUserNoticeState() {
     userNoticeHasNew.value = hasNew;
     if (
       hasNew &&
-      latest !== lastAutoOpenedAnnouncementTs &&
+      latestId > lastAutoOpenedAnnouncementId &&
       !noticeDrawerOpen.value &&
       !route.path.startsWith("/admin/demo") &&
       !route.path.startsWith("/admin/setup") &&
       route.path !== "/user/notices"
     ) {
-      lastAutoOpenedAnnouncementTs = latest;
+      lastAutoOpenedAnnouncementId = latestId;
       openNoticeDrawer("announcements");
     }
   } catch {

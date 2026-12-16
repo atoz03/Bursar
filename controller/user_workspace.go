@@ -1953,6 +1953,23 @@ func (s *Server) handleUserGPURequestCreate(c *gin.Context) {
 		writeWorkspaceError(c, err, "")
 		return
 	}
+	if strings.TrimSpace(created.ToUsername) != "" {
+		s.notifyAdminsAsync(AdminNotificationEvent{
+			EventType:      NotifyEventUserGPURequestIncoming,
+			TargetUsername: created.ToUsername,
+			DedupeKey:      fmt.Sprintf("gpu_req_in:%d", created.ID),
+			Title:          fmt.Sprintf("[收到约卡请求] 节点 %s", created.NodeID),
+			Body: fmt.Sprintf(
+				"节点：%s\n留言：%s\n请前往「我的节点」查看并回复。",
+				created.NodeID, clipWorkspaceText(created.Message, 140),
+			),
+			LinkPath: "/user/nodes",
+			Data: map[string]any{
+				"request_id": created.ID,
+				"node_id":    created.NodeID,
+			},
+		})
+	}
 	s.respondGPURequestFor(c, b, me, idx.nodeSet(), created)
 }
 
@@ -1998,6 +2015,31 @@ func (s *Server) handleUserGPURequestRespond(c *gin.Context) {
 	if err != nil {
 		writeWorkspaceError(c, err, "约卡请求不存在")
 		return
+	}
+	if action == "accept" || action == "decline" {
+		resLabel := "已同意"
+		if action == "decline" {
+			resLabel = "已拒绝"
+		}
+		if strings.TrimSpace(updated.FromUsername) != "" {
+			bodyText := fmt.Sprintf("节点：%s\n回复结果：%s", updated.NodeID, resLabel)
+			if strings.TrimSpace(updated.ReplyMessage) != "" {
+				bodyText += "\n对方留言：" + clipWorkspaceText(updated.ReplyMessage, 140)
+			}
+			s.notifyAdminsAsync(AdminNotificationEvent{
+				EventType:      NotifyEventUserGPURequestResponded,
+				TargetUsername: updated.FromUsername,
+				DedupeKey:      fmt.Sprintf("gpu_req_resp:%d:%s", updated.ID, action),
+				Title:          fmt.Sprintf("[约卡请求%s] 节点 %s", resLabel, updated.NodeID),
+				Body:           bodyText,
+				LinkPath:       "/user/nodes",
+				Data: map[string]any{
+					"request_id": updated.ID,
+					"node_id":    updated.NodeID,
+					"action":     action,
+				},
+			})
+		}
 	}
 	s.respondGPURequestFor(c, b, me, myNodes, updated)
 }
@@ -2052,6 +2094,28 @@ func (s *Server) handleUserPointsRequestCreate(c *gin.Context) {
 		writeWorkspaceError(c, err, "")
 		return
 	}
+	pointsTypeLabel := "通用积分"
+	if created.PointsType == "node" && strings.TrimSpace(created.NodeID) != "" {
+		pointsTypeLabel = fmt.Sprintf("节点专属积分（%s）", created.NodeID)
+	}
+	s.notifyAdminsAsync(AdminNotificationEvent{
+		EventType: NotifyEventPointsRequestCreated,
+		DedupeKey: fmt.Sprintf("points_request:%d", created.RequestID),
+		Title:     fmt.Sprintf("[积分申请] %s 申请 %.2f 积分", created.Username, created.RequestedAmount),
+		Body: fmt.Sprintf(
+			"申请人：%s\n类型：%s\n申请额度：%.2f\n理由：%s\n请前往「积分管理 / 待审核」处理。",
+			created.Username, pointsTypeLabel, created.RequestedAmount, created.Reason,
+		),
+		LinkPath: "/admin/points",
+		Data: map[string]any{
+			"request_id":       created.RequestID,
+			"username":         created.Username,
+			"points_type":      created.PointsType,
+			"node_id":          created.NodeID,
+			"requested_amount": created.RequestedAmount,
+			"reason":           created.Reason,
+		},
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true, "item": created})
 }
 
@@ -2132,6 +2196,26 @@ func (s *Server) handleAdminPointsRequestApprove(c *gin.Context) {
 		return
 	}
 	b.RefreshLimitsAfterPointsCredit(ctx, updated.Username)
+	approvedAmt := updated.RequestedAmount
+	if updated.ApprovedAmount != nil {
+		approvedAmt = *updated.ApprovedAmount
+	}
+	s.notifyAdminsAsync(AdminNotificationEvent{
+		EventType:      NotifyEventUserPointsRequestReviewed,
+		TargetUsername: updated.Username,
+		DedupeKey:      fmt.Sprintf("points_req_review:%d:approved", updated.RequestID),
+		Title:          fmt.Sprintf("[积分申请已通过] 到账 %.2f 积分", approvedAmt),
+		Body: fmt.Sprintf(
+			"审批结果：已通过\n到账额度：%.2f\n审核人：%s\n备注：%s",
+			approvedAmt, reviewer, note,
+		),
+		LinkPath: "/user/balance",
+		Data: map[string]any{
+			"request_id":      updated.RequestID,
+			"status":          "approved",
+			"approved_amount": approvedAmt,
+		},
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true, "item": updated})
 }
 
@@ -2168,5 +2252,21 @@ func (s *Server) handleAdminPointsRequestReject(c *gin.Context) {
 		writeWorkspaceError(c, err, "积分申请不存在")
 		return
 	}
+	s.notifyAdminsAsync(AdminNotificationEvent{
+		EventType:      NotifyEventUserPointsRequestReviewed,
+		TargetUsername: updated.Username,
+		DedupeKey:      fmt.Sprintf("points_req_review:%d:rejected", updated.RequestID),
+		Title:          "[积分申请已驳回]",
+		Body: fmt.Sprintf(
+			"审批结果：已驳回\n申请额度：%.2f\n审核人：%s\n驳回原因：%s",
+			updated.RequestedAmount, reviewer, note,
+		),
+		LinkPath: "/user/balance",
+		Data: map[string]any{
+			"request_id": updated.RequestID,
+			"status":     "rejected",
+			"reason":     note,
+		},
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true, "item": updated})
 }

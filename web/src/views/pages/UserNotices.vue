@@ -66,8 +66,9 @@ function announcementAttachmentUrl(row: Announcement): string {
   return new ApiClient(settingsState.baseUrl).announcementAttachmentUrl(row.announcement_id);
 }
 
-function markAnnouncementSeen(rows: Announcement[]) {
+async function markAnnouncementSeen(rows: Announcement[]) {
   if (!rows.length) return;
+  const maxId = rows.reduce((acc, x) => Math.max(acc, Number(x.announcement_id || 0)), 0);
   const latest = rows
     .map((x) => String(x.created_at || "").trim())
     .filter(Boolean)
@@ -76,10 +77,20 @@ function markAnnouncementSeen(rows: Announcement[]) {
   if (latest) {
     try {
       localStorage.setItem(noticeSeenKey(), latest);
-      window.dispatchEvent(new CustomEvent("gpuops-announcement-seen", { detail: { latest } }));
     } catch {
       // ignore
     }
+  }
+  if (maxId > 0 && authState.authenticated) {
+    try {
+      const client = new ApiClient(settingsState.baseUrl, { csrfToken: authState.csrfToken });
+      await client.markAnnouncementSeen(maxId);
+    } catch {
+      // ignore fallback
+    }
+  }
+  if (maxId > 0 || latest) {
+    window.dispatchEvent(new CustomEvent("gpuops-announcement-seen", { detail: { latest, announcementId: maxId } }));
   }
 }
 
@@ -87,11 +98,23 @@ async function reload() {
   loading.value = true;
   error.value = "";
   try {
-    const client = new ApiClient(settingsState.baseUrl);
-    const [g, a] = await Promise.all([client.guideline(), client.announcements(100)]);
-    guidelineContent.value = String(g.content || "").trim() || "暂无用户准则，请联系管理员。";
-    announcements.value = a.announcements ?? [];
-    markAnnouncementSeen(announcements.value);
+    const client = new ApiClient(settingsState.baseUrl, { csrfToken: authState.csrfToken });
+    const [gRes, aRes] = await Promise.allSettled([client.guideline(), client.announcements(100)]);
+    const errs: string[] = [];
+    if (gRes.status === "fulfilled") {
+      guidelineContent.value = String(gRes.value.content || "").trim() || "暂无用户准则，请联系管理员。";
+    } else {
+      errs.push(gRes.reason?.message ?? String(gRes.reason));
+    }
+    if (aRes.status === "fulfilled") {
+      announcements.value = aRes.value.announcements ?? [];
+      void markAnnouncementSeen(announcements.value);
+    } else {
+      errs.push(aRes.reason?.message ?? String(aRes.reason));
+    }
+    if (errs.length > 0) {
+      error.value = errs.join("；");
+    }
   } catch (e: any) {
     error.value = e?.message ?? String(e);
   } finally {

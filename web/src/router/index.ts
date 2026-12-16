@@ -20,6 +20,7 @@ const AdminRacks = () => import("../views/pages/AdminRacks.vue");
 const AdminUsage = () => import("../views/pages/AdminUsage.vue");
 const AdminRequests = () => import("../views/pages/AdminRequests.vue");
 const AdminMailSettings = () => import("../views/pages/AdminMailSettings.vue");
+const AdminNotifications = () => import("../views/pages/AdminNotifications.vue");
 const AdminBoard = () => import("../views/pages/AdminBoard.vue");
 const AdminAccounts = () => import("../views/pages/AdminAccounts.vue");
 const AdminAccountProvision = () => import("../views/pages/AdminAccountProvision.vue");
@@ -43,6 +44,15 @@ function hasPointsAccess(): boolean {
     authState.canPointsRecords ||
     authState.canPointsMonthly ||
     authState.canPointsSpecialRules
+  );
+}
+
+function hasNotificationAccess(): boolean {
+  return !!(
+    authState.canReviewRequests ||
+    authState.canManagePoints ||
+    authState.canPointsUsers ||
+    authState.canManageNodes
   );
 }
 
@@ -71,6 +81,7 @@ export const router = createRouter({
         { path: "user/profile", component: UserProfile },
         { path: "user/usage", component: UserUsage },
         { path: "user/notices", component: UserNotices },
+        { path: "user/notifications", component: AdminNotifications },
         { path: "user/change-password", component: ChangePassword },
         { path: "user/accounts", component: UserAccounts },
         { path: "admin/users", component: AdminUsers },
@@ -89,6 +100,7 @@ export const router = createRouter({
         { path: "admin/usage", component: AdminUsage },
         { path: "admin/requests", component: AdminRequests },
         { path: "admin/mail", component: AdminMailSettings },
+        { path: "admin/notifications", component: AdminNotifications },
         { path: "admin/ha", component: AdminHA },
         { path: "admin/change-password", redirect: "/user/change-password" },
         { path: "admin/profile", component: AdminProfile },
@@ -146,6 +158,7 @@ router.beforeEach(async (to) => {
       if (p.startsWith("/admin/points") && hasPointsAccess()) return true;
       if (p.startsWith("/admin/users") && authState.canManagePlatformUsers) return true;
       if (p.startsWith("/admin/requests") && authState.canReviewRequests) return true;
+      if (p.startsWith("/admin/notifications") && hasNotificationAccess()) return true;
       if (p.startsWith("/admin/profile")) return { path: "/user/profile" };
       if (p.startsWith("/admin/change-password")) return { path: "/user/change-password" };
       return { path: "/user/balance" };

@@ -1147,6 +1147,126 @@ export type Announcement = {
   updated_at: string;
 };
 
+export type AnnouncementReadStatus = {
+  latest_announcement_id: number;
+  latest_created_at?: string;
+  last_seen_announcement_id: number;
+  has_unread: boolean;
+};
+
+export type NotificationPriority = "low" | "normal" | "high" | "critical";
+
+export type AdminNotificationEventDef = {
+  key: string;
+  label: string;
+  description: string;
+  category: "admin" | "user";
+  default_priority: NotificationPriority;
+  admin_only: boolean;
+};
+
+export type UserNotificationPreferences = {
+  username: string;
+  points_low_threshold: number;
+  points_low_armed: boolean;
+  updated_at?: string;
+};
+
+export type AdminNotificationChannelConfigView = {
+  has_bot_token?: boolean;
+  bot_token_mask?: string;
+  chat_id?: string;
+  message_thread_id?: number;
+  api_base_url?: string;
+
+  server_url?: string;
+  has_device_key?: boolean;
+  device_key_mask?: string;
+  group?: string;
+  sound?: string;
+  level?: string;
+
+  url?: string;
+  has_secret?: boolean;
+  secret_mask?: string;
+  headers?: Record<string, string>;
+};
+
+export type AdminNotificationChannel = {
+  channel_id: number;
+  name: string;
+  channel_type: "telegram" | "bark" | "webhook";
+  scope: "global" | "personal";
+  owner_role: "admin" | "power_user" | "user";
+  owner_username: string;
+  enabled: boolean;
+  subscribed_events: string[];
+  event_priorities: Record<string, NotificationPriority>;
+  quiet_hours_enabled: boolean;
+  quiet_start_hour: number;
+  quiet_end_hour: number;
+  config: AdminNotificationChannelConfigView;
+  created_at: string;
+  updated_at: string;
+};
+
+export type AdminNotificationChannelUpsertPayload = {
+  name: string;
+  channel_type: "telegram" | "bark" | "webhook";
+  scope: "global" | "personal";
+  enabled: boolean;
+  subscribed_events: string[];
+  event_priorities?: Record<string, NotificationPriority>;
+  quiet_hours_enabled?: boolean;
+  quiet_start_hour?: number;
+  quiet_end_hour?: number;
+  config: {
+    bot_token?: string;
+    chat_id?: string;
+    message_thread_id?: number;
+    api_base_url?: string;
+    server_url?: string;
+    device_key?: string;
+    group?: string;
+    sound?: string;
+    level?: string;
+    url?: string;
+    secret?: string;
+    headers?: Record<string, string>;
+  };
+};
+
+export type AdminNotificationDelivery = {
+  delivery_id: number;
+  channel_id: number;
+  channel_name: string;
+  channel_type: string;
+  owner_username: string;
+  event_type: string;
+  priority: NotificationPriority;
+  dedupe_key: string;
+  title: string;
+  body: string;
+  status: "pending" | "sent" | "failed" | "skipped";
+  attempts: number;
+  http_status: number;
+  last_error: string;
+  created_at: string;
+  sent_at?: string;
+  updated_at: string;
+};
+
+export type AdminNotificationsMeta = {
+  role: string;
+  username: string;
+  can_manage_global: boolean;
+  max_channels: number;
+  events: AdminNotificationEventDef[];
+  priorities: Array<{ key: NotificationPriority; label: string; description: string }>;
+  channel_types: Array<{ key: "telegram" | "bark" | "webhook"; label: string }>;
+  preferences?: UserNotificationPreferences;
+};
+
 export type AdminNote = {
   note_id: number;
   note_date: string;
@@ -1532,7 +1652,7 @@ export class ApiClient {
     return (await res.json()) as T;
   }
 
-  private async requestJson<T>(method: "POST" | "PATCH" | "DELETE", path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
+  private async requestJson<T>(method: "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
     const doReq = async (): Promise<Response> => {
       const init: RequestInit = {
         method,
@@ -1828,6 +1948,102 @@ export class ApiClient {
 
   async announcements(limit = 20): Promise<{ announcements: Announcement[] }> {
     return await this.getJson(`/api/announcements?limit=${limit}`);
+  }
+
+  async announcementStatus(): Promise<AnnouncementReadStatus> {
+    return await this.getJson("/api/announcements/status", this.adminHeaders());
+  }
+
+  async markAnnouncementSeen(announcementId?: number): Promise<{ ok: boolean; last_seen_announcement_id: number }> {
+    return await this.postJson(
+      "/api/announcements/seen",
+      announcementId && announcementId > 0 ? { announcement_id: announcementId } : {},
+      this.adminHeaders(),
+    );
+  }
+
+  async adminNotificationsMeta(): Promise<AdminNotificationsMeta> {
+    return await this.getJson("/api/admin/notifications/meta", this.adminHeaders());
+  }
+
+  async adminNotificationChannels(): Promise<{ channels: AdminNotificationChannel[] }> {
+    return await this.getJson("/api/admin/notifications/channels", this.adminHeaders());
+  }
+
+  async adminCreateNotificationChannel(
+    payload: AdminNotificationChannelUpsertPayload,
+  ): Promise<{ ok: boolean; channel: AdminNotificationChannel }> {
+    return await this.postJson("/api/admin/notifications/channels", payload, this.adminHeaders());
+  }
+
+  async adminUpdateNotificationChannel(
+    id: number,
+    payload: AdminNotificationChannelUpsertPayload,
+  ): Promise<{ ok: boolean; channel: AdminNotificationChannel }> {
+    return await this.requestJson("PUT", `/api/admin/notifications/channels/${encodeURIComponent(String(id))}`, payload, this.adminHeaders());
+  }
+
+  async adminDeleteNotificationChannel(id: number): Promise<{ ok: boolean }> {
+    return await this.deleteJson(`/api/admin/notifications/channels/${encodeURIComponent(String(id))}`, this.adminHeaders());
+  }
+
+  async adminTestNotificationChannel(id: number, priority?: NotificationPriority): Promise<{ ok: boolean; http_status?: number; error?: string }> {
+    return await this.postJson(`/api/admin/notifications/channels/${encodeURIComponent(String(id))}/test`, priority ? { priority } : {}, this.adminHeaders());
+  }
+
+  async adminNotificationDeliveries(params?: {
+    channel_id?: number;
+    limit?: number;
+  }): Promise<{ deliveries: AdminNotificationDelivery[] }> {
+    const qs = new URLSearchParams();
+    if (params?.channel_id && params.channel_id > 0) qs.set("channel_id", String(params.channel_id));
+    if (params?.limit && params.limit > 0) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return await this.getJson(`/api/admin/notifications/deliveries${suffix}`, this.adminHeaders());
+  }
+
+  async userNotificationsMeta(): Promise<AdminNotificationsMeta> {
+    return await this.getJson("/api/user/notifications/meta", this.adminHeaders());
+  }
+
+  async userSetNotificationPreferences(pointsLowThreshold: number): Promise<{ ok: boolean; preferences: UserNotificationPreferences }> {
+    return await this.requestJson("PUT", "/api/user/notifications/preferences", { points_low_threshold: pointsLowThreshold }, this.adminHeaders());
+  }
+
+  async userNotificationChannels(): Promise<{ channels: AdminNotificationChannel[] }> {
+    return await this.getJson("/api/user/notifications/channels", this.adminHeaders());
+  }
+
+  async userCreateNotificationChannel(
+    payload: AdminNotificationChannelUpsertPayload,
+  ): Promise<{ ok: boolean; channel: AdminNotificationChannel }> {
+    return await this.postJson("/api/user/notifications/channels", payload, this.adminHeaders());
+  }
+
+  async userUpdateNotificationChannel(
+    id: number,
+    payload: AdminNotificationChannelUpsertPayload,
+  ): Promise<{ ok: boolean; channel: AdminNotificationChannel }> {
+    return await this.requestJson("PUT", `/api/user/notifications/channels/${encodeURIComponent(String(id))}`, payload, this.adminHeaders());
+  }
+
+  async userDeleteNotificationChannel(id: number): Promise<{ ok: boolean }> {
+    return await this.deleteJson(`/api/user/notifications/channels/${encodeURIComponent(String(id))}`, this.adminHeaders());
+  }
+
+  async userTestNotificationChannel(id: number, priority?: NotificationPriority): Promise<{ ok: boolean; http_status?: number; error?: string }> {
+    return await this.postJson(`/api/user/notifications/channels/${encodeURIComponent(String(id))}/test`, priority ? { priority } : {}, this.adminHeaders());
+  }
+
+  async userNotificationDeliveries(params?: {
+    channel_id?: number;
+    limit?: number;
+  }): Promise<{ deliveries: AdminNotificationDelivery[] }> {
+    const qs = new URLSearchParams();
+    if (params?.channel_id && params.channel_id > 0) qs.set("channel_id", String(params.channel_id));
+    if (params?.limit && params.limit > 0) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return await this.getJson(`/api/user/notifications/deliveries${suffix}`, this.adminHeaders());
   }
 
   announcementAttachmentUrl(id: number): string {

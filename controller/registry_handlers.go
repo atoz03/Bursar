@@ -548,6 +548,22 @@ func (s *Server) handleUserOpenRequestCreate(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	s.notifyAdminsAsync(AdminNotificationEvent{
+		EventType: NotifyEventAccountRequestOpen,
+		DedupeKey: fmt.Sprintf("account_open:%d", id),
+		Title:     fmt.Sprintf("[节点账号开通] %s 申请 %s", req.BillingUsername, req.NodeID),
+		Body: fmt.Sprintf(
+			"平台账号：%s\n目标节点：%s\n期望本地账号：%s\n说明：%s",
+			req.BillingUsername, req.NodeID, req.LocalUsername, req.Message,
+		),
+		LinkPath: "/admin/account-provision",
+		Data: map[string]any{
+			"request_id":       id,
+			"billing_username": req.BillingUsername,
+			"node_id":          req.NodeID,
+			"local_username":   req.LocalUsername,
+		},
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true, "request_id": id})
 }
 
@@ -761,6 +777,37 @@ func (s *Server) handleAdminRequestReview(c *gin.Context, newStatus string) {
 			})
 		}
 	}
+	reqTypeLabel := "节点账号申请"
+	switch strings.TrimSpace(updated.RequestType) {
+	case "open":
+		reqTypeLabel = "节点账号开通"
+	case "unbind":
+		reqTypeLabel = "节点账号解绑"
+	case "bind":
+		reqTypeLabel = "节点账号绑定"
+	}
+	statusLabel := "已通过"
+	if newStatus == "rejected" {
+		statusLabel = "已驳回"
+	}
+	bodyText := fmt.Sprintf("类型：%s\n节点：%s\n本地账号：%s\n审核结果：%s\n审核人：%s", reqTypeLabel, updated.NodeID, updated.LocalUsername, statusLabel, reviewedBy)
+	if rejectReason != "" {
+		bodyText += "\n驳回原因：" + rejectReason
+	}
+	s.notifyAdminsAsync(AdminNotificationEvent{
+		EventType:      NotifyEventUserAccountRequestReviewed,
+		TargetUsername: updated.BillingUsername,
+		DedupeKey:      fmt.Sprintf("account_req_review:%d:%s", updated.RequestID, newStatus),
+		Title:          fmt.Sprintf("[%s%s] %s", reqTypeLabel, statusLabel, updated.NodeID),
+		Body:           bodyText,
+		LinkPath:       "/user/accounts",
+		Data: map[string]any{
+			"request_id":   updated.RequestID,
+			"request_type": updated.RequestType,
+			"node_id":      updated.NodeID,
+			"status":       newStatus,
+		},
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true, "request": updated})
 }
 

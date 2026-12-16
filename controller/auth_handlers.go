@@ -662,8 +662,10 @@ func (s *Server) handleAuthRegisterVerify(c *gin.Context) {
 	}
 	tokenHash := sha256Hex(token)
 	ctx := c.Request.Context()
+	var createdReq RegistrationRequest
 	err := s.store.WithTx(ctx, func(tx *sql.Tx) error {
-		_, txErr := s.store.ConsumeRegistrationEmailVerificationTx(ctx, tx, tokenHash, time.Now())
+		var txErr error
+		createdReq, txErr = s.store.ConsumeRegistrationEmailVerificationTx(ctx, tx, tokenHash, time.Now())
 		return txErr
 	})
 	if err != nil {
@@ -687,6 +689,23 @@ func (s *Server) handleAuthRegisterVerify(c *gin.Context) {
 			return
 		}
 	}
+	s.notifyAdminsAsync(AdminNotificationEvent{
+		EventType: NotifyEventRegistrationCreated,
+		DedupeKey: fmt.Sprintf("registration:%d", createdReq.RequestID),
+		Title:     fmt.Sprintf("[新注册申请] %s (%s)", createdReq.Username, createdReq.RealName),
+		Body: fmt.Sprintf(
+			"用户名：%s\n姓名：%s\n邮箱：%s\n导师：%s\n请前往「注册与资料审核」处理。",
+			createdReq.Username, createdReq.RealName, createdReq.Email, createdReq.Advisor,
+		),
+		LinkPath: "/admin/requests",
+		Data: map[string]any{
+			"request_id": createdReq.RequestID,
+			"username":   createdReq.Username,
+			"real_name":  createdReq.RealName,
+			"email":      createdReq.Email,
+			"advisor":    createdReq.Advisor,
+		},
+	})
 	c.Redirect(http.StatusFound, buildRegisterVerifyResultURL("ok", "邮箱验证成功，注册申请已提交，请耐心等待管理员审核。"))
 }
 

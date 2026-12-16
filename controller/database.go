@@ -608,6 +608,9 @@ WHERE username=$1`
 	if err := s.queuePointsBalanceEmailAlertTx(ctx, tx, next.Username, prevUsable, usable, now, cfg); err != nil {
 		log.Printf("积分预警邮件告警入队失败：username=%s err=%v", next.Username, err)
 	}
+	if err := s.queueUserPointsLowBalanceNotificationTx(ctx, tx, next.Username, prevUsable, usable); err != nil {
+		log.Printf("用户积分不足通道通知入队失败：username=%s err=%v", next.Username, err)
+	}
 	return BalanceUpdateResult{
 		PrevStatus:           prev.Status,
 		PrevEffectiveBalance: prevUsable,

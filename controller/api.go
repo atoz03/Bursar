@@ -33,6 +33,8 @@ type Server struct {
 
 	turnstileVerifyURL  string
 	turnstileHTTPClient *http.Client
+	notifyHTTPClient    *http.Client
+	notifyWakeCh        chan struct{}
 
 	nodeActionsMu      sync.Mutex
 	nodeActions        map[string][]Action
@@ -97,6 +99,10 @@ func NewServer(cfg Config, store *Store) *Server {
 		turnstileHTTPClient: &http.Client{
 			Timeout: 8 * time.Second,
 		},
+		notifyHTTPClient: &http.Client{
+			Timeout: 10 * time.Second,
+		},
+		notifyWakeCh:       make(chan struct{}, 1),
 		nodeActions:        make(map[string][]Action),
 		cpuQuotaState:      make(map[string]float64),
 		memoryLimitState:   make(map[string]float64),
@@ -177,6 +183,25 @@ func (s *Server) recordProcessKillAction(nodeID string, action Action) {
 		action.PIDs,
 	); err != nil {
 		log.Printf("[warn] 记录进程终止日志失败：node=%s local=%s action=%s err=%v", nodeID, localUsername, action.Type, err)
+	}
+	if billingUsername != "" {
+		s.notifyAdminsAsync(AdminNotificationEvent{
+			EventType:      NotifyEventUserProcessKilled,
+			TargetUsername: billingUsername,
+			Title:          fmt.Sprintf("[进程终止告警] 节点 %s 终止了你的进程", nodeID),
+			Body: fmt.Sprintf(
+				"节点：%s\n本地账号：%s\n动作：%s\n原因：%s\nPID 数量：%d",
+				nodeID, localUsername, action.Type, action.Reason, len(action.PIDs),
+			),
+			LinkPath: "/user/balance",
+			Data: map[string]any{
+				"node_id":        nodeID,
+				"local_username": localUsername,
+				"action_type":    action.Type,
+				"reason":         action.Reason,
+				"pid_count":      len(action.PIDs),
+			},
+		})
 	}
 }
 
@@ -1304,6 +1329,8 @@ func (s *Server) RouterWeb() *gin.Engine {
 	api.POST("/auth/reset-password", s.handleAuthResetPassword)
 	api.POST("/auth/change-password", s.authSession(), s.handleAuthChangePassword)
 	api.GET("/announcements", s.handleAnnouncementsList)
+	api.GET("/announcements/status", s.authSession(), s.handleAnnouncementStatusGet)
+	api.POST("/announcements/seen", s.authSession(), s.handleAnnouncementMarkSeen)
 	api.GET("/announcements/:id/attachment", s.handleAnnouncementAttachmentDownload)
 	api.GET("/guideline", s.handleUserGuidelineGet)
 	api.POST("/tools/provision/decrypt", s.authSession(), s.handleToolProvisionDecrypt)
@@ -1316,6 +1343,15 @@ func (s *Server) RouterWeb() *gin.Engine {
 	user.Use(s.authSession())
 	user.GET("/me", s.handleUserMe)
 	user.GET("/me/balance", s.handleUserMyBalance)
+	user.GET("/notifications/meta", s.handleUserNotificationsMeta)
+	user.GET("/notifications/preferences", s.handleUserNotificationPreferencesGet)
+	user.PUT("/notifications/preferences", s.handleUserNotificationPreferencesSet)
+	user.GET("/notifications/channels", s.handleUserNotificationChannelsList)
+	user.POST("/notifications/channels", s.handleUserNotificationChannelCreate)
+	user.PUT("/notifications/channels/:id", s.handleUserNotificationChannelUpdate)
+	user.DELETE("/notifications/channels/:id", s.handleUserNotificationChannelDelete)
+	user.POST("/notifications/channels/:id/test", s.handleUserNotificationChannelTest)
+	user.GET("/notifications/deliveries", s.handleUserNotificationDeliveriesList)
 	user.GET("/me/points-increments", s.handleUserMyPointsIncrements)
 	user.GET("/me/usage", s.handleUserMyUsage)
 	user.PUT("/me/profile", s.handleUserMyProfileUpdate)
@@ -1379,6 +1415,13 @@ func (s *Server) RouterWeb() *gin.Engine {
 	admin.POST("/profile-change-requests/:id/reject", s.requireReviewPermission(), s.handleAdminProfileChangeReject)
 	admin.POST("/announcements", s.requireSuperAdmin(), s.handleAnnouncementCreate)
 	admin.DELETE("/announcements/:id", s.requireSuperAdmin(), s.handleAnnouncementDelete)
+	admin.GET("/notifications/meta", s.requireNotificationAccess(), s.handleAdminNotificationsMeta)
+	admin.GET("/notifications/channels", s.requireNotificationAccess(), s.handleAdminNotificationChannelsList)
+	admin.POST("/notifications/channels", s.requireNotificationAccess(), s.handleAdminNotificationChannelCreate)
+	admin.PUT("/notifications/channels/:id", s.requireNotificationAccess(), s.handleAdminNotificationChannelUpdate)
+	admin.DELETE("/notifications/channels/:id", s.requireNotificationAccess(), s.handleAdminNotificationChannelDelete)
+	admin.POST("/notifications/channels/:id/test", s.requireNotificationAccess(), s.handleAdminNotificationChannelTest)
+	admin.GET("/notifications/deliveries", s.requireNotificationAccess(), s.handleAdminNotificationDeliveriesList)
 	admin.GET("/notes", s.requireSuperAdmin(), s.handleAdminNotesList)
 	admin.POST("/notes", s.requireSuperAdmin(), s.handleAdminNotesCreate)
 	admin.PUT("/notes/:id", s.requireSuperAdmin(), s.handleAdminNotesUpdate)
@@ -3524,6 +3567,17 @@ func (s *Server) handleAnnouncementCreate(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	s.notifyAdminsAsync(AdminNotificationEvent{
+		EventType: NotifyEventUserAnnouncementPublished,
+		Title:     fmt.Sprintf("[平台新公告] %s", strings.TrimSpace(req.Title)),
+		Body:      fmt.Sprintf("发布人：%s\n%s", createdBy, clipWorkspaceText(strings.TrimSpace(req.Content), 180)),
+		LinkPath:  "/user/notices",
+		Data: map[string]any{
+			"title":      req.Title,
+			"pinned":     req.Pinned,
+			"created_by": createdBy,
+		},
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -3584,6 +3638,17 @@ func (s *Server) handleAnnouncementCreateMultipart(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	s.notifyAdminsAsync(AdminNotificationEvent{
+		EventType: NotifyEventUserAnnouncementPublished,
+		Title:     fmt.Sprintf("[平台新公告] %s", title),
+		Body:      fmt.Sprintf("发布人：%s\n%s", createdBy, clipWorkspaceText(content, 180)),
+		LinkPath:  "/user/notices",
+		Data: map[string]any{
+			"title":      title,
+			"pinned":     pinned,
+			"created_by": createdBy,
+		},
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -4043,6 +4108,21 @@ func (s *Server) handleUserMyProfileUpdate(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
+		s.notifyAdminsAsync(AdminNotificationEvent{
+			EventType: NotifyEventProfileChangeCreated,
+			Title:     fmt.Sprintf("[资料变更申请] %s", authUsername),
+			Body: fmt.Sprintf(
+				"当前账号：%s\n申请用户名：%s\n申请邮箱：%s\n备注：%s\n请前往「注册与资料审核」处理。",
+				authUsername, req.Username, req.Email, req.ChangeReason,
+			),
+			LinkPath: "/admin/requests",
+			Data: map[string]any{
+				"billing_username": authUsername,
+				"new_username":     req.Username,
+				"new_email":        req.Email,
+				"reason":           req.ChangeReason,
+			},
+		})
 		c.JSON(http.StatusOK, gin.H{
 			"ok":                true,
 			"profile_updated":   true,
@@ -4784,6 +4864,22 @@ func (s *Server) handleUserAccountsDelete(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	s.notifyAdminsAsync(AdminNotificationEvent{
+		EventType: NotifyEventAccountRequestUnbind,
+		DedupeKey: fmt.Sprintf("account_unbind:%d", requestID),
+		Title:     fmt.Sprintf("[节点账号解绑] %s 申请解绑 %s/%s", billing, nodeID, localUsername),
+		Body: fmt.Sprintf(
+			"平台账号：%s\n节点：%s\n本地账号：%s\n理由：%s",
+			billing, nodeID, localUsername, reason,
+		),
+		LinkPath: "/admin/accounts",
+		Data: map[string]any{
+			"request_id":       requestID,
+			"billing_username": billing,
+			"node_id":          nodeID,
+			"local_username":   localUsername,
+		},
+	})
 	c.JSON(http.StatusOK, gin.H{
 		"ok":         true,
 		"request_id": requestID,
@@ -7333,6 +7429,30 @@ func (s *Server) handleAdminProfileChangeReview(c *gin.Context, newStatus string
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	targetUser := strings.TrimSpace(out.BillingUsername)
+	if newStatus == "approved" && strings.TrimSpace(out.NewUsername) != "" {
+		targetUser = strings.TrimSpace(out.NewUsername)
+	}
+	statusLabel := "已通过"
+	if newStatus == "rejected" {
+		statusLabel = "已驳回"
+	}
+	s.notifyAdminsAsync(AdminNotificationEvent{
+		EventType:      NotifyEventUserProfileChangeReviewed,
+		TargetUsername: targetUser,
+		DedupeKey:      fmt.Sprintf("profile_review:%d:%s", out.RequestID, newStatus),
+		Title:          fmt.Sprintf("[资料变更审核%s]", statusLabel),
+		Body: fmt.Sprintf(
+			"审核结果：%s\n审核人：%s\n目标用户名：%s\n目标邮箱：%s",
+			statusLabel, reviewedBy, out.NewUsername, out.NewEmail,
+		),
+		LinkPath: "/user/profile",
+		Data: map[string]any{
+			"request_id": out.RequestID,
+			"status":     newStatus,
+			"reviewed_by": reviewedBy,
+		},
+	})
 	c.JSON(http.StatusOK, gin.H{"ok": true, "request": out})
 }
 
@@ -11055,7 +11175,7 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 				return li < lj
 			})
 			reason := "检测到疑似挖矿进程特征：" + strings.Join(summary, "，")
-			if _, err := s.store.InsertNodeSecurityEventTx(
+			if inserted, err := s.store.InsertNodeSecurityEventTx(
 				ctx,
 				tx,
 				data.ReportID,
@@ -11076,6 +11196,8 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 				2*time.Minute,
 			); err != nil {
 				return err
+			} else if inserted {
+				s.notifyNodeSecurityEvent(data.NodeID, data.ReportID, "suspected_mining", "critical", reason)
 			}
 		}
 
@@ -11143,7 +11265,7 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 			}
 			if usageRatio >= 0.95 {
 				reason := fmt.Sprintf("节点 CPU 总负载 %.2f%%（阈值 95%%）", usageRatio*100.0)
-				_, err := s.store.InsertNodeSecurityEventTx(
+				inserted, err := s.store.InsertNodeSecurityEventTx(
 					ctx,
 					tx,
 					data.ReportID,
@@ -11166,6 +11288,9 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 				)
 				if err != nil {
 					return err
+				}
+				if inserted {
+					s.notifyNodeSecurityEvent(data.NodeID, data.ReportID, "high_cpu_load", "warning", reason)
 				}
 			}
 			if err := s.recordNodeSecuritySignalsTx(ctx, tx, data, reportTS); err != nil {
@@ -11700,7 +11825,7 @@ func (s *Server) recordNodeSecuritySignalsTx(ctx context.Context, tx *sql.Tx, da
 		sshFailedSpikeActive := sig.SSHFailedCount5m > sshFailThreshold5m
 		if sshFailedSpikeActive && s.shouldEmitSecuritySignalEvent(data.NodeID, "ssh_failed_login_spike", true, reportTS, signalClearHold) {
 			reason := fmt.Sprintf("5 分钟内 SSH 失败登录 %d 次（阈值 %d 次）", sig.SSHFailedCount5m, sshFailThreshold5m)
-			if _, err := s.store.InsertNodeSecurityEventTx(
+			if inserted, err := s.store.InsertNodeSecurityEventTx(
 				ctx,
 				tx,
 				data.ReportID,
@@ -11723,6 +11848,8 @@ func (s *Server) recordNodeSecuritySignalsTx(ctx context.Context, tx *sql.Tx, da
 				signalDBCooldown,
 			); err != nil {
 				return err
+			} else if inserted {
+				s.notifyNodeSecurityEvent(data.NodeID, data.ReportID, "ssh_failed_login_spike", "critical", reason)
 			}
 		}
 		if !sshFailedSpikeActive {
@@ -11735,7 +11862,7 @@ func (s *Server) recordNodeSecuritySignalsTx(ctx context.Context, tx *sql.Tx, da
 			if len(sig.SSHBruteforceSources) > 0 {
 				reason = fmt.Sprintf("检测到 SSH 爆破行为：来源 %s", strings.Join(sig.SSHBruteforceSources, ", "))
 			}
-			if _, err := s.store.InsertNodeSecurityEventTx(
+			if inserted, err := s.store.InsertNodeSecurityEventTx(
 				ctx,
 				tx,
 				data.ReportID,
@@ -11758,6 +11885,8 @@ func (s *Server) recordNodeSecuritySignalsTx(ctx context.Context, tx *sql.Tx, da
 				signalDBCooldown,
 			); err != nil {
 				return err
+			} else if inserted {
+				s.notifyNodeSecurityEvent(data.NodeID, data.ReportID, "ssh_bruteforce", "critical", reason)
 			}
 		}
 		if !sshBruteforceActive {
@@ -11770,7 +11899,7 @@ func (s *Server) recordNodeSecuritySignalsTx(ctx context.Context, tx *sql.Tx, da
 			if len(sig.PortScanSources) > 0 {
 				reason = fmt.Sprintf("检测到异常端口扫描：来源 %s", strings.Join(sig.PortScanSources, ", "))
 			}
-			if _, err := s.store.InsertNodeSecurityEventTx(
+			if inserted, err := s.store.InsertNodeSecurityEventTx(
 				ctx,
 				tx,
 				data.ReportID,
@@ -11790,6 +11919,8 @@ func (s *Server) recordNodeSecuritySignalsTx(ctx context.Context, tx *sql.Tx, da
 				signalDBCooldown,
 			); err != nil {
 				return err
+			} else if inserted {
+				s.notifyNodeSecurityEvent(data.NodeID, data.ReportID, "abnormal_port_scan", "critical", reason)
 			}
 		}
 		if !portScanActive {
@@ -11822,7 +11953,7 @@ func (s *Server) recordNodeSecuritySignalsTx(ctx context.Context, tx *sql.Tx, da
 			homeHeavyUsers = topHomeHeavyUsers(data.LocalUsers, 10)
 		}
 		reason := fmt.Sprintf("检测到磁盘打满风险：%s 使用率 %.2f%%（剩余 %.2fGB）", m.Name, m.UsedPercent, m.FreeGB)
-		if _, err := s.store.InsertNodeSecurityEventTx(
+		if inserted, err := s.store.InsertNodeSecurityEventTx(
 			ctx,
 			tx,
 			data.ReportID,
@@ -11857,6 +11988,8 @@ func (s *Server) recordNodeSecuritySignalsTx(ctx context.Context, tx *sql.Tx, da
 			0,
 		); err != nil {
 			return err
+		} else if inserted {
+			s.notifyNodeSecurityEvent(data.NodeID, data.ReportID, "disk_full_risk", "critical", reason)
 		}
 	}
 	return nil
