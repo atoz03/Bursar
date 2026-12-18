@@ -70,3 +70,36 @@ func TestVerifyTurnstile(t *testing.T) {
 		}
 	})
 }
+
+func TestTurnstileEnabledForRequest(t *testing.T) {
+	s := &Server{
+		cfg: Config{
+			TurnstileSiteKey:   "site-key",
+			TurnstileSecretKey: "secret-key",
+		},
+	}
+	cases := []struct {
+		name string
+		host string
+		xfh  string
+		want bool
+	}{
+		{name: "public domain", host: "dash.example.org", want: true},
+		{name: "forwarded public domain over loopback", host: "127.0.0.1:8080", xfh: "dash.example.org", want: true},
+		{name: "localhost ssh tunnel", host: "localhost:8080", want: false},
+		{name: "127.0.0.1 ssh tunnel", host: "127.0.0.1:8080", want: false},
+		{name: "ipv6 loopback ssh tunnel", host: "[::1]:8080", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req, _ := http.NewRequest(http.MethodGet, "http://"+tc.host+"/api/auth/login/captcha", nil)
+			req.Host = tc.host
+			if tc.xfh != "" {
+				req.Header.Set("X-Forwarded-Host", tc.xfh)
+			}
+			if got := s.turnstileEnabledForRequest(req); got != tc.want {
+				t.Fatalf("host=%q xfh=%q: got %v, want %v", tc.host, tc.xfh, got, tc.want)
+			}
+		})
+	}
+}

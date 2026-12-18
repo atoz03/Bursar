@@ -233,7 +233,7 @@ func (s *Server) handleAuthLogin(c *gin.Context) {
 		return
 	}
 	now := time.Now()
-	if s.turnstileEnabled() {
+	if s.turnstileEnabledForRequest(c.Request) {
 		if strings.TrimSpace(req.CaptchaToken) == "" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "captcha_missing"})
 			return
@@ -318,7 +318,7 @@ func (s *Server) handleAuthLogin(c *gin.Context) {
 				return
 			}
 			if hint != "" {
-				if err := s.consumeLocalLoginCaptcha(c.Request.Context(), req.CaptchaID, now); err != nil {
+				if err := s.consumeLocalLoginCaptcha(c.Request.Context(), c.Request, req.CaptchaID, now); err != nil {
 					writeLoginCaptchaError(c, err)
 					return
 				}
@@ -331,7 +331,7 @@ func (s *Server) handleAuthLogin(c *gin.Context) {
 				return
 			}
 			if !ok {
-				if err := s.consumeLocalLoginCaptcha(c.Request.Context(), req.CaptchaID, now); err != nil {
+				if err := s.consumeLocalLoginCaptcha(c.Request.Context(), c.Request, req.CaptchaID, now); err != nil {
 					writeLoginCaptchaError(c, err)
 					return
 				}
@@ -364,7 +364,7 @@ func (s *Server) handleAuthLogin(c *gin.Context) {
 			return
 		}
 		if !verifyTOTPCode(twoFactorState.Secret, req.TOTPCode, now) {
-			if err := s.consumeLocalLoginCaptcha(c.Request.Context(), req.CaptchaID, now); err != nil {
+			if err := s.consumeLocalLoginCaptcha(c.Request.Context(), c.Request, req.CaptchaID, now); err != nil {
 				writeLoginCaptchaError(c, err)
 				return
 			}
@@ -372,7 +372,7 @@ func (s *Server) handleAuthLogin(c *gin.Context) {
 			return
 		}
 	}
-	if err := s.consumeLocalLoginCaptcha(c.Request.Context(), req.CaptchaID, now); err != nil {
+	if err := s.consumeLocalLoginCaptcha(c.Request.Context(), c.Request, req.CaptchaID, now); err != nil {
 		writeLoginCaptchaError(c, err)
 		return
 	}
@@ -520,7 +520,8 @@ func (s *Server) handleAuthRegister(c *gin.Context) {
 		return
 	}
 	var captchaErr error
-	if s.turnstileEnabled() {
+	useTurnstile := s.turnstileEnabledForRequest(c.Request)
+	if useTurnstile {
 		if strings.TrimSpace(req.CaptchaToken) == "" {
 			recordEvent("deny", "captcha_missing")
 			c.JSON(http.StatusBadRequest, gin.H{"error": "请先完成人机验证"})
@@ -548,7 +549,7 @@ func (s *Server) handleAuthRegister(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "验证码已失效，请刷新后重试"})
 		default:
 			recordEvent("deny", "captcha_invalid")
-			if s.turnstileEnabled() {
+			if useTurnstile {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "人机验证未通过，请重试"})
 			} else {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "验证码错误，请重试"})

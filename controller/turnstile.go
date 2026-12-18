@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -22,6 +23,35 @@ type turnstileSiteverifyResponse struct {
 
 func (s *Server) turnstileEnabled() bool {
 	return strings.TrimSpace(s.cfg.TurnstileSiteKey) != "" && strings.TrimSpace(s.cfg.TurnstileSecretKey) != ""
+}
+
+func requestEffectiveHostname(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	raw := firstForwardedValue(r.Header.Get("X-Forwarded-Host"))
+	if raw == "" {
+		raw = strings.TrimSpace(r.Host)
+	}
+	if raw == "" {
+		return ""
+	}
+	if h, _, err := net.SplitHostPort(raw); err == nil {
+		return strings.Trim(strings.TrimSpace(h), "[]")
+	}
+	return strings.Trim(strings.TrimSpace(raw), "[]")
+}
+
+// turnstileEnabledForRequest 在公网域名访问时启用 Turnstile；
+// 当用户通过 SSH 端口转发（localhost / 127.0.0.1 / ::1）访问时自动回退到本地简易数字验证码。
+func (s *Server) turnstileEnabledForRequest(r *http.Request) bool {
+	if !s.turnstileEnabled() {
+		return false
+	}
+	if host := requestEffectiveHostname(r); host != "" && isLoopbackHostname(host) {
+		return false
+	}
+	return true
 }
 
 func (s *Server) verifyTurnstile(ctx context.Context, token string, expectedAction string) error {
@@ -70,8 +100,8 @@ func (s *Server) verifyTurnstile(ctx context.Context, token string, expectedActi
 	return fmt.Errorf("%w: hostname mismatch", errRegisterCaptchaInvalid)
 }
 
-func (s *Server) consumeLocalLoginCaptcha(ctx context.Context, captchaID string, now time.Time) error {
-	if s.turnstileEnabled() {
+func (s *Server) consumeLocalLoginCaptcha(ctx context.Context, r *http.Request, captchaID string, now time.Time) error {
+	if s.turnstileEnabledForRequest(r) {
 		return nil
 	}
 	return s.store.ConsumeRegisterCaptcha(ctx, captchaID, now)

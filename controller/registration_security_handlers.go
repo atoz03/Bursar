@@ -17,7 +17,7 @@ type adminDisposableDomainUpsertReq struct {
 }
 
 func (s *Server) issueAuthCaptcha(c *gin.Context, action string) {
-	if s.turnstileEnabled() {
+	if s.turnstileEnabledForRequest(c.Request) {
 		c.JSON(http.StatusOK, gin.H{
 			"provider": "turnstile",
 			"site_key": strings.TrimSpace(s.cfg.TurnstileSiteKey),

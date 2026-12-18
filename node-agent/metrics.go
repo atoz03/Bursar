@@ -297,7 +297,7 @@ func collectPrimaryNodeNetworkIdentity(ctx context.Context) (string, string) {
 				continue
 			}
 			parsedIP := net.ParseIP(ip)
-			if parsedIP == nil || parsedIP.IsLoopback() || parsedIP.To4() == nil {
+			if parsedIP == nil || parsedIP.IsLoopback() || parsedIP.To4() == nil || parsedIP.IsLinkLocalUnicast() {
 				continue
 			}
 			score := 10
