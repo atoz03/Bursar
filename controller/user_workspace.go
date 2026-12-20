@@ -207,6 +207,7 @@ type UserLiveNode struct {
 	HomeQuotaSoftMB                *float64            `json:"home_quota_soft_mb"`
 	HomeQuotaHardMB                *float64            `json:"home_quota_hard_mb"`
 	SSHHost                        string              `json:"ssh_host"`
+	SSHPort                        int                 `json:"ssh_port"`
 	GPUVisibilityRestricted        bool                `json:"gpu_visibility_restricted"`
 	IdleGPUCount                   int                 `json:"idle_gpu_count"`
 	GPUs                           []UserLiveGPU       `json:"gpus"`
@@ -594,6 +595,8 @@ func buildUserLiveNode(in userLiveNodeInput) UserLiveNode {
 		Notices:        []NodeGPUNotice{},
 		Peers:          []UserLivePeer{},
 		SSHHost:        strings.TrimSpace(in.SSHHost),
+		// 与开通节点账号一致：统一 SSH 入口按节点端口转发，数字节点号即端口，其余节点为 22。
+		SSHPort:        inferSSHPort(in.NodeID, 0),
 		BillingEnabled: true,
 	}
 	if len(locals) > 0 {

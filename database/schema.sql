@@ -1168,3 +1168,41 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_admin_notification_deliveries_dedupe
     ON admin_notification_deliveries(channel_id, dedupe_key)
     WHERE dedupe_key <> '';
 
+-- 全局管理操作审计日志（0097）：before_json / after_json 写入前已脱敏
+CREATE TABLE IF NOT EXISTS admin_audit_logs (
+    id BIGSERIAL PRIMARY KEY,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    actor TEXT NOT NULL,
+    actor_role TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    before_json JSONB,
+    after_json JSONB,
+    status TEXT NOT NULL DEFAULT 'ok',
+    error_message TEXT NOT NULL DEFAULT '',
+    client_ip TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_created
+    ON admin_audit_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_actor_created
+    ON admin_audit_logs(actor, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_action_created
+    ON admin_audit_logs(action, created_at DESC);
+
+-- 月度预算预警（user.points.budget_alert）每个账号每月最多触发一次（0097）
+CREATE TABLE IF NOT EXISTS user_points_budget_alerts (
+    username VARCHAR(50) NOT NULL,
+    month_key VARCHAR(7) NOT NULL,
+    monthly_grant DOUBLE PRECISION NOT NULL DEFAULT 0,
+    points_spent DOUBLE PRECISION NOT NULL DEFAULT 0,
+    alert_ratio DOUBLE PRECISION NOT NULL DEFAULT 0,
+    channels_enqueued INT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (username, month_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_points_budget_alerts_month
+    ON user_points_budget_alerts(month_key);

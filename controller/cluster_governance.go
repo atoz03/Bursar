@@ -546,6 +546,9 @@ func (s *Server) handleAdminClusterDoctorGPUBaseline(c *gin.Context) {
 		return
 	}
 	s.gpuHWAlerts.forgetNode(nodeID)
+	if e := adminAuditFrom(c); e != nil {
+		e.After = gin.H{"gpu_expected": expected}
+	}
 	log.Printf("管理员重置节点应有 GPU 数：node=%s expected=%d operator=%s", nodeID, expected, strings.TrimSpace(c.GetString("auth_user")))
 	c.JSON(http.StatusOK, gin.H{"ok": true, "node_id": nodeID, "gpu_expected": expected})
 }

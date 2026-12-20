@@ -325,6 +325,12 @@ func (s *Server) handleAdminHASyncConfigSet(c *gin.Context) {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
+	audit := adminAuditFrom(c)
+	if audit != nil {
+		if prev, err := s.store.GetHASyncConfig(c.Request.Context(), s.cfg); err == nil {
+			audit.Before = prev
+		}
+	}
 	if err := s.store.UpsertHASyncConfig(c.Request.Context(), req); err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
@@ -333,6 +339,9 @@ func (s *Server) handleAdminHASyncConfigSet(c *gin.Context) {
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
+	}
+	if audit != nil {
+		audit.After = cfg
 	}
 	c.JSON(200, gin.H{"ok": true, "config": cfg})
 }

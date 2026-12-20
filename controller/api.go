@@ -76,6 +76,19 @@ type Server struct {
 	gpuHWAlerts      gpuHardwareAlertEvaluator
 	diskUsageAlerts  diskUsageAlertEvaluator
 	gpuIdle          gpuIdleTracker
+
+	// 第二期治理（audit_log.go、ssh_guard_dry_run.go、billing_monthly_report.go）：
+	// auditStore / sshGuardDryRunStore / billingStore 为空时使用 store；auditSink 非空时审计记录同步交给它而不写库，
+	// 各 *Clock 为空时使用 time.Now，budgetAlertNotify 为空时预算预警走 store 入队；单元测试可分别注入。
+	auditStore          adminAuditBackend
+	auditSink           func(AdminAuditEntry)
+	auditClock          func() time.Time
+	sshGuardDryRunStore sshGuardDryRunBackend
+	sshGuardDryRunClock func() time.Time
+	guardStateFetches   guardStateFetchTracker
+	billingStore        billingReportBackend
+	billingClock        func() time.Time
+	budgetAlertNotify   func(AdminNotificationEvent) (int, error)
 }
 
 type securitySignalState struct {
@@ -1347,7 +1360,7 @@ func (s *Server) RouterWeb() *gin.Engine {
 
 	api.GET("/users/:username/balance", s.authSelfOrOperator(), s.handleBalance)
 	api.GET("/users/:username/usage", s.authSelfOrOperator(), s.handleUserUsage)
-	api.POST("/users/:username/recharge", s.authAdmin(), s.requirePlatformUsersPermission(), s.handleRecharge)
+	api.POST("/users/:username/recharge", s.authAdmin(), s.adminAuditMiddleware(), s.requirePlatformUsersPermission(), s.handleRecharge)
 
 	user := api.Group("/user")
 	user.Use(s.authSession())
@@ -1380,10 +1393,16 @@ func (s *Server) RouterWeb() *gin.Engine {
 
 	admin := api.Group("/admin")
 	admin.Use(s.authAdmin())
+	// 全局操作审计（见 audit_log.go）：必须在注册任何管理路由之前挂上，按路由表记录变更操作，表外路由直接放行。
+	admin.Use(s.adminAuditMiddleware())
 	admin.GET("/setup", s.requireSuperAdmin(), s.handleAdminSetupGet)
 	admin.POST("/setup", s.requireSuperAdmin(), s.handleAdminSetupSave)
 	// 全集群巡检、存储总览与 GPU 空转（见 cluster_governance.go、gpu_idle_watch.go），仅超级管理员。
 	s.registerClusterGovernanceRoutes(admin)
+	// 审计日志查询、SSH 拦截灰度预览与月度账单（见 audit_log.go、ssh_guard_dry_run.go、billing_monthly_report.go），仅超级管理员。
+	s.registerAdminAuditRoutes(admin)
+	s.registerSSHGuardDryRunRoutes(admin)
+	s.registerBillingReportRoutes(admin)
 	admin.POST("/bootstrap", s.requireSuperAdmin(), s.handleAdminBootstrap)
 	admin.GET("/users", s.requirePlatformUsersPermission(), s.handleAdminUsers)
 	admin.GET("/users/details", s.requirePlatformUsersPermission(), s.handleAdminUserDetails)
@@ -7124,6 +7143,11 @@ func (s *Server) handleAdminPowerUsersUpdatePermissions(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	if e := adminAuditFrom(c); e != nil {
+		if role, perms, ok, err := s.store.ResolveSessionRolePerms(c.Request.Context(), username); err == nil && ok {
+			e.Before = gin.H{"role": role, "permissions": powerUserPermissionFlags(perms)}
+		}
+	}
 	updatedBy := strings.TrimSpace(fmt.Sprintf("%v", c.GetString("auth_user")))
 	if updatedBy == "" {
 		updatedBy = "admin"
@@ -8084,6 +8108,10 @@ func (s *Server) handleAdminNodeSSHGuardSet(c *gin.Context) {
 			Type:   "kick_ssh_all",
 			Reason: fmt.Sprintf("管理员 %s 开启了未注册用户拦截，要求全部 SSH 会话重新登录", operator),
 		})
+	}
+	if e := adminAuditFrom(c); e != nil {
+		e.Before = gin.H{"enabled": prevEnabled}
+		e.After = gin.H{"enabled": req.Enabled, "kick_triggered": kickTriggered}
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"ok":             true,

@@ -572,6 +572,22 @@ func (s *Server) handleAdminPointsAdjust(c *gin.Context) {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
+	if e := adminAuditFrom(c); e != nil {
+		if req.Scope == "node_exclusive" {
+			e.Before = gin.H{"node_exclusive_balance": round4(nodeExclusiveCurrent - req.Delta)}
+			e.After = gin.H{"node_exclusive_balance": nodeExclusiveCurrent, "exclusive_balance_total": exclusiveBalance}
+		} else {
+			e.Before = gin.H{"usable_balance": res.PrevEffectiveBalance}
+			e.After = gin.H{
+				"usable_balance":    res.EffectiveBalance,
+				"general_balance":   res.User.Balance,
+				"carryover_balance": carryoverBalance,
+				"topup_balance":     res.User.TopupBalance,
+				"exclusive_balance": exclusiveBalance,
+				"status":            res.User.Status,
+			}
+		}
+	}
 
 	interruptTargets := 0
 	var change overdraftChange
@@ -1392,6 +1408,11 @@ func (s *Server) handleAdminPointsMonthlyConfigSet(c *gin.Context) {
 	if req.DoctorPoints < 0 || req.MasterPoints < 0 || req.OtherPoints < 0 || req.CarryoverLimit < 0 || req.MaxOverdraftLimit < 0 {
 		c.JSON(400, gin.H{"error": "博士/硕士/其他积分、结转上限、每月最大欠费上限不能为负数"})
 		return
+	}
+	if e := adminAuditFrom(c); e != nil {
+		if prev, err := s.store.GetMonthlyPointsConfig(c.Request.Context()); err == nil {
+			e.Before = prev
+		}
 	}
 	if err := s.store.UpsertMonthlyPointsConfig(c.Request.Context(), MonthlyPointsConfig{
 		DoctorPoints:      req.DoctorPoints,

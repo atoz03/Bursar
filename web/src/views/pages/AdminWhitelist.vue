@@ -14,12 +14,12 @@
             ]"
           />
         </div>
-        <el-button :loading="loading" type="primary" @click="reload(true)">刷新</el-button>
+        <el-button :loading="headerLoading" type="primary" @click="refreshCurrent">刷新</el-button>
       </div>
     </template>
-    <el-alert v-if="error" :title="error" type="error" show-icon class="mb" />
+    <el-alert v-if="error && mode !== 'preview'" :title="error" type="error" show-icon class="mb" />
     <el-alert
-      v-if="conflictHints.length > 0"
+      v-if="conflictHints.length > 0 && mode !== 'preview'"
       :title="`检测到历史冲突 ${conflictHints.length} 项（黑名单优先）。建议清理冗余记录。`"
       type="error"
       show-icon
@@ -31,125 +31,129 @@
       <el-tab-pane label="SSH 黑名单" name="blacklist" />
       <el-tab-pane label="SSH 豁免名单" name="exemptions" />
       <el-tab-pane label="临时用户" name="temporary" />
+      <el-tab-pane v-if="isSuperAdmin" label="灰度预览" name="preview" />
     </el-tabs>
-    <el-form inline>
-      <el-form-item label="节点编号">
-        <el-select v-model="nodeId" filterable style="width: 220px">
-          <el-option label="所有节点 (*)" value="*" />
-          <el-option v-for="id in nodeOptions" :key="id" :label="id" :value="id" />
-        </el-select>
-      </el-form-item>
-      <el-form-item label="添加方式">
-        <el-radio-group v-model="addMode">
-          <el-radio-button label="local">按节点账号添加</el-radio-button>
-          <el-radio-button label="platform">按平台账号添加</el-radio-button>
-        </el-radio-group>
-      </el-form-item>
-      <el-form-item v-if="addMode === 'local'" label="节点账号">
-        <el-select
-          v-model="selectedLocalUsers"
-          multiple
-          filterable
-          allow-create
-          default-first-option
-          clearable
-          style="width: 320px"
-          placeholder="输入或选择节点账号"
-        >
-          <el-option v-for="u in localUserOptions" :key="u" :label="u" :value="u" />
-        </el-select>
-      </el-form-item>
-      <el-form-item v-if="addMode === 'platform'" label="平台账号">
-        <el-select
-          v-model="selectedBillingUsers"
-          multiple
-          filterable
-          allow-create
-          default-first-option
-          clearable
-          style="width: 320px"
-          placeholder="输入或选择平台账号"
-        >
-          <el-option v-for="u in billingUserOptions" :key="u" :label="u" :value="u" />
-        </el-select>
-      </el-form-item>
-      <el-form-item v-if="addMode === 'platform'" label="展开账号">
-        <el-select
-          v-model="selectedPlatformAccountKeys"
-          multiple
-          filterable
-          clearable
-          style="width: 480px"
-          placeholder="默认添加全部节点账号"
-        >
-          <el-option label="全部节点账号" :value="ALL_PLATFORM_KEY" />
-          <el-option
-            v-for="item in platformAccountRows"
-            :key="item.key"
-            :label="`${item.billing_username} / 节点 ${item.node_id} / 账号 ${item.local_username}`"
-            :value="item.key"
-          />
-        </el-select>
-        <el-text type="info" size="small" class="hint-text">
-          选择 ALL 时会自动添加该平台账号全部节点账号；不选 ALL 时按你勾选的具体节点账号添加。
-        </el-text>
-      </el-form-item>
-      <el-form-item label="理由">
-        <el-input v-model="reason" placeholder="可选，默认空" style="width: 280px" />
-      </el-form-item>
-      <el-form-item>
-        <el-button :type="mode === 'blacklist' ? 'danger' : 'primary'" @click="save">
-          {{ saveButtonText }}
-        </el-button>
-      </el-form-item>
-    </el-form>
-    <el-form inline>
-      <el-form-item label="按节点筛选">
-        <el-input v-model="filterNode" placeholder="留空全部" />
-      </el-form-item>
-      <el-form-item><el-button @click="reload(true)">查询</el-button></el-form-item>
-    </el-form>
+    <SSHGuardDryRunPanel v-if="mode === 'preview'" ref="dryRunPanel" />
+    <template v-else>
+      <el-form inline>
+        <el-form-item label="节点编号">
+          <el-select v-model="nodeId" filterable style="width: 220px">
+            <el-option label="所有节点 (*)" value="*" />
+            <el-option v-for="id in nodeOptions" :key="id" :label="id" :value="id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="添加方式">
+          <el-radio-group v-model="addMode">
+            <el-radio-button label="local">按节点账号添加</el-radio-button>
+            <el-radio-button label="platform">按平台账号添加</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="addMode === 'local'" label="节点账号">
+          <el-select
+            v-model="selectedLocalUsers"
+            multiple
+            filterable
+            allow-create
+            default-first-option
+            clearable
+            style="width: 320px"
+            placeholder="输入或选择节点账号"
+          >
+            <el-option v-for="u in localUserOptions" :key="u" :label="u" :value="u" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="addMode === 'platform'" label="平台账号">
+          <el-select
+            v-model="selectedBillingUsers"
+            multiple
+            filterable
+            allow-create
+            default-first-option
+            clearable
+            style="width: 320px"
+            placeholder="输入或选择平台账号"
+          >
+            <el-option v-for="u in billingUserOptions" :key="u" :label="u" :value="u" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="addMode === 'platform'" label="展开账号">
+          <el-select
+            v-model="selectedPlatformAccountKeys"
+            multiple
+            filterable
+            clearable
+            style="width: 480px"
+            placeholder="默认添加全部节点账号"
+          >
+            <el-option label="全部节点账号" :value="ALL_PLATFORM_KEY" />
+            <el-option
+              v-for="item in platformAccountRows"
+              :key="item.key"
+              :label="`${item.billing_username} / 节点 ${item.node_id} / 账号 ${item.local_username}`"
+              :value="item.key"
+            />
+          </el-select>
+          <el-text type="info" size="small" class="hint-text">
+            选择 ALL 时会自动添加该平台账号全部节点账号；不选 ALL 时按你勾选的具体节点账号添加。
+          </el-text>
+        </el-form-item>
+        <el-form-item label="理由">
+          <el-input v-model="reason" placeholder="可选，默认空" style="width: 280px" />
+        </el-form-item>
+        <el-form-item>
+          <el-button :type="mode === 'blacklist' ? 'danger' : 'primary'" @click="save">
+            {{ saveButtonText }}
+          </el-button>
+        </el-form-item>
+      </el-form>
+      <el-form inline>
+        <el-form-item label="按节点筛选">
+          <el-input v-model="filterNode" placeholder="留空全部" />
+        </el-form-item>
+        <el-form-item><el-button @click="reload(true)">查询</el-button></el-form-item>
+      </el-form>
 
-    <el-table :data="rowsPager.rows" stripe>
-      <el-table-column label="节点编号" width="120">
-        <template #default="{ row }">{{ displayNodeID(row) }}</template>
-      </el-table-column>
-      <el-table-column prop="local_username" label="节点账号" width="180" />
-      <el-table-column label="对应平台账号" min-width="180">
-        <template #default="{ row }">
-          <el-button v-if="row.billing_username" link type="primary" @click="openProfile(row.billing_username)">{{ row.billing_username }}</el-button>
-          <span v-else>-</span>
-        </template>
-      </el-table-column>
-      <el-table-column label="添加方式" width="120">
-        <template #default="{ row }">
-          <el-tag :type="row.source_type === 'platform' ? 'success' : 'info'" effect="plain">
-            {{ row.source_type === "platform" ? "平台账号" : "节点账号" }}
-          </el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column v-if="mode === 'exemptions'" label="积分策略" width="180">
-        <template #default>
-          <el-tag type="warning" effect="plain">不扣积分</el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column v-if="mode === 'temporary'" label="临时策略" width="210">
-        <template #default>
-          <el-tag type="warning" effect="plain">不扣积分 / 不限速</el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column prop="reason" label="理由" min-width="220" />
-      <el-table-column prop="created_by" label="创建人" width="160" />
-      <el-table-column label="更新时间" min-width="180">
-        <template #default="{ row }">{{ fmtTime(row.updated_at) }}</template>
-      </el-table-column>
-      <el-table-column label="操作" width="120">
-        <template #default="{ row }">
-          <el-button size="small" type="danger" @click="remove(row)">删除</el-button>
-        </template>
-      </el-table-column>
-    </el-table>
-    <TablePager :pager="rowsPager" />
+      <el-table :data="rowsPager.rows" stripe>
+        <el-table-column label="节点编号" width="120">
+          <template #default="{ row }">{{ displayNodeID(row) }}</template>
+        </el-table-column>
+        <el-table-column prop="local_username" label="节点账号" width="180" />
+        <el-table-column label="对应平台账号" min-width="180">
+          <template #default="{ row }">
+            <el-button v-if="row.billing_username" link type="primary" @click="openProfile(row.billing_username)">{{ row.billing_username }}</el-button>
+            <span v-else>-</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="添加方式" width="120">
+          <template #default="{ row }">
+            <el-tag :type="row.source_type === 'platform' ? 'success' : 'info'" effect="plain">
+              {{ row.source_type === "platform" ? "平台账号" : "节点账号" }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="mode === 'exemptions'" label="积分策略" width="180">
+          <template #default>
+            <el-tag type="warning" effect="plain">不扣积分</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="mode === 'temporary'" label="临时策略" width="210">
+          <template #default>
+            <el-tag type="warning" effect="plain">不扣积分 / 不限速</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="reason" label="理由" min-width="220" />
+        <el-table-column prop="created_by" label="创建人" width="160" />
+        <el-table-column label="更新时间" min-width="180">
+          <template #default="{ row }">{{ fmtTime(row.updated_at) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="120">
+          <template #default="{ row }">
+            <el-button size="small" type="danger" @click="remove(row)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <TablePager :pager="rowsPager" />
+    </template>
     <PlatformUserDetailDialog v-model="profileVisible" :username="selectedProfileUsername" />
   </el-card>
 </template>
@@ -166,6 +170,7 @@ import PlatformUserDetailDialog from "../../components/PlatformUserDetailDialog.
 import { List } from "@element-plus/icons-vue";
 import InfoTip from "../../components/InfoTip.vue";
 import { formatServerDateTime } from "../../lib/time";
+import SSHGuardDryRunPanel from "./whitelist/SSHGuardDryRunPanel.vue";
 
 const loading = ref(false);
 const error = ref("");
@@ -174,8 +179,12 @@ const blacklistRows = ref<SSHBlacklistEntry[]>([]);
 const exemptionRows = ref<SSHExemptionEntry[]>([]);
 const temporaryRows = ref<SSHTemporaryUserEntry[]>([]);
 const nodeOptions = ref<string[]>([]);
-type SSHListMode = "whitelist" | "blacklist" | "exemptions" | "temporary";
+type SSHListMode = "whitelist" | "blacklist" | "exemptions" | "temporary" | "preview";
 const mode = ref<SSHListMode>("whitelist");
+// 灰度预览调用仅超级管理员可用的只读接口，其他角色不显示该页签。
+const isSuperAdmin = computed(() => authState.role === "admin");
+const dryRunPanel = ref<{ load: () => Promise<void>; loading: boolean } | null>(null);
+const headerLoading = computed(() => (mode.value === "preview" ? Boolean(dryRunPanel.value?.loading) : loading.value));
 
 const nodeId = ref("*");
 const addMode = ref<"local" | "platform">("local");
@@ -253,13 +262,26 @@ function setModeQuery(m: SSHListMode) {
   window.history.replaceState(null, "", `${u.pathname}${u.search}${u.hash}`);
 }
 
+function isSSHListMode(v: string): v is SSHListMode {
+  if (v === "preview") return isSuperAdmin.value;
+  return v === "whitelist" || v === "blacklist" || v === "exemptions" || v === "temporary";
+}
+
 function getInitMode(): SSHListMode {
   const u = new URL(window.location.href);
   const q = (u.searchParams.get("mode") || "").trim();
-  if (q === "whitelist" || q === "blacklist" || q === "exemptions" || q === "temporary") return q;
+  if (isSSHListMode(q)) return q;
   const saved = (localStorage.getItem(SSH_LIST_MODE_KEY) || "").trim();
-  if (saved === "whitelist" || saved === "blacklist" || saved === "exemptions" || saved === "temporary") return saved;
+  if (isSSHListMode(saved)) return saved;
   return "whitelist";
+}
+
+function refreshCurrent() {
+  if (mode.value === "preview") {
+    void dryRunPanel.value?.load();
+    return;
+  }
+  void reload(true);
 }
 
 async function reload(showToast = false) {
@@ -542,7 +564,7 @@ watch([mode, filterNode], () => rowsPager.reset());
 watch(mode, (v) => {
   localStorage.setItem(SSH_LIST_MODE_KEY, v);
   setModeQuery(v);
-  reload();
+  if (v !== "preview") reload();
 });
 watch(addMode, (v) => {
   if (v === "local") selectedBillingUsers.value = [];

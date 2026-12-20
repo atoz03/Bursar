@@ -1034,7 +1034,7 @@ func TestBuildUserLiveNodeOnlyExposesPrivacySafeFields(t *testing.T) {
 		"metrics_available", "metrics_fresh", "metrics_report_at", "disk_mounts",
 		"billing_enabled", "effective_gpu_price_per_minute", "effective_cpu_price_per_core_minute",
 		"home_quota_mountpoint", "home_quota_used_mb", "home_quota_soft_mb", "home_quota_hard_mb",
-		"ssh_host", "gpu_visibility_restricted", "idle_gpu_count", "gpus", "notices", "peers",
+		"ssh_host", "ssh_port", "gpu_visibility_restricted", "idle_gpu_count", "gpus", "notices", "peers",
 	)
 	wsAssertKeys(t, "GPU", node.GPUs[0],
 		"index", "name", "utilization_percent", "memory_used_mb", "memory_total_mb", "temperature_c",
@@ -1049,6 +1049,10 @@ func TestBuildUserLiveNodeOnlyExposesPrivacySafeFields(t *testing.T) {
 
 	if !node.Online || !node.MetricsFresh || node.SSHHost != "ssh.example.edu" || node.LocalUsername != "alice_l" {
 		t.Fatalf("基本状态不正确：%+v", node)
+	}
+	// 非数字节点号走默认端口 22；数字节点号的端口见 TestBuildUserLiveNodeSSHPortFollowsNodeID。
+	if node.SSHPort != 22 {
+		t.Fatalf("ssh_port 不正确：%d", node.SSHPort)
 	}
 	if node.CPUPercentSum != 1234.6 || node.HostCPUPercent != 37.3 || node.MemoryUsedMB != 128000 || node.MemoryTotalMB != 512000 {
 		t.Fatalf("CPU / 内存指标不正确：%+v", node)
@@ -1108,6 +1112,17 @@ func TestBuildUserLiveNodeOnlyExposesPrivacySafeFields(t *testing.T) {
 	for _, n := range node.Notices {
 		if n.ID != 1 && (n.Username != "" || n.IdentityRevealed || n.DisplayName != "同节点匿名成员") {
 			t.Fatalf("没有互见时他人的声明应匿名：%+v", n)
+		}
+	}
+}
+
+func TestBuildUserLiveNodeSSHPortFollowsNodeID(t *testing.T) {
+	// 与开通节点账号一致：统一 SSH 入口按节点端口转发，数字节点号即端口，其余节点为 22。
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, beijingLocation)
+	for nodeID, want := range map[string]int{"60001": 60001, " 2222 ": 2222, "node-01": 22, "70000": 22} {
+		node := buildUserLiveNode(userLiveNodeInput{NodeID: nodeID, LocalUsernames: []string{"alice"}, SSHHost: " ssh.example.org ", Now: now})
+		if node.SSHHost != "ssh.example.org" || node.SSHPort != want {
+			t.Errorf("node %q: ssh_host=%q ssh_port=%d, want ssh.example.org:%d", nodeID, node.SSHHost, node.SSHPort, want)
 		}
 	}
 }

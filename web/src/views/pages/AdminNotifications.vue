@@ -453,7 +453,7 @@ function defaultEventPriority(key: string): NotificationPriority {
   const hit = availableEvents.value.find((e) => e.key === key);
   if (hit?.default_priority) return hit.default_priority;
   if (key === "node.alert" || key === "security.alert" || key === "user.announcement.published") return "low";
-  if (key === "disk.usage.alert" || key === "gpu.idle.escalated" || key === "user.gpu.idle_reminder") return "normal";
+  if (key === "disk.usage.alert" || key === "gpu.idle.escalated" || key === "user.gpu.idle_reminder" || key === "user.points.budget_alert") return "normal";
   if (key === "user.process.killed") return "critical";
   return "high";
 }
@@ -492,6 +492,7 @@ function eventLabel(key: string): string {
     "disk.usage.alert": "磁盘容量预警",
     "gpu.idle.escalated": "GPU 空转升级通知",
     "user.points.low_balance": "积分不足预警",
+    "user.points.budget_alert": "月度预算预警",
     "user.points_request.reviewed": "积分审批结果",
     "user.account_request.reviewed": "账号审批结果",
     "user.profile_change.reviewed": "资料审核结果",

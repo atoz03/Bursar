@@ -23,6 +23,7 @@
       <StorageOverviewPanel ref="storagePanel" />
     </div>
     <IdleGPUPanel v-else-if="activeTab === 'idle'" ref="idlePanel" class="workspace-panel" />
+    <AuditLogPanel v-else-if="activeTab === 'audit'" ref="auditPanel" class="workspace-panel" />
 
     <template v-else>
       <el-alert v-if="error" class="monitor-error" type="error" show-icon :closable="false" :title="error" />
@@ -159,12 +160,13 @@ import GlassTabs, { type GlassTabItem } from "../../components/GlassTabs.vue";
 import ClusterDoctorPanel from "./status/ClusterDoctorPanel.vue";
 import StorageOverviewPanel from "./status/StorageOverviewPanel.vue";
 import IdleGPUPanel from "./status/IdleGPUPanel.vue";
+import AuditLogPanel from "./status/AuditLogPanel.vue";
 
 type FilterValue = "all" | "online" | "busy" | "warning" | "offline";
-type WorkspaceTab = "nodes" | "doctor" | "storage" | "idle";
+type WorkspaceTab = "nodes" | "doctor" | "storage" | "idle" | "audit";
 type WorkspacePanel = { load: () => Promise<void>; loading: boolean; lastRefreshAt: number };
 
-const WORKSPACE_TABS: WorkspaceTab[] = ["nodes", "doctor", "storage", "idle"];
+const WORKSPACE_TABS: WorkspaceTab[] = ["nodes", "doctor", "storage", "idle", "audit"];
 type DisplayGPU = GPUDeviceStatus & { pending?: boolean };
 
 const AUTO_REFRESH_SECONDS = 15;
@@ -182,6 +184,7 @@ const activeTab = ref<WorkspaceTab>(tabFromQuery(route.query.tab));
 const doctorPanel = ref<WorkspacePanel | null>(null);
 const storagePanel = ref<WorkspacePanel | null>(null);
 const idlePanel = ref<WorkspacePanel | null>(null);
+const auditPanel = ref<WorkspacePanel | null>(null);
 
 function tabFromQuery(value: unknown): WorkspaceTab {
   const text = String(Array.isArray(value) ? value[0] : value || "");
@@ -193,12 +196,14 @@ const workspaceTabs = computed<GlassTabItem<WorkspaceTab>[]>(() => [
   { key: "doctor", label: t("巡检", "Health") },
   { key: "storage", label: t("存储", "Storage") },
   { key: "idle", label: t("空转 GPU", "Idle GPUs") },
+  { key: "audit", label: t("审计", "Audit") },
 ]);
 
 function activePanel(): WorkspacePanel | null {
   if (activeTab.value === "doctor") return doctorPanel.value;
   if (activeTab.value === "storage") return storagePanel.value;
   if (activeTab.value === "idle") return idlePanel.value;
+  if (activeTab.value === "audit") return auditPanel.value;
   return null;
 }
 

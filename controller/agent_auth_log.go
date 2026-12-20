@@ -33,6 +33,28 @@ type agentAuthFailureLogger struct {
 	window time.Duration
 	seen   map[string]*agentAuthFailureLogState
 	logf   func(format string, args ...any)
+	// nodes 按节点、按分钟累计最近一小时的 401 次数（只在内存中，重启清零），供 SSH 拦截灰度预览展示。
+	nodes map[string]*agentAuthNodeCounter
+}
+
+// agentAuthNodeStatMinutes：按分钟分桶保留的时长；agentAuthNodeStatMaxNodes：最多跟踪的节点数（node_id 来自请求路径）。
+const (
+	agentAuthNodeStatMinutes  = 60
+	agentAuthNodeStatMaxNodes = 512
+)
+
+type agentAuthNodeCounter struct {
+	counts     [agentAuthNodeStatMinutes]int64
+	minutes    [agentAuthNodeStatMinutes]int64 // 每个桶对应的 Unix 分钟
+	last       time.Time
+	lastReason string
+}
+
+// agentAuthNodeSummary 是某节点在统计窗口内的 401 汇总。
+type agentAuthNodeSummary struct {
+	Count      int64
+	LastAt     time.Time
+	LastReason string
 }
 
 func newAgentAuthFailureLogger(window time.Duration) *agentAuthFailureLogger {
@@ -40,7 +62,69 @@ func newAgentAuthFailureLogger(window time.Duration) *agentAuthFailureLogger {
 		window: window,
 		seen:   make(map[string]*agentAuthFailureLogState),
 		logf:   log.Printf,
+		nodes:  make(map[string]*agentAuthNodeCounter),
 	}
+}
+
+// countNode 记一次某节点的 401；调用方需持有 l.mu。
+func (l *agentAuthFailureLogger) countNode(now time.Time, nodeID string, reason string) {
+	nodeID = strings.TrimSpace(nodeID)
+	if nodeID == "" {
+		return
+	}
+	if l.nodes == nil {
+		l.nodes = make(map[string]*agentAuthNodeCounter)
+	}
+	ctr := l.nodes[nodeID]
+	if ctr == nil {
+		if len(l.nodes) >= agentAuthNodeStatMaxNodes {
+			return
+		}
+		ctr = &agentAuthNodeCounter{}
+		l.nodes[nodeID] = ctr
+	}
+	minute := now.Unix() / 60
+	idx := int(minute % agentAuthNodeStatMinutes)
+	if idx < 0 {
+		idx += agentAuthNodeStatMinutes
+	}
+	if ctr.minutes[idx] != minute {
+		ctr.minutes[idx] = minute
+		ctr.counts[idx] = 0
+	}
+	ctr.counts[idx]++
+	if now.After(ctr.last) {
+		ctr.last = now
+		ctr.lastReason = reason
+	}
+}
+
+// recentByNode 返回 window（最长一小时）内有 401 的节点及次数；只读，不修改计数。
+func (l *agentAuthFailureLogger) recentByNode(now time.Time, window time.Duration) map[string]agentAuthNodeSummary {
+	out := map[string]agentAuthNodeSummary{}
+	if l == nil {
+		return out
+	}
+	if window <= 0 || window > agentAuthNodeStatMinutes*time.Minute {
+		window = agentAuthNodeStatMinutes * time.Minute
+	}
+	nowMinute := now.Unix() / 60
+	oldest := nowMinute - int64(window/time.Minute) + 1
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for nodeID, ctr := range l.nodes {
+		var total int64
+		for i := range ctr.counts {
+			if m := ctr.minutes[i]; m >= oldest && m <= nowMinute {
+				total += ctr.counts[i]
+			}
+		}
+		if total == 0 {
+			continue
+		}
+		out[nodeID] = agentAuthNodeSummary{Count: total, LastAt: ctr.last, LastReason: ctr.lastReason}
+	}
+	return out
 }
 
 // note 记录一次 401；返回 true 表示本次打印了日志。
@@ -50,6 +134,7 @@ func (l *agentAuthFailureLogger) note(now time.Time, reason, clientIP, nodeID, r
 	}
 	key := reason + "|" + clientIP + "|" + nodeID + "|" + route
 	l.mu.Lock()
+	l.countNode(now, nodeID, reason)
 	st := l.seen[key]
 	if st != nil && now.Sub(st.lastLogged) < l.window {
 		st.suppressed++

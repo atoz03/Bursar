@@ -76,6 +76,7 @@ func main() {
 	srv := NewServer(cfg, store)
 	srv.StartPointsMonthlyResetScheduler(context.Background())
 	srv.StartPointsBalanceEmailAlertScheduler(context.Background())
+	srv.StartPointsBudgetAlertScheduler(context.Background())
 	srv.StartAdminNotificationWorker(context.Background())
 	srv.StartUsageAutoDeleteScheduler(context.Background())
 	srv.StartTelemetryPruneScheduler(context.Background())

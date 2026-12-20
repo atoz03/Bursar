@@ -126,6 +126,11 @@ type Config struct {
 	GPUAlertTemperatureC float64 `yaml:"gpu_alert_temperature_c"`
 	// GPUExpectedCounts：按节点固定应有 GPU 数，覆盖“历史最大卡数”（卡被永久移除时使用）。
 	GPUExpectedCounts map[string]int `yaml:"gpu_expected_counts"`
+
+	// BudgetAlertRatio：月度预算预警比例（billing_monthly_report.go）。普通用户当月已用积分达到
+	// 月度额度 × 该比例时，向其订阅了 user.points.budget_alert 的个人通道发送一次。未配置时为 0.8，
+	// 0 或负数关闭预警，上限 10。
+	BudgetAlertRatio *float64 `yaml:"budget_alert_ratio"`
 }
 
 const (
@@ -339,6 +344,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if err := c.validateClusterGovernance(); err != nil {
+		return err
+	}
+	if err := c.validateBillingGovernance(); err != nil {
 		return err
 	}
 	return nil

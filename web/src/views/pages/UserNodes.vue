@@ -20,6 +20,7 @@
             </el-tag>
           </div>
           <el-space>
+            <el-button v-if="nodes.some((n) => n.ssh_host)" @click="sshConfigVisible = true">导出 SSH 配置</el-button>
             <el-button :loading="loading" type="primary" @click="reload">刷新</el-button>
           </el-space>
         </div>
@@ -341,6 +342,8 @@
         <el-button type="primary" :loading="submitting" @click="submitRequest">发送通知</el-button>
       </template>
     </el-dialog>
+
+    <SSHConfigDialog v-model="sshConfigVisible" :nodes="nodes" />
   </div>
 </template>
 
@@ -360,6 +363,7 @@ import { authState } from "../../lib/authStore";
 import { formatServerDateTime, toServerEpochMs } from "../../lib/time";
 import { writeClipboardText } from "../../lib/clipboard";
 import InfoTip from "../../components/InfoTip.vue";
+import SSHConfigDialog from "./user/SSHConfigDialog.vue";
 
 const router = useRouter();
 const loading = ref(false);
@@ -371,6 +375,7 @@ const pendingIncomingCount = ref(0);
 const noticeDialogVisible = ref(false);
 const requestDialogVisible = ref(false);
 const activeDialogNode = ref<UserLiveNode | null>(null);
+const sshConfigVisible = ref(false);
 let refreshTimer: ReturnType<typeof setInterval> | null = null;
 
 const noticeForm = reactive({
@@ -468,7 +473,8 @@ function goAccounts() {
 }
 
 async function copySSH(node: UserLiveNode) {
-  const cmd = `ssh ${node.local_username}@${node.ssh_host}`;
+  const port = Number(node.ssh_port) || 22;
+  const cmd = port === 22 ? `ssh ${node.local_username}@${node.ssh_host}` : `ssh -p ${port} ${node.local_username}@${node.ssh_host}`;
   try {
     await writeClipboardText(cmd);
     ElMessage.success("已复制 SSH 命令");

@@ -506,6 +506,8 @@
       </template>
     </el-card>
 
+    <MonthlyBillingPanel v-if="isSuperAdmin && showSection('billing')" ref="billingPanel" />
+
     <el-dialog v-model="adjustVisible" title="积分调整" width="600px" class="points-adjust-dialog">
       <el-form label-width="104px" class="points-adjust-form">
         <el-form-item label="用户名">
@@ -572,14 +574,18 @@ import PlatformUserDetailDialog from "../../components/PlatformUserDetailDialog.
 import InfoTip from "../../components/InfoTip.vue";
 import GlassTabs, { type GlassTabItem } from "../../components/GlassTabs.vue";
 import TablePager from "../../components/TablePager.vue";
+import MonthlyBillingPanel from "./points/MonthlyBillingPanel.vue";
 import { Clock, Coin, DataBoard, Document, Refresh, UserFilled } from "@element-plus/icons-vue";
 import { deviceState } from "../../lib/device";
 import { useClientPager } from "../../lib/pager";
 
-type PointsTab = "users" | "batch" | "records" | "monthly" | "rules";
+type PointsTab = "users" | "batch" | "records" | "monthly" | "rules" | "billing";
 const MOBILE_PAGE_SIZE = 15;
 const isMobile = computed(() => deviceState.isMobile);
 const activeTab = ref<PointsTab>("users");
+// 月度账单调用仅超级管理员可用的接口，高级用户（即使有积分权限）不显示该页签。
+const isSuperAdmin = computed(() => authState.role === "admin");
+const billingPanel = ref<{ load: () => Promise<void> } | null>(null);
 const mobileUserPage = ref(1);
 const mobileRecordPage = ref(1);
 const mobileRulePage = ref(1);
@@ -1157,6 +1163,7 @@ const sectionTabs = computed(() => {
   if (allowPointsRecords.value) tabs.push({ key: "records", label: "操作记录", count: records.value.length });
   if (allowPointsMonthly.value) tabs.push({ key: "monthly", label: "月初重置" });
   if (allowPointsSpecialRules.value) tabs.push({ key: "rules", label: "特殊规则", count: rules.value.length });
+  if (isSuperAdmin.value) tabs.push({ key: "billing", label: "月度账单" });
   return tabs;
 });
 
@@ -1242,6 +1249,9 @@ async function reloadAll() {
     }
     if (allowPointsMonthly.value) {
       tasks.push(loadMonthlyStatus(), loadMonthlyConfig());
+    }
+    if (billingPanel.value && showSection("billing")) {
+      tasks.push(billingPanel.value.load());
     }
     await Promise.all(tasks);
   } catch (e: any) {
@@ -1664,6 +1674,10 @@ async function removeRule(username: string) {
 }
 
 onMounted(async () => {
+  const requestedTab = String(route.query.tab || "").trim();
+  if (sectionTabs.value.some((item) => item.key === requestedTab)) {
+    activeTab.value = requestedTab as PointsTab;
+  }
   const requestedUsername = String(route.query.username || "").trim();
   if (requestedUsername && allowPointsUsers.value) {
     keywordField.value = "username";

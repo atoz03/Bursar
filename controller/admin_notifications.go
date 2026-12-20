@@ -52,6 +52,8 @@ const (
 	NotifyEventUserProcessKilled          = "user.process.killed"
 	NotifyEventUserAnnouncementPublished  = "user.announcement.published"
 	NotifyEventUserGPUIdleReminder        = "user.gpu.idle_reminder"
+	// 月度预算预警（billing_monthly_report.go）：当月已用积分达到月度额度的预警比例时，每月提醒一次。
+	NotifyEventUserPointsBudgetAlert = "user.points.budget_alert"
 
 	notifyChannelTypeTelegram = "telegram"
 	notifyChannelTypeBark     = "bark"
@@ -166,6 +168,13 @@ var allAdminNotificationEvents = []AdminNotificationEventDef{
 		Description:     "通用+结转余额降到自定义预警阈值以下时触发一次",
 		Category:        "user",
 		DefaultPriority: NotifyPriorityHigh,
+	},
+	{
+		Key:             NotifyEventUserPointsBudgetAlert,
+		Label:           "月度预算预警",
+		Description:     "本月已用积分达到月度额度的预警比例（默认 80%）时提醒，每月一次",
+		Category:        "user",
+		DefaultPriority: NotifyPriorityNormal,
 	},
 	{
 		Key:             NotifyEventUserPointsRequestReviewed,
@@ -1959,6 +1968,9 @@ func (s *Server) handleNotificationChannelCreateCommon(c *gin.Context, personalO
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	if e := adminAuditFrom(c); e != nil {
+		e.After = created.ToView()
+	}
 	c.JSON(http.StatusOK, gin.H{"ok": true, "channel": created.ToView()})
 }
 
@@ -2086,6 +2098,10 @@ func (s *Server) handleNotificationChannelUpdateCommon(c *gin.Context, personalO
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	if e := adminAuditFrom(c); e != nil {
+		e.Before = existing.ToView()
+		e.After = updated.ToView()
+	}
 	c.JSON(http.StatusOK, gin.H{"ok": true, "channel": updated.ToView()})
 }
 
@@ -2117,6 +2133,9 @@ func (s *Server) handleNotificationChannelDeleteCommon(c *gin.Context, personalO
 	if !canManageNotificationChannel(role, username, existing, personalOnly) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "无权删除该通知通道"})
 		return
+	}
+	if e := adminAuditFrom(c); e != nil {
+		e.Before = existing.ToView()
 	}
 	if err := s.store.DeleteAdminNotificationChannel(c.Request.Context(), channelID); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})

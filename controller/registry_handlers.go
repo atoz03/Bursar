@@ -354,6 +354,8 @@ func (s *Server) handleRegistryNodeGuardState(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	// 灰度预览展示每个节点最近一次成功拉取策略的时间（只在内存中）。
+	s.guardStateFetches.note(nodeID, time.Now())
 	c.JSON(http.StatusOK, gin.H{
 		"node_id":                   nodeID,
 		"guard_enabled":             guardEnabled,

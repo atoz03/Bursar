@@ -141,6 +141,7 @@ export type NodeGPUNotice = {
 export type UserLiveNode = {
   node_id: string;
   local_username: string;
+  local_usernames?: string[];
   online: boolean;
   last_heartbeat_at?: string;
   cpu_model?: string;
@@ -159,6 +160,7 @@ export type UserLiveNode = {
   home_quota_soft_mb?: number;
   home_quota_hard_mb?: number;
   ssh_host?: string;
+  ssh_port?: number;
   gpus: UserLiveGPU[];
   notices: NodeGPUNotice[];
   peers: UserLivePeer[];
@@ -553,6 +555,118 @@ export type GPUIdleProcessesResp = {
     idle_minutes: number;
     escalate_minutes: number;
   };
+  generated_at: string;
+};
+
+// 全局操作审计（GET /api/admin/audit-logs）。before_json / after_json 已在服务端脱敏。
+export type AdminAuditStatus = "ok" | "error" | "denied";
+
+export type AdminAuditLog = {
+  id: number;
+  created_at: string;
+  actor: string;
+  actor_role: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  summary: string;
+  before_json: unknown;
+  after_json: unknown;
+  status: AdminAuditStatus;
+  error_message: string;
+  client_ip: string;
+};
+
+export type AdminAuditLogsQuery = {
+  actor?: string;
+  action?: string;
+  targetType?: string;
+  status?: string;
+  q?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+  offset?: number;
+};
+
+export type AdminAuditLogsResp = {
+  logs: AdminAuditLog[];
+  total: number;
+  limit: number;
+  offset: number;
+  actions: Array<{ action: string; target_type: string }>;
+  actors: string[];
+};
+
+// SSH 拦截灰度预览（GET /api/admin/ssh-guard/dry-run，只读）。
+export type SSHGuardDryRunReason = "not_in_allowlist" | "in_denylist" | "exclusive_other";
+
+export type SSHGuardDryRunNode = {
+  node_id: string;
+  online: boolean;
+  last_report_at: string | null;
+  ssh_guard_enabled: boolean;
+  exclusive_enabled: boolean;
+  allowlist_count: number;
+  allow_all_local_users: boolean;
+  denylist_count: number;
+  exempt_count: number;
+  recent_auth_failures: number;
+  last_auth_failure_at: string | null;
+  guard_state_fetched_at: string | null;
+  active_users: number;
+  recent_users: number;
+  would_impact_now: number;
+  would_refuse_next_login: number;
+};
+
+export type SSHGuardDryRunUser = {
+  node_id: string;
+  username: string;
+  platform_username: string;
+  active_now: boolean;
+  ssh_session_now: boolean;
+  gpu_processes_now: number;
+  processes_now: number;
+  last_seen_at: string | null;
+  last_login_at: string | null;
+  reason: SSHGuardDryRunReason;
+};
+
+export type SSHGuardDryRunResp = {
+  generated_at: string;
+  days: number;
+  since: string;
+  auth_failure_window_minutes: number;
+  nodes: SSHGuardDryRunNode[];
+  would_impact_now: SSHGuardDryRunUser[];
+  would_refuse_next_login: SSHGuardDryRunUser[];
+};
+
+// 月度账单（GET /api/admin/billing/monthly-report）。
+export type MonthlyBillingRow = {
+  username: string;
+  real_name: string;
+  student_id: string;
+  role: string;
+  gpu_hours: number;
+  points_spent: number;
+  monthly_grant: number;
+  points_granted: number;
+  spent_ratio: number | null;
+  current_balance: number;
+  exclusive_balance: number;
+  top_node_type: string;
+  node_count: number;
+};
+
+export type MonthlyBillingResp = {
+  month: string;
+  from: string;
+  to: string;
+  rows: MonthlyBillingRow[];
+  totals: { users: number; active_users: number; gpu_hours: number; points_spent: number; points_granted: number };
+  budget_alert_ratio: number | null;
   generated_at: string;
 };
 
@@ -2650,6 +2764,55 @@ export class ApiClient {
 
   async adminGPUIdleProcesses(): Promise<GPUIdleProcessesResp> {
     return await this.getJson("/api/admin/gpu/idle-processes", this.adminHeaders());
+  }
+
+  private auditLogsQueryString(params: AdminAuditLogsQuery, extra: Record<string, string> = {}): string {
+    const q = new URLSearchParams();
+    const add = (key: string, value: string | number | undefined) => {
+      const text = String(value ?? "").trim();
+      if (text) q.set(key, text);
+    };
+    add("actor", params.actor);
+    add("action", params.action);
+    add("target_type", params.targetType);
+    add("status", params.status);
+    add("q", params.q);
+    add("from", params.from);
+    add("to", params.to);
+    add("limit", params.limit);
+    add("offset", params.offset);
+    for (const [k, v] of Object.entries(extra)) q.set(k, v);
+    return q.toString();
+  }
+
+  private async getBlob(path: string): Promise<Blob> {
+    const res = await fetch(this.url(path), { headers: { ...this.adminHeaders() }, credentials: "include" });
+    if (!res.ok) {
+      const text = await this.readText(res);
+      throw normalizeServerError(res.status, text);
+    }
+    return await res.blob();
+  }
+
+  async adminAuditLogs(params: AdminAuditLogsQuery = {}): Promise<AdminAuditLogsResp> {
+    return await this.getJson(`/api/admin/audit-logs?${this.auditLogsQueryString(params)}`, this.adminHeaders());
+  }
+
+  async adminExportAuditLogsCSV(params: AdminAuditLogsQuery = {}): Promise<Blob> {
+    return await this.getBlob(`/api/admin/audit-logs?${this.auditLogsQueryString(params, { format: "csv" })}`);
+  }
+
+  async adminSSHGuardDryRun(days = 30): Promise<SSHGuardDryRunResp> {
+    return await this.getJson(`/api/admin/ssh-guard/dry-run?days=${encodeURIComponent(String(days))}`, this.adminHeaders());
+  }
+
+  async adminBillingMonthlyReport(month = ""): Promise<MonthlyBillingResp> {
+    const q = month ? `?month=${encodeURIComponent(month)}` : "";
+    return await this.getJson(`/api/admin/billing/monthly-report${q}`, this.adminHeaders());
+  }
+
+  async adminExportBillingMonthlyCSV(month: string): Promise<Blob> {
+    return await this.getBlob(`/api/admin/billing/monthly-report?month=${encodeURIComponent(month)}&format=csv`);
   }
 
   async adminPowerRacks(): Promise<PowerRackOverview> {
