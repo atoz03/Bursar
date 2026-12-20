@@ -14,14 +14,24 @@ import (
 
 const (
 	nodeAccountActionType       = "create_local_account"
+	sshKeySyncActionType        = "sync_ssh_keys"
 	nodeActionLeaseDuration     = 60 * time.Second
 	nodeActionDefaultMaxAttempt = 10
 	nodeActionDispatchBatch     = 20
 )
 
+// durableNodeActionAttempts 列出可以持久化的节点动作类型与最大投递次数（节点离线时不投递，也就不计次数）。
+// 每种类型在 node_action_jobs 上都有“同一节点账号只有一个活动任务”的部分唯一索引（迁移 0086、0098），
+// queueNodeActionTx 的 ON CONFLICT 谓词必须与对应索引一致。
+var durableNodeActionAttempts = map[string]int{
+	nodeAccountActionType: nodeActionDefaultMaxAttempt,
+	sshKeySyncActionType:  5,
+}
+
 type nodeActionJobResult struct {
-	Accepted bool
-	Status   string
+	Accepted   bool
+	Status     string
+	ActionType string
 }
 
 // ReconcileNodeAccountActionsFromSnapshot treats the node's authoritative
@@ -154,13 +164,31 @@ func (s *Store) queueNodeAccountActionTx(
 	billingUsername string,
 	action Action,
 ) (int64, error) {
+	if strings.TrimSpace(action.Type) != nodeAccountActionType {
+		return 0, fmt.Errorf("不支持持久化的节点动作类型: %s", action.Type)
+	}
+	return queueNodeActionTx(ctx, tx, nodeID, localUsername, billingUsername, action)
+}
+
+// queueNodeActionTx 为（节点, 本地账号）排入一个持久化动作。同类型任务仍在进行时改用新的内容与
+// delivery_token，不新增任务；旧任务已被租出时等租约到期再投递，避免新旧两次写入交错。
+func queueNodeActionTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	nodeID string,
+	localUsername string,
+	billingUsername string,
+	action Action,
+) (int64, error) {
 	nodeID = strings.TrimSpace(nodeID)
 	localUsername = strings.TrimSpace(localUsername)
 	billingUsername = strings.TrimSpace(billingUsername)
 	if nodeID == "" || localUsername == "" || billingUsername == "" {
 		return 0, errors.New("node_id/local_username/billing_username 不能为空")
 	}
-	if strings.TrimSpace(action.Type) != nodeAccountActionType {
+	actionType := strings.TrimSpace(action.Type)
+	maxAttempts, ok := durableNodeActionAttempts[actionType]
+	if !ok {
 		return 0, fmt.Errorf("不支持持久化的节点动作类型: %s", action.Type)
 	}
 	if strings.TrimSpace(action.Username) != localUsername {
@@ -185,7 +213,7 @@ INSERT INTO node_action_jobs(
 )
 VALUES($1,$2,$3,$4,$5::jsonb,'pending',0,$6,NOW(),NULL,$7,'',NOW(),NOW(),NULL)
 ON CONFLICT (node_id, local_username)
-  WHERE action_type = 'create_local_account'
+  WHERE action_type = '`+actionType+`'
     AND status IN ('pending', 'leased')
 DO UPDATE SET
   billing_username=EXCLUDED.billing_username,
@@ -209,9 +237,9 @@ RETURNING job_id`,
 		nodeID,
 		localUsername,
 		billingUsername,
-		nodeAccountActionType,
+		actionType,
 		string(payload),
-		nodeActionDefaultMaxAttempt,
+		maxAttempts,
 		token,
 	).Scan(&jobID)
 	return jobID, err
@@ -332,7 +360,7 @@ SET status='failed',
     updated_at=NOW(),
     completed_at=NOW()
 WHERE node_id=$1
-  AND action_type='create_local_account'
+  AND action_type IN ('create_local_account', 'sync_ssh_keys')
   AND attempt_count >= max_attempts
   AND (
     (status='pending' AND next_attempt_at <= NOW())
@@ -349,12 +377,22 @@ JOIN user_node_accounts una
  AND una.local_username=naj.local_username
  AND una.billing_username=naj.billing_username
 WHERE naj.node_id=$1
-  AND naj.action_type='create_local_account'
+  AND naj.action_type IN ('create_local_account', 'sync_ssh_keys')
   AND naj.attempt_count < naj.max_attempts
   AND (
     (naj.status='pending' AND naj.next_attempt_at <= NOW())
     OR (naj.status='leased' AND naj.lease_until IS NOT NULL AND naj.lease_until <= NOW())
   )
+  -- 开通任务会整份重写 authorized_keys：同一账号的公钥同步等它结束后再投递，否则刚写入的托管公钥会被覆盖。
+  AND (naj.action_type <> 'sync_ssh_keys' OR NOT EXISTS (
+    SELECT 1
+    FROM node_action_jobs acc
+    WHERE acc.node_id=naj.node_id
+      AND acc.local_username=naj.local_username
+      AND acc.billing_username=naj.billing_username
+      AND acc.action_type='create_local_account'
+      AND acc.status IN ('pending','leased')
+  ))
 ORDER BY naj.job_id
 LIMIT $2
 FOR UPDATE OF naj SKIP LOCKED`, nodeID, limit)
@@ -448,10 +486,10 @@ func (s *Store) CompleteNodeAccountAction(
 		var attempts int
 		var maxAttempts int
 		err := tx.QueryRowContext(ctx, `
-SELECT status, delivery_token, attempt_count, max_attempts
+SELECT status, delivery_token, attempt_count, max_attempts, action_type
 FROM node_action_jobs
 WHERE job_id=$1 AND node_id=$2
-FOR UPDATE`, jobID, nodeID).Scan(&status, &storedToken, &attempts, &maxAttempts)
+FOR UPDATE`, jobID, nodeID).Scan(&status, &storedToken, &attempts, &maxAttempts, &result.ActionType)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}

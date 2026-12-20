@@ -82,6 +82,8 @@ var (
 
 type Store struct {
 	db *sql.DB
+	// notificationQueued 在事务内写入待发通知后调用，唤醒通知投递（由 NewServer 设置，可为空）。
+	notificationQueued func()
 }
 
 func (s *Store) PingContext(ctx context.Context) error {
@@ -13835,8 +13837,8 @@ func (s *Store) ListAdminUserDetails(ctx context.Context, limit int) ([]AdminUse
 	}
 	rows, err := s.db.QueryContext(ctx, `
 WITH usage_agg AS (
-  SELECT username, COUNT(1) AS usage_records, COALESCE(SUM(cost),0) AS total_cost, MAX(timestamp) AS last_usage_at
-  FROM usage_records
+  SELECT username, COALESCE(SUM(usage_records), 0) AS usage_records, COALESCE(SUM(total_cost), 0) AS total_cost, MAX(last_usage_at) AS last_usage_at
+  FROM usage_daily_summaries
   GROUP BY username
 ),
 exclusive_agg AS (

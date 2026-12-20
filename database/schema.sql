@@ -563,6 +563,7 @@ CREATE INDEX IF NOT EXISTS idx_usage_local_username ON usage_records(local_usern
 CREATE INDEX IF NOT EXISTS idx_usage_timestamp ON usage_records(timestamp);
 CREATE INDEX IF NOT EXISTS idx_usage_node ON usage_records(node_id);
 CREATE INDEX IF NOT EXISTS idx_usage_timestamp_username ON usage_records(timestamp, username);
+CREATE INDEX IF NOT EXISTS idx_usage_username_timestamp ON usage_records(username, timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_usage_daily_summaries_username_date
     ON usage_daily_summaries(username, usage_date);
 CREATE INDEX IF NOT EXISTS idx_process_kill_records_created_at ON process_kill_records(created_at DESC);
@@ -1206,3 +1207,51 @@ CREATE TABLE IF NOT EXISTS user_points_budget_alerts (
 
 CREATE INDEX IF NOT EXISTS idx_user_points_budget_alerts_month
     ON user_points_budget_alerts(month_key);
+
+-- 空卡提醒订阅（0098）：每条只发送一次，触发后 status 改为 triggered
+CREATE TABLE IF NOT EXISTS user_gpu_watches (
+    id BIGSERIAL PRIMARY KEY,
+    billing_username VARCHAR(50) NOT NULL,
+    target_type VARCHAR(20) NOT NULL CHECK (target_type IN ('node', 'gpu_model')),
+    target_value VARCHAR(160) NOT NULL,
+    min_free_gpus INT NOT NULL CHECK (min_free_gpus >= 1),
+    status VARCHAR(20) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'triggered', 'cancelled')),
+    triggered_node_id VARCHAR(50) NOT NULL DEFAULT '',
+    triggered_free_gpus INT NOT NULL DEFAULT 0,
+    triggered_at TIMESTAMPTZ NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_gpu_watches_user
+    ON user_gpu_watches(billing_username, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_user_gpu_watches_active_target
+    ON user_gpu_watches(target_type, target_value)
+    WHERE status = 'active';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_user_gpu_watches_active
+    ON user_gpu_watches(billing_username, target_type, target_value, min_free_gpus)
+    WHERE status = 'active';
+
+-- 用户 SSH 公钥（0098）：public_key 为规范化后的“类型 base64”，不含选项与注释
+CREATE TABLE IF NOT EXISTS user_ssh_public_keys (
+    id BIGSERIAL PRIMARY KEY,
+    billing_username VARCHAR(50) NOT NULL,
+    label VARCHAR(100) NOT NULL DEFAULT '',
+    key_type VARCHAR(64) NOT NULL,
+    public_key TEXT NOT NULL,
+    fingerprint_sha256 VARCHAR(64) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_user_ssh_public_keys_fingerprint
+    ON user_ssh_public_keys(billing_username, fingerprint_sha256);
+
+-- 每台节点每天的 GPU 占用卡时（0099）：由控制器在后台从 usage_records 汇总，容量趋势据此计算利用率
+CREATE TABLE IF NOT EXISTS node_gpu_daily_usage (
+    usage_date DATE NOT NULL,
+    node_id VARCHAR(50) NOT NULL,
+    busy_gpu_seconds BIGINT NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (usage_date, node_id)
+);

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"net/http"
@@ -429,7 +430,8 @@ func beijingPtr(t *time.Time) *time.Time {
 	return &v
 }
 
-func (s *Server) handleAdminGPUIdleProcesses(c *gin.Context) {
+// buildGPUIdleProcesses 生成空转列表的响应。内容对所有超级管理员相同，由 handleAdminGPUIdleProcesses 短时缓存。
+func (s *Server) buildGPUIdleProcesses(ctx context.Context) (gin.H, error) {
 	settings := s.cfg.gpuIdleSettings()
 	now := s.governanceNow()
 	rows := s.gpuIdle.snapshot(now, settings)
@@ -440,10 +442,9 @@ func (s *Server) handleAdminGPUIdleProcesses(c *gin.Context) {
 			for _, r := range rows {
 				keys = append(keys, nodeLocalKey{NodeID: r.Entry.Key.NodeID, LocalUsername: r.Entry.Key.Username})
 			}
-			resolved, err := backend.ResolveBillingUsernames(c.Request.Context(), keys)
+			resolved, err := backend.ResolveBillingUsernames(ctx, keys)
 			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-				return
+				return nil, err
 			}
 			platform = resolved
 		}
@@ -468,7 +469,7 @@ func (s *Server) handleAdminGPUIdleProcesses(c *gin.Context) {
 			EscalatedAt:      beijingPtr(r.EscalatedAt),
 		})
 	}
-	c.JSON(http.StatusOK, gin.H{
+	return gin.H{
 		"processes": out,
 		"config": gin.H{
 			"enabled":          settings.Enabled,
@@ -478,5 +479,15 @@ func (s *Server) handleAdminGPUIdleProcesses(c *gin.Context) {
 			"escalate_minutes": int(2 * settings.IdleFor / time.Minute),
 		},
 		"generated_at": formatRFC3339InBeijing(inBeijing(now)),
-	})
+	}, nil
+}
+
+// handleAdminGPUIdleProcesses：GET /api/admin/gpu/idle-processes（超级管理员）。
+func (s *Server) handleAdminGPUIdleProcesses(c *gin.Context) {
+	body, err := readThrough(c.Request.Context(), &s.readCache, "gpu-idle", clusterSnapshotTTL, s.buildGPUIdleProcesses)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, body)
 }

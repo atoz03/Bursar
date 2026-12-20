@@ -569,6 +569,7 @@ var adminAuditRouteTable = []adminAuditRoute{
 	{"POST", "/api/admin/usage/retention", adminAuditSpec{Action: "usage.retention_set", TargetType: "settings", Summary: []string{"retention_days"}}},
 	{"POST", "/api/admin/usage/delete-range", adminAuditSpec{Action: "usage.delete_range", TargetType: "usage", Summary: []string{"from", "to", "billing_username", "local_username", "unregistered_only", "confirm"}}},
 	{"GET", "/api/admin/usage/export.csv", adminAuditSpec{Action: "usage.export_csv", TargetType: "usage", Summary: []string{"from", "to", "billing_username", "local_username", "unregistered_only"}}},
+	{"GET", "/api/admin/usage/capacity-trend", adminAuditSpec{Action: "usage.capacity_trend_export_csv", TargetType: "usage", Summary: []string{"days"}, When: auditWhenCSV}},
 	{"GET", "/api/admin/billing/monthly-report", adminAuditSpec{Action: "billing.monthly_report_export_csv", TargetType: "billing", Target: []string{"month"}, When: auditWhenCSV}},
 	{"GET", "/api/admin/audit-logs", adminAuditSpec{Action: "audit.export_csv", TargetType: "audit", Summary: []string{"actor", "action", "target_type", "status", "q", "from", "to"}, When: auditWhenCSV}},
 }

@@ -46,6 +46,8 @@ function runMathTypeset(): void {
 
 export function queueMathTypeset(): void {
   if (typeof window === "undefined") return;
+  setupMathSupport();
+  injectMathJaxScript();
   if (typesetTimer != null) {
     window.clearTimeout(typesetTimer);
   }
@@ -56,6 +58,7 @@ export function queueMathTypeset(): void {
 }
 
 function injectMathJaxScript() {
+  if (typeof document === "undefined") return;
   const exists = document.querySelector('script[data-mathjax="gpuops"]');
   if (exists) return;
   const script = document.createElement("script");
@@ -85,6 +88,4 @@ export function setupMathSupport(): void {
       typeset: false,
     },
   };
-
-  injectMathJaxScript();
 }

@@ -80,6 +80,8 @@ func (a *NodeAgent) ExecuteAction(ctx context.Context, action Action) error {
 		return nil
 	case "create_local_account":
 		return a.createLocalAccount(ctx, action.Username, action.PublicKey, action.SharedWorkspaceUsername, action.TargetUID, action.TargetPrimaryGID, action.Reason)
+	case "sync_ssh_keys":
+		return a.syncManagedSSHKeys(action.Username, action.SSHPublicKeys, action.Reason)
 	default:
 		return fmt.Errorf("未知 action.type：%s", action.Type)
 	}

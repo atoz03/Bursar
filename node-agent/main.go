@@ -30,6 +30,7 @@ type NodeAgent struct {
 
 	cpuMinPercent float64
 	numCPU        int
+	cpuModelCache string
 	lastCPUSample map[int32]cpuSample
 	tickMu        sync.Mutex
 	// pendingMu 串行化 pending.jsonl / pending.dead.jsonl 的读写。

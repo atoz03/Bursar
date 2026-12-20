@@ -630,11 +630,11 @@ func (s *Server) loadPowerRackOverview(ctx context.Context) (PowerRackOverview, 
 	if err != nil {
 		return PowerRackOverview{}, err
 	}
-	nodes, err := s.store.ListNodes(ctx, 2000)
+	nodes, err := s.sharedNodes(ctx)
 	if err != nil {
 		return PowerRackOverview{}, err
 	}
-	monitors, err := s.store.ListNodeMonitorStatuses(ctx, 2000)
+	monitors, err := s.sharedNodeMonitors(ctx)
 	if err != nil {
 		return PowerRackOverview{}, err
 	}

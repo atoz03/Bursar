@@ -670,6 +670,114 @@ export type MonthlyBillingResp = {
   generated_at: string;
 };
 
+// 容量趋势（GET /api/admin/usage/capacity-trend）。utilization_pct 为 null 表示该行没有 GPU 容量。
+export type CapacityTrendNode = {
+  node_id: string;
+  node_name: string;
+  gpu_model: string;
+  gpu_count: number;
+  capacity_gpu_hours: number;
+  active_gpu_hours: number;
+  utilization_pct: number | null;
+  idle_pct: number | null;
+  active_users: number;
+  points_consumed: number;
+  peak_day: string;
+  peak_gpu_hours: number;
+};
+
+export type CapacityTrendModel = {
+  gpu_model: string;
+  node_count: number;
+  gpu_count: number;
+  capacity_gpu_hours: number;
+  active_gpu_hours: number;
+  utilization_pct: number | null;
+  points_consumed: number;
+};
+
+export type CapacityTrendDay = {
+  date: string;
+  active_gpu_hours: number;
+  capacity_gpu_hours: number;
+  utilization_pct: number | null;
+  active_users: number;
+  points_consumed: number;
+};
+
+export type CapacityTrendResp = {
+  requested_days: number;
+  days: number;
+  from: string;
+  to: string;
+  summary: {
+    node_count: number;
+    gpu_count: number;
+    capacity_gpu_hours: number;
+    active_gpu_hours: number;
+    utilization_pct: number | null;
+    active_users: number;
+    points_consumed: number;
+  };
+  by_node: CapacityTrendNode[];
+  by_model: CapacityTrendModel[];
+  daily: CapacityTrendDay[];
+  generated_at: string;
+};
+
+// 空卡提醒（/api/user/gpu-watches）。
+export type GPUWatchTargetType = "node" | "gpu_model";
+
+export type UserGPUWatch = {
+  id: number;
+  target_type: GPUWatchTargetType;
+  target_value: string;
+  min_free_gpus: number;
+  status: "active" | "triggered" | "cancelled";
+  triggered_node_id: string;
+  triggered_free_gpus: number;
+  triggered_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type UserGPUWatchesResp = {
+  watches: UserGPUWatch[];
+  active_count: number;
+  max_active: number;
+  notify_channel_count: number;
+};
+
+// SSH 公钥自助同步（/api/user/ssh-keys）。
+export type UserSSHKey = {
+  id: number;
+  label: string;
+  key_type: string;
+  public_key: string;
+  fingerprint_sha256: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type UserSSHKeySyncState = "never" | "queued" | "synced" | "outdated" | "failed";
+
+export type UserSSHKeySyncTarget = {
+  node_id: string;
+  local_username: string;
+  node_online: boolean;
+  state: UserSSHKeySyncState;
+  key_count: number;
+  last_error: string;
+  requested_at: string | null;
+  synced_at: string | null;
+};
+
+export type UserSSHKeysResp = {
+  keys: UserSSHKey[];
+  max_keys: number;
+  targets: UserSSHKeySyncTarget[];
+};
+
 export type NodeMonitorStatus = NodeStatus & {
   monitor_report_ts?: string;
   monitor_metrics_available: boolean;
@@ -2144,6 +2252,38 @@ export class ApiClient {
     });
   }
 
+  async userGPUWatches(): Promise<UserGPUWatchesResp> {
+    return await this.getJson("/api/user/gpu-watches");
+  }
+
+  async userCreateGPUWatch(payload: {
+    target_type: GPUWatchTargetType;
+    target_value: string;
+    min_free_gpus: number;
+  }): Promise<{ ok: boolean; watch: UserGPUWatch }> {
+    return await this.postJson("/api/user/gpu-watches", payload);
+  }
+
+  async userRemoveGPUWatch(id: number): Promise<{ ok: boolean; result: "cancelled" | "removed" }> {
+    return await this.deleteJson(`/api/user/gpu-watches/${encodeURIComponent(String(id))}`);
+  }
+
+  async userSSHKeys(): Promise<UserSSHKeysResp> {
+    return await this.getJson("/api/user/ssh-keys");
+  }
+
+  async userAddSSHKey(payload: { label: string; public_key: string; sync: boolean }): Promise<{ ok: boolean; key: UserSSHKey; queued: number }> {
+    return await this.postJson("/api/user/ssh-keys", payload);
+  }
+
+  async userDeleteSSHKey(id: number, sync: boolean): Promise<{ ok: boolean; queued: number }> {
+    return await this.deleteJson(`/api/user/ssh-keys/${encodeURIComponent(String(id))}${sync ? "?sync=1" : ""}`);
+  }
+
+  async userSyncSSHKeys(nodeIds: string[] = []): Promise<{ ok: boolean; queued: number }> {
+    return await this.postJson("/api/user/ssh-keys/sync", { node_ids: nodeIds });
+  }
+
   async userPointsRequests(): Promise<{ items: PointsRequest[] }> {
     return await this.getJson("/api/user/points-requests");
   }
@@ -2813,6 +2953,14 @@ export class ApiClient {
 
   async adminExportBillingMonthlyCSV(month: string): Promise<Blob> {
     return await this.getBlob(`/api/admin/billing/monthly-report?month=${encodeURIComponent(month)}&format=csv`);
+  }
+
+  async adminCapacityTrend(days: number): Promise<CapacityTrendResp> {
+    return await this.getJson(`/api/admin/usage/capacity-trend?days=${encodeURIComponent(String(days))}`, this.adminHeaders());
+  }
+
+  async adminExportCapacityTrendCSV(days: number): Promise<Blob> {
+    return await this.getBlob(`/api/admin/usage/capacity-trend?days=${encodeURIComponent(String(days))}&format=csv`);
   }
 
   async adminPowerRacks(): Promise<PowerRackOverview> {

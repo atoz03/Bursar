@@ -798,8 +798,8 @@ RETURNING `+pointsRequestColumns, id, cur.Status, approved, cur.ReviewedBy, cur.
 
 // ---------- 账号删除 / 改名时的同步 ----------
 
-// deleteUserWorkspaceRowsTx 删除平台账号时清理其占卡声明、约卡请求、积分申请与同节点互见记录
-// （与 user_requests 的处理一致）。互见记录随之删除，同名的新账号不会继承旧账号的互见关系。
+// deleteUserWorkspaceRowsTx 删除平台账号时清理其占卡声明、约卡请求、积分申请、同节点互见记录、空卡提醒与
+// SSH 公钥（与 user_requests 的处理一致）。互见记录与公钥随之删除，同名的新账号不会继承旧账号的互见关系和凭证。
 func deleteUserWorkspaceRowsTx(ctx context.Context, tx *sql.Tx, username string) error {
 	username = strings.TrimSpace(username)
 	if username == "" {
@@ -810,6 +810,8 @@ func deleteUserWorkspaceRowsTx(ctx context.Context, tx *sql.Tx, username string)
 		`DELETE FROM node_gpu_requests WHERE from_username=$1 OR to_username=$1`,
 		`DELETE FROM points_requests WHERE username=$1`,
 		`DELETE FROM node_peer_contacts WHERE user_a=$1 OR user_b=$1`,
+		`DELETE FROM user_gpu_watches WHERE billing_username=$1`,
+		`DELETE FROM user_ssh_public_keys WHERE billing_username=$1`,
 	} {
 		if _, err := tx.ExecContext(ctx, stmt, username); err != nil {
 			return err
@@ -818,8 +820,8 @@ func deleteUserWorkspaceRowsTx(ctx context.Context, tx *sql.Tx, username string)
 	return nil
 }
 
-// renameUserWorkspaceRowsTx 在用户名变更的事务里同步四张表上的用户名，
-// 避免待审批的积分申请在通过时给旧用户名加分、改名后互见关系丢失。
+// renameUserWorkspaceRowsTx 在用户名变更的事务里同步这些表上的用户名，避免待审批的积分申请在通过时给旧用户名
+// 加分、改名后互见关系丢失；公钥同步任务一并改名，未投递的任务仍能下发，同步状态也不会丢。
 func renameUserWorkspaceRowsTx(ctx context.Context, tx *sql.Tx, oldUsername string, newUsername string) error {
 	oldUsername = strings.TrimSpace(oldUsername)
 	newUsername = strings.TrimSpace(newUsername)
@@ -832,6 +834,9 @@ func renameUserWorkspaceRowsTx(ctx context.Context, tx *sql.Tx, oldUsername stri
 		`UPDATE node_gpu_requests SET to_username=$2 WHERE to_username=$1`,
 		`UPDATE node_gpu_requests SET replied_by=$2 WHERE replied_by=$1`,
 		`UPDATE points_requests SET username=$2 WHERE username=$1`,
+		`UPDATE user_gpu_watches SET billing_username=$2 WHERE billing_username=$1`,
+		`UPDATE user_ssh_public_keys SET billing_username=$2 WHERE billing_username=$1`,
+		`UPDATE node_action_jobs SET billing_username=$2 WHERE billing_username=$1 AND action_type='sync_ssh_keys'`,
 		// 互见记录：新用户名的字节序可能跨过对方（原来是 user_a，改名后应是 user_b），直接 UPDATE 会违反
 		// CHECK (user_a < user_b)。因此按新用户名重新排好顺序插入（与新用户名已有的记录重复时保留已有的），
 		// 下一步再删除旧用户名的行。对方恰好就是新用户名的行没有意义，直接丢弃。

@@ -1633,6 +1633,7 @@ func (s *Server) handleUserNodesLive(c *gin.Context) {
 	if !ok {
 		return
 	}
+	b = s.liveWorkspaceReads(b)
 	ctx := c.Request.Context()
 	now := s.userWorkspaceNow()
 	idx, ok := s.loadUserNodeMappingIndex(c, b, me)

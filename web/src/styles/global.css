@@ -24,7 +24,7 @@ body {
   border-radius: 8px;
 }
 
-.el-button--primary:not(.is-link):not(.is-text) {
+.el-button--primary:not(.is-link):not(.is-text):not(.is-plain) {
   background: var(--primary-gradient) !important;
   border: none !important;
 }
@@ -241,8 +241,8 @@ body {
 
 .el-button { border-radius: 9px; font-weight: 600; transition: transform .16s ease, box-shadow .16s ease, border-color .16s ease, background .16s ease; }
 .el-button:not(.is-disabled):active { transform: translateY(1px); }
-.el-button--primary:not(.is-link):not(.is-text) { box-shadow: 0 5px 13px rgba(37, 99, 235, .17); }
-.el-button--primary:not(.is-link):not(.is-text):hover { box-shadow: 0 7px 17px rgba(37, 99, 235, .23); }
+.el-button--primary:not(.is-link):not(.is-text):not(.is-plain) { box-shadow: 0 5px 13px rgba(37, 99, 235, .17); }
+.el-button--primary:not(.is-link):not(.is-text):not(.is-plain):hover { box-shadow: 0 7px 17px rgba(37, 99, 235, .23); }
 
 .el-input__wrapper,
 .el-select__wrapper,

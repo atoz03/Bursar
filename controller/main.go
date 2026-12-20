@@ -80,6 +80,7 @@ func main() {
 	srv.StartAdminNotificationWorker(context.Background())
 	srv.StartUsageAutoDeleteScheduler(context.Background())
 	srv.StartTelemetryPruneScheduler(context.Background())
+	srv.StartCapacityRollupScheduler(context.Background())
 	srv.StartHASyncScheduler(context.Background())
 	go func() {
 		syncCtx, syncCancel := context.WithTimeout(context.Background(), 5*time.Minute)

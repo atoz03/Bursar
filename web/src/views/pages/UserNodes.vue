@@ -20,6 +20,9 @@
             </el-tag>
           </div>
           <el-space>
+            <el-button v-if="canWatchGpus" :disabled="!nodes.length" @click="openWatchDialog()">
+              空卡提醒<span v-if="gpuWatches?.active_count" class="watch-badge">{{ gpuWatches.active_count }}</span>
+            </el-button>
             <el-button v-if="nodes.some((n) => n.ssh_host)" @click="sshConfigVisible = true">导出 SSH 配置</el-button>
             <el-button :loading="loading" type="primary" @click="reload">刷新</el-button>
           </el-space>
@@ -83,6 +86,9 @@
             <el-button v-if="node.ssh_host" size="small" plain @click="copySSH(node)">复制 SSH</el-button>
             <el-button size="small" type="primary" plain @click="openNoticeDialog(node)">广播用卡声明</el-button>
             <el-button size="small" plain @click="openRequestDialog(node)">广播约卡</el-button>
+            <el-button v-if="canWatchGpus && node.gpus.length" size="small" plain @click="openWatchDialog(node)">
+              空卡提醒<span v-if="nodeWatchCondition(node)" class="watch-badge">{{ nodeWatchCondition(node) }}</span>
+            </el-button>
           </div>
         </div>
 
@@ -344,6 +350,7 @@
     </el-dialog>
 
     <SSHConfigDialog v-model="sshConfigVisible" :nodes="nodes" />
+    <GpuWatchDialog v-model="watchDialogVisible" :nodes="nodes" :data="gpuWatches" :node-id="watchDialogNodeId" @changed="loadGpuWatches" />
   </div>
 </template>
 
@@ -355,6 +362,7 @@ import {
   ApiClient,
   type NodeGPUNotice,
   type NodeGPURequest,
+  type UserGPUWatchesResp,
   type UserLiveGPU,
   type UserLiveNode,
 } from "../../lib/api";
@@ -363,6 +371,7 @@ import { authState } from "../../lib/authStore";
 import { formatServerDateTime, toServerEpochMs } from "../../lib/time";
 import { writeClipboardText } from "../../lib/clipboard";
 import InfoTip from "../../components/InfoTip.vue";
+import GpuWatchDialog from "./user/GpuWatchDialog.vue";
 import SSHConfigDialog from "./user/SSHConfigDialog.vue";
 
 const router = useRouter();
@@ -376,6 +385,11 @@ const noticeDialogVisible = ref(false);
 const requestDialogVisible = ref(false);
 const activeDialogNode = ref<UserLiveNode | null>(null);
 const sshConfigVisible = ref(false);
+const gpuWatches = ref<UserGPUWatchesResp | null>(null);
+const watchDialogVisible = ref(false);
+const watchDialogNodeId = ref("");
+// Free-GPU alerts go to personal notification channels, which admin accounts do not have.
+const canWatchGpus = computed(() => authState.role !== "admin");
 let refreshTimer: ReturnType<typeof setInterval> | null = null;
 
 const noticeForm = reactive({
@@ -480,6 +494,29 @@ async function copySSH(node: UserLiveNode) {
     ElMessage.success("已复制 SSH 命令");
   } catch {
     ElMessage.error("复制失败，请手动复制");
+  }
+}
+
+function openWatchDialog(node?: UserLiveNode) {
+  watchDialogNodeId.value = node?.node_id || "";
+  watchDialogVisible.value = true;
+  void loadGpuWatches();
+}
+
+// Condition of the node's own active alerts, e.g. "≥ 2"; empty when there is none.
+function nodeWatchCondition(node: UserLiveNode): string {
+  const counts = (gpuWatches.value?.watches || [])
+    .filter((w) => w.status === "active" && w.target_type === "node" && w.target_value === node.node_id)
+    .map((w) => w.min_free_gpus);
+  return counts.length ? `≥ ${Math.min(...counts)}` : "";
+}
+
+async function loadGpuWatches() {
+  if (!canWatchGpus.value) return;
+  try {
+    gpuWatches.value = await client().userGPUWatches();
+  } catch (e: any) {
+    if (watchDialogVisible.value) ElMessage.error(e?.message ?? String(e));
   }
 }
 
@@ -612,6 +649,7 @@ async function respondRequest(req: NodeGPURequest, action: "accept" | "decline" 
 async function reload() {
   loading.value = true;
   error.value = "";
+  void loadGpuWatches();
   try {
     const [liveResp, reqResp] = await Promise.all([
       client().userNodesLive(),
@@ -668,6 +706,11 @@ onUnmounted(() => {
 }
 .mb {
   margin-bottom: 14px;
+}
+.watch-badge {
+  margin-left: 6px;
+  color: #1d4ed8;
+  font-variant-numeric: tabular-nums;
 }
 .empty-tip {
   color: #64748b;

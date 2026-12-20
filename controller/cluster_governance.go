@@ -493,18 +493,17 @@ func naturalLess(a, b string) bool {
 }
 
 func (s *Server) handleAdminClusterDoctor(c *gin.Context) {
-	backend := s.governanceBackend()
-	if backend == nil {
+	if s.governanceBackend() == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "database unavailable"})
 		return
 	}
 	ctx := c.Request.Context()
-	nodes, err := backend.ListNodes(ctx, 2000)
+	nodes, err := s.sharedNodes(ctx)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	snapshots, err := backend.ListNodeHealthSnapshots(ctx)
+	snapshots, err := s.sharedNodeHealth(ctx)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -753,23 +752,22 @@ func buildStorageUserRanking(homes []StorageHomeUsage, quotas []StorageQuotaUsag
 }
 
 func (s *Server) handleAdminStorageOverview(c *gin.Context) {
-	backend := s.governanceBackend()
-	if backend == nil {
+	if s.governanceBackend() == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "database unavailable"})
 		return
 	}
 	ctx := c.Request.Context()
-	nodes, err := backend.ListNodes(ctx, 2000)
+	nodes, err := s.sharedNodes(ctx)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	snapshots, err := backend.ListNodeHealthSnapshots(ctx)
+	snapshots, err := s.sharedNodeHealth(ctx)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	homes, quotas, err := backend.ListStorageUserUsage(ctx)
+	usage, err := s.sharedStorageUserUsage(ctx)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -778,7 +776,7 @@ func (s *Server) handleAdminStorageOverview(c *gin.Context) {
 	warn, crit := s.cfg.diskUsageThresholds()
 	c.JSON(http.StatusOK, gin.H{
 		"mounts":           buildStorageMounts(nodes, snapshots, now),
-		"users":            buildStorageUserRanking(homes, quotas),
+		"users":            buildStorageUserRanking(usage.Homes, usage.Quotas),
 		"warn_percent":     warn,
 		"critical_percent": crit,
 		"generated_at":     formatRFC3339InBeijing(inBeijing(now)),

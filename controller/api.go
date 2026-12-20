@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -89,6 +90,20 @@ type Server struct {
 	billingStore        billingReportBackend
 	billingClock        func() time.Time
 	budgetAlertNotify   func(AdminNotificationEvent) (int, error)
+
+	// 空卡提醒（gpu_availability_watch.go）：gpuWatchStore 为空时使用 store，gpuWatchNotify 为空时走 store 入队；
+	// 连续满足条件的次数只在内存里。
+	gpuWatchStore  gpuWatchBackend
+	gpuWatchNotify func(AdminNotificationEvent) error
+	gpuWatches     gpuWatchTracker
+
+	// SSH 公钥自助同步与容量趋势（user_ssh_keys.go、capacity_trend.go）：为空时使用 store 与 time.Now。
+	sshKeyStore   sshKeyBackend
+	capacityStore capacityTrendBackend
+	capacityClock func() time.Time
+
+	// 轮询接口共用的全集群只读快照（read_cache.go），零值可直接使用。
+	readCache readCache
 }
 
 type securitySignalState struct {
@@ -114,7 +129,7 @@ const (
 const permAnyPoints = permManagePoints | permPointsUsers | permPointsBatchFiltered | permPointsBatchAll | permPointsRecords | permPointsMonthly | permPointsSpecialRules
 
 func NewServer(cfg Config, store *Store) *Server {
-	return &Server{
+	s := &Server{
 		cfg:                cfg,
 		store:              store,
 		metr:               &controllerMetrics{},
@@ -136,6 +151,10 @@ func NewServer(cfg Config, store *Store) *Server {
 		securitySignalSeen: make(map[string]securitySignalState),
 		passkeyCeremonies:  newPasskeyCeremonyStore(passkeyCeremonyTTL, passkeyCeremonyMaxPending),
 	}
+	if store != nil {
+		store.notificationQueued = s.wakeAdminNotificationWorker
+	}
+	return s
 }
 
 func (s *Server) enqueueNodeAction(nodeID string, action Action) {
@@ -1313,7 +1332,7 @@ func (s *Server) Router() *gin.Engine {
 
 func (s *Server) RouterWeb() *gin.Engine {
 	r := gin.New()
-	r.Use(gin.Logger(), gin.Recovery())
+	r.Use(gin.Logger(), gin.Recovery(), httpCompression())
 
 	r.GET("/healthz", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"ok": true})
@@ -1390,11 +1409,16 @@ func (s *Server) RouterWeb() *gin.Engine {
 	user.POST("/requests/open", s.handleUserOpenRequestCreate)
 	// 我的节点看板、占卡声明、同节点约卡请求与积分申请（见 user_workspace.go）。
 	s.registerUserWorkspaceRoutes(user)
+	// 空卡提醒与 SSH 公钥自助同步（见 gpu_availability_watch.go、user_ssh_keys.go）。
+	s.registerGPUWatchRoutes(user)
+	s.registerUserSSHKeyRoutes(user)
 
 	admin := api.Group("/admin")
 	admin.Use(s.authAdmin())
 	// 全局操作审计（见 audit_log.go）：必须在注册任何管理路由之前挂上，按路由表记录变更操作，表外路由直接放行。
 	admin.Use(s.adminAuditMiddleware())
+	// 管理端写操作完成后清空只读快照缓存（见 read_cache.go），随后的查询立即看到修改结果。同样要在注册管理路由之前挂上。
+	admin.Use(s.invalidateReadCacheOnWrite())
 	admin.GET("/setup", s.requireSuperAdmin(), s.handleAdminSetupGet)
 	admin.POST("/setup", s.requireSuperAdmin(), s.handleAdminSetupSave)
 	// 全集群巡检、存储总览与 GPU 空转（见 cluster_governance.go、gpu_idle_watch.go），仅超级管理员。
@@ -1403,6 +1427,8 @@ func (s *Server) RouterWeb() *gin.Engine {
 	s.registerAdminAuditRoutes(admin)
 	s.registerSSHGuardDryRunRoutes(admin)
 	s.registerBillingReportRoutes(admin)
+	// 容量趋势（见 capacity_trend.go），与进程审计同一权限：仅超级管理员。
+	s.registerCapacityTrendRoutes(admin)
 	admin.POST("/bootstrap", s.requireSuperAdmin(), s.handleAdminBootstrap)
 	admin.GET("/users", s.requirePlatformUsersPermission(), s.handleAdminUsers)
 	admin.GET("/users/details", s.requirePlatformUsersPermission(), s.handleAdminUserDetails)
@@ -4265,7 +4291,7 @@ func (s *Server) buildUserMappedNodeInfos(ctx context.Context, rows []UserNodeAc
 
 		nodeStatus, seen := statusCache[nodeID]
 		if !seen {
-			st, err := s.store.GetNodeStatus(ctx, nodeID)
+			st, err := s.sharedNodeStatus(ctx, nodeID)
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
 					statusCache[nodeID] = nil
@@ -7583,35 +7609,10 @@ func (s *Server) handleAdminStatsRecharges(c *gin.Context) {
 }
 
 func (s *Server) handleAdminNodes(c *gin.Context) {
-	limit := 200
-	if v := strings.TrimSpace(c.Query("limit")); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			limit = n
-		}
-	}
-	nodes, err := s.store.ListNodes(c.Request.Context(), limit)
+	nodes, err := s.nodesVisibleToRequest(c, parseNodeListLimit(c.Query("limit")))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
-	}
-	if getAuthRole(c) == "power_user" {
-		username := strings.TrimSpace(c.GetString("auth_user"))
-		visible, err := s.store.ListVisibleNodeIDsForPowerUser(c.Request.Context(), username)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-		visibleSet := make(map[string]struct{}, len(visible))
-		for _, id := range visible {
-			visibleSet[id] = struct{}{}
-		}
-		filtered := make([]NodeStatus, 0, len(nodes))
-		for _, n := range nodes {
-			if _, ok := visibleSet[strings.TrimSpace(n.NodeID)]; ok {
-				filtered = append(filtered, n)
-			}
-		}
-		nodes = filtered
 	}
 	c.JSON(http.StatusOK, gin.H{"nodes": nodes})
 }
@@ -10712,7 +10713,8 @@ func (s *Server) handleNodeActionResult(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"ok": true, "accepted": false, "status": result.Status})
 		return
 	}
-	if req.Success {
+	// 账号动作会改变节点的本地用户快照，需要立即刷新；公钥同步不改变快照，不为它多触发一次上报（每次上报都会计费）。
+	if req.Success && result.ActionType == nodeAccountActionType {
 		s.enqueueNodeAction(req.NodeID, Action{
 			Type:   "force_sync",
 			Reason: fmt.Sprintf("持久化节点账号动作 %d 执行成功，刷新本地用户快照", jobID),
@@ -11782,6 +11784,7 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 	}
 	// 掉卡/ECC/过热、磁盘容量与 GPU 空转只看实时上报的当前状态，且只在本次上报首次入库时评估一次。
 	s.observeClusterGovernance(data, gpuExpected, now)
+	s.observeGPUAvailability(data, now)
 	actions = append(actions, s.popNodeActions(data.NodeID)...)
 	s.metr.observeReport(now, false, usageRecords, actions)
 	return actions, nil
@@ -12217,8 +12220,8 @@ func (s *Server) maybeServeWeb(r *gin.Engine) {
 	}
 
 	// 静态资源直出（index 交给 NoRoute）
-	if dirExists(filepath.Join(webDir, "static")) {
-		r.Static("/static", filepath.Join(webDir, "static"))
+	if staticDir := filepath.Join(webDir, "static"); dirExists(staticDir) {
+		r.Group("/static", hashedAssetCacheControl(staticDir)).Static("/", staticDir)
 	}
 
 	// 只在 /api 不匹配时回退到 index.html，避免覆盖 API。
@@ -12243,6 +12246,41 @@ func (s *Server) maybeServeWeb(r *gin.Engine) {
 			}
 		}
 
-		c.File(filepath.Join(webDir, "index.html"))
+		serveWebIndex(c, filepath.Join(webDir, "index.html"))
 	})
+}
+
+// hashedAssetCacheControl 让 /static/* 长期缓存：Vite 产物的文件名含内容哈希，内容变了文件名就变。
+// 只标记确实存在的文件：不存在时 gin 会回退到 NoRoute（返回 index.html），那个响应绝不能被缓存一年。
+func hashedAssetCacheControl(staticDir string) gin.HandlerFunc {
+	root := http.Dir(staticDir)
+	return func(c *gin.Context) {
+		if f, err := root.Open(c.Param("filepath")); err == nil {
+			info, statErr := f.Stat()
+			_ = f.Close()
+			if statErr == nil && info.Mode().IsRegular() {
+				c.Header("Cache-Control", "public, max-age=31536000, immutable")
+			}
+		}
+		c.Next()
+	}
+}
+
+// serveWebIndex 返回前端入口页。no-cache 表示每次使用前都要向服务器确认，新版本发布后普通刷新即可生效。
+// ETag 取内容摘要：只靠修改时间时，回滚到更早构建的 index.html 会被判为“未修改”（304），浏览器会继续使用
+// 引用了已不存在文件的新版入口页。
+func serveWebIndex(c *gin.Context, indexPath string) {
+	raw, err := os.ReadFile(indexPath)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
+		return
+	}
+	modTime := time.Time{}
+	if info, err := os.Stat(indexPath); err == nil {
+		modTime = info.ModTime()
+	}
+	sum := sha256.Sum256(raw)
+	c.Header("Cache-Control", "no-cache")
+	c.Header("ETag", `W/"`+hex.EncodeToString(sum[:16])+`"`)
+	http.ServeContent(c.Writer, c.Request, "index.html", modTime, bytes.NewReader(raw))
 }

@@ -24,7 +24,7 @@
             >
               {{ showDestroyedProvisionMessages ? "隐藏已销毁密钥" : `历史密钥 (${destroyedProvisionCount})` }}
             </el-button>
-            <el-button :loading="loading" type="primary" @click="reload">刷新</el-button>
+            <el-button :loading="loading" type="primary" @click="reload()">刷新</el-button>
           </el-space>
         </div>
       </template>
@@ -367,6 +367,10 @@
           <TablePager :pager="openRequestsPager" />
           </div>
         </el-tab-pane>
+
+        <el-tab-pane label="SSH 公钥" name="keys" lazy>
+          <SSHKeysPanel ref="sshKeysPanel" />
+        </el-tab-pane>
       </el-tabs>
     </el-card>
     <el-dialog v-model="decryptVisible" title="节点密钥解密" width="880px" @close="closeDecryptor">
@@ -395,6 +399,7 @@ import { settingsState } from "../../lib/settingsStore";
 import { authState } from "../../lib/authStore";
 import KeyDecryptorPanel from "../../components/KeyDecryptorPanel.vue";
 import InfoTip from "../../components/InfoTip.vue";
+import SSHKeysPanel from "./user/SSHKeysPanel.vue";
 import { formatServerDateTime, toServerEpochMs } from "../../lib/time";
 import { writeClipboardText } from "../../lib/clipboard";
 
@@ -434,11 +439,18 @@ const openTaskType = ref("");
 const openUsageIntensity = ref("");
 const openReason = ref("");
 const firstGuideRead = ref(false);
-const accountMode = ref<"existing" | "open">(String(route.query.tab || "") === "open" ? "open" : "existing");
+type AccountMode = "existing" | "open" | "keys";
+const accountMode = ref<AccountMode>(accountModeFromQuery());
+const sshKeysPanel = ref<InstanceType<typeof SSHKeysPanel> | null>(null);
 let challengeCountdownTimer: ReturnType<typeof setInterval> | null = null;
 let autoRefreshTimer: ReturnType<typeof setInterval> | null = null;
 const USER_ACCOUNTS_GUIDE_KEY_PREFIX = "gpuops.user_accounts.guide_seen";
 const openReasonPlaceholder = "可填写课题名称、特殊软件需求或其他需要管理员了解的信息。";
+
+function accountModeFromQuery(): AccountMode {
+  const tab = String(route.query.tab || "");
+  return tab === "open" || tab === "keys" ? tab : "existing";
+}
 
 function userAccountsGuideStorageKey(): string {
   const username = String(authState.username || "").trim().toLowerCase();
@@ -615,6 +627,13 @@ onUnmounted(() => {
 });
 
 watch(
+  () => route.query.tab,
+  (tab) => {
+    if (tab) accountMode.value = accountModeFromQuery();
+  },
+);
+
+watch(
   () => route.query.tool,
   (v) => {
     if (String(v || "").trim() === "key-decryptor") {
@@ -759,6 +778,7 @@ async function reload(silent = false) {
   if (!silent) {
     loading.value = true;
     error.value = "";
+    void sshKeysPanel.value?.load();
   }
   try {
     const api = client();

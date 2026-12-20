@@ -28,6 +28,10 @@ func (a *NodeAgent) getGPUUsageMap(ctx context.Context) (map[int32][]GPUUsage, e
 		return nil, err
 	}
 
+	if len(lines) == 0 {
+		// 没有 GPU 进程：不需要总线号到序号的映射，省去一次 nvidia-smi。
+		return out, nil
+	}
 	busIDToIndex, _ := a.getBusIDToIndexMap(ctx)
 
 	for _, line := range lines {

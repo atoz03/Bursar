@@ -168,6 +168,7 @@ type Action struct {
 	Message                 string                   `json:"message,omitempty"`
 	DelaySeconds            int                      `json:"delay_seconds,omitempty"`
 	PublicKey               string                   `json:"public_key,omitempty"`
+	SSHPublicKeys           []string                 `json:"ssh_public_keys,omitzero"`
 	SharedWorkspaceUsername string                   `json:"shared_workspace_username,omitempty"`
 	TargetUID               int                      `json:"target_uid,omitempty"`
 	TargetPrimaryGID        int                      `json:"target_primary_gid,omitempty"`

@@ -52,6 +52,8 @@ const (
 	NotifyEventUserProcessKilled          = "user.process.killed"
 	NotifyEventUserAnnouncementPublished  = "user.announcement.published"
 	NotifyEventUserGPUIdleReminder        = "user.gpu.idle_reminder"
+	// 空卡提醒（gpu_availability_watch.go）：用户订阅的节点 / 型号空出足够 GPU 时，每条订阅发送一次。
+	NotifyEventUserGPUAvailable = "user.gpu.available"
 	// 月度预算预警（billing_monthly_report.go）：当月已用积分达到月度额度的预警比例时，每月提醒一次。
 	NotifyEventUserPointsBudgetAlert = "user.points.budget_alert"
 
@@ -217,6 +219,13 @@ var allAdminNotificationEvents = []AdminNotificationEventDef{
 		Description:     "你的计费账号因欠费拦截等原因被终止进程时立即通知",
 		Category:        "user",
 		DefaultPriority: NotifyPriorityCritical,
+	},
+	{
+		Key:             NotifyEventUserGPUAvailable,
+		Label:           "空卡提醒",
+		Description:     "你订阅的节点或 GPU 型号空出足够的 GPU 时通知，每条订阅发送一次",
+		Category:        "user",
+		DefaultPriority: NotifyPriorityNormal,
 	},
 	{
 		Key:             NotifyEventUserGPUIdleReminder,
@@ -1226,6 +1235,10 @@ VALUES ($1, $2, '', $3, $4, $5, $6::jsonb, 'pending', 0, NOW())`,
 			return err
 		}
 	}
+	// 此时事务还没提交，被唤醒的那次轮询通常读不到这些行；但唤醒会把轮询间隔重置为最短一档，提交后即可取到。
+	if len(channels) > 0 && s.notificationQueued != nil {
+		s.notificationQueued()
+	}
 	return nil
 }
 
@@ -1598,9 +1611,10 @@ func (s *Server) wakeAdminNotificationWorker() {
 	}
 }
 
-func (s *Server) processPendingAdminNotifications(ctx context.Context, limit int) {
+// processPendingAdminNotifications 投递一批到期的通知，返回取出的条数（不论投递成败）。
+func (s *Server) processPendingAdminNotifications(ctx context.Context, limit int) int {
 	if s == nil || s.store == nil || s.store.db == nil {
-		return
+		return 0
 	}
 	if limit <= 0 {
 		limit = 20
@@ -1623,14 +1637,14 @@ ORDER BY CASE priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' T
 LIMIT $1`, limit)
 	if err != nil {
 		log.Printf("查询待发送通知失败: %v", err)
-		return
+		return 0
 	}
 	items := make([]pendingItem, 0)
 	for rows.Next() {
 		var it pendingItem
 		if scanErr := rows.Scan(&it.deliveryID, &it.channelID, &it.eventType, &it.priority, &it.title, &it.body, &it.payloadJSON, &it.attempts); scanErr != nil {
 			rows.Close()
-			return
+			return 0
 		}
 		items = append(items, it)
 	}
@@ -1685,6 +1699,68 @@ SET attempts = $2, http_status = $3, last_error = $4, next_retry_at = NOW() + ($
 WHERE delivery_id = $1`, it.deliveryID, nextAttempts, httpStatus, errText, int(delay.Seconds()))
 		}
 	}
+	return len(items)
+}
+
+// notifyPollIntervals 是通知投递的轮询间隔：取到通知或被唤醒后用第一档，之后每次空轮询放慢一档。
+// 新通知入队时会唤醒投递，轮询只负责到期的重试，因此放慢轮询不影响新通知的时延。
+var notifyPollIntervals = [...]time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second}
+
+// notifyPollBackoff 记录当前所在的档位，零值为第一档。
+type notifyPollBackoff struct{ step int }
+
+// next 返回下一次轮询前的等待时间。dueIn > 0 是最早一条待重试通知距到期的时间，等待不会越过它。
+func (b *notifyPollBackoff) next(processed int, woken bool, dueIn time.Duration) time.Duration {
+	if processed > 0 || woken {
+		b.step = 0
+	} else if b.step < len(notifyPollIntervals)-1 {
+		b.step++
+	}
+	wait := notifyPollIntervals[b.step]
+	switch {
+	case dueIn <= 0 || dueIn >= wait:
+		return wait
+	case dueIn < time.Second:
+		return time.Second
+	}
+	return dueIn
+}
+
+// pendingNotificationDueIn 返回最早一条待投递通知距到期的时间；没有待投递通知或查询失败时返回 0。
+func (s *Server) pendingNotificationDueIn(ctx context.Context) time.Duration {
+	if s == nil || s.store == nil || s.store.db == nil {
+		return 0
+	}
+	var seconds sql.NullFloat64
+	if err := s.store.db.QueryRowContext(ctx, `
+SELECT EXTRACT(EPOCH FROM MIN(next_retry_at) - NOW()::timestamp)::double precision
+FROM admin_notification_deliveries
+WHERE status = 'pending'`).Scan(&seconds); err != nil || !seconds.Valid {
+		return 0
+	}
+	if seconds.Float64 <= 0 {
+		return time.Nanosecond // 已到期：尽快再取一次
+	}
+	return time.Duration(seconds.Float64 * float64(time.Second))
+}
+
+// runAdminNotificationWorker 循环调用 poll 直到 ctx 结束；poll 返回取出的条数与最早一条待重试通知的到期时间。
+func (s *Server) runAdminNotificationWorker(ctx context.Context, poll func(context.Context) (int, time.Duration)) {
+	var backoff notifyPollBackoff
+	timer := time.NewTimer(notifyPollIntervals[0])
+	defer timer.Stop()
+	for {
+		woken := false
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		case <-s.notifyWakeCh:
+			woken = true
+		}
+		processed, dueIn := poll(ctx)
+		timer.Reset(backoff.next(processed, woken, dueIn))
+	}
 }
 
 func (s *Server) StartAdminNotificationWorker(ctx context.Context) {
@@ -1694,20 +1770,13 @@ func (s *Server) StartAdminNotificationWorker(ctx context.Context) {
 	if s.notifyWakeCh == nil {
 		s.notifyWakeCh = make(chan struct{}, 1)
 	}
-	go func() {
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				s.processPendingAdminNotifications(ctx, 20)
-			case <-s.notifyWakeCh:
-				s.processPendingAdminNotifications(ctx, 20)
-			}
+	go s.runAdminNotificationWorker(ctx, func(ctx context.Context) (int, time.Duration) {
+		processed := s.processPendingAdminNotifications(ctx, 20)
+		if processed > 0 {
+			return processed, 0
 		}
-	}()
+		return 0, s.pendingNotificationDueIn(ctx)
+	})
 }
 
 func (s *Server) requireNotificationAccess() gin.HandlerFunc {

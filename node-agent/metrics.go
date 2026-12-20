@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -21,11 +22,60 @@ import (
 	"github.com/shirou/gopsutil/v3/mem"
 	gonet "github.com/shirou/gopsutil/v3/net"
 	"github.com/shirou/gopsutil/v3/process"
+	"golang.org/x/sys/unix"
 )
 
 type cpuSample struct {
 	total float64
 	ts    time.Time
+}
+
+func init() {
+	// gopsutil 读取每个进程的 stat 时都会重读 /proc/stat 换算创建时间。这个文件的生成耗时随核数增长，
+	// 核数与进程数都多的机器上会占去列进程的大部分时间；缓存开机时间后只读一次。本程序不使用进程创建时间。
+	process.EnableBootTimeCache(true)
+}
+
+// cpuModel 返回 CPU 型号。型号在运行期间不变，而 cpu.Info 要解析整个 /proc/cpuinfo 并逐核读取 sysfs，
+// 因此读到一次后不再重复。
+func (a *NodeAgent) cpuModel(ctx context.Context) string {
+	a.cacheMu.Lock()
+	cached := a.cpuModelCache
+	a.cacheMu.Unlock()
+	if cached != "" {
+		return cached
+	}
+	infos, err := cpu.InfoWithContext(ctx)
+	if err != nil || len(infos) == 0 {
+		return ""
+	}
+	model := strings.TrimSpace(infos[0].ModelName)
+	a.cacheMu.Lock()
+	a.cpuModelCache = model
+	a.cacheMu.Unlock()
+	return model
+}
+
+// lookupAccountName 返回 UID 对应的本机账号名；没有对应账号或查询失败时返回空串。测试中可替换。
+var lookupAccountName = func(uid int32) string {
+	u, err := user.LookupId(strconv.Itoa(int(uid)))
+	if err != nil {
+		return ""
+	}
+	return u.Username
+}
+
+// accountNames 在一次进程扫描内缓存 UID 到账号名的映射：逐进程查询要对每个进程解析一遍 /etc/passwd。
+// 只在单次扫描内使用，账号改名或新建后下一轮即可看到。
+type accountNames map[int32]string
+
+func (m accountNames) lookup(uid int32) string {
+	name, ok := m[uid]
+	if !ok {
+		name = lookupAccountName(uid)
+		m[uid] = name
+	}
+	return name
 }
 
 func (a *NodeAgent) CollectMetrics(ctx context.Context) (*MetricsData, error) {
@@ -37,9 +87,7 @@ func (a *NodeAgent) CollectMetrics(ctx context.Context) (*MetricsData, error) {
 		Users:          []UserProcess{},
 	}
 	metrics.CPUCount = a.numCPU
-	if infos, err := cpu.InfoWithContext(ctx); err == nil && len(infos) > 0 {
-		metrics.CPUModel = strings.TrimSpace(infos[0].ModelName)
-	}
+	metrics.CPUModel = a.cpuModel(ctx)
 	if hi, err := host.InfoWithContext(ctx); err == nil && hi != nil {
 		metrics.HostUptimeSeconds = hi.Uptime
 		metrics.OSVersion = strings.TrimSpace(strings.Join([]string{
@@ -88,12 +136,15 @@ func (a *NodeAgent) CollectMetrics(ctx context.Context) (*MetricsData, error) {
 			metrics.GPUCount = len(devices)
 		}
 	}
-	if model, count, err := a.getGPUInventory(ctx); err == nil {
-		if metrics.GPUModel == "" {
-			metrics.GPUModel = model
-		}
-		if metrics.GPUCount == 0 {
-			metrics.GPUCount = count
+	if metrics.GPUModel == "" || metrics.GPUCount == 0 {
+		// 逐卡状态已经给出型号与数量时不再单独查询。
+		if model, count, err := a.getGPUInventory(ctx); err == nil {
+			if metrics.GPUModel == "" {
+				metrics.GPUModel = model
+			}
+			if metrics.GPUCount == 0 {
+				metrics.GPUCount = count
+			}
 		}
 	}
 	if du, err := disk.UsageWithContext(ctx, "/"); err == nil && du != nil {
@@ -160,6 +211,7 @@ func (a *NodeAgent) CollectMetrics(ctx context.Context) (*MetricsData, error) {
 
 	now := time.Now()
 	seen := make(map[int32]struct{}, len(procs))
+	names := make(accountNames)
 	for _, proc := range procs {
 		pid := proc.Pid
 		if pid <= 0 {
@@ -172,8 +224,8 @@ func (a *NodeAgent) CollectMetrics(ctx context.Context) (*MetricsData, error) {
 		if err != nil || len(uids) == 0 || isSystemAccountUID(int64(uids[0])) {
 			continue
 		}
-		username, err := proc.Username()
-		if err != nil || username == "" || username == "root" {
+		username := names.lookup(uids[0])
+		if username == "" || username == "root" {
 			continue
 		}
 
@@ -333,6 +385,7 @@ func collectNodeLocalUsers(ctx context.Context) []NodeLocalUser {
 		users = append(users, rec.Username)
 	}
 	priv := collectPrivilegeMap(users)
+	logins := loadLastLogins(ctx)
 	out := make([]NodeLocalUser, 0, len(userRecords))
 	for _, rec := range userRecords {
 		username := rec.Username
@@ -345,12 +398,10 @@ func collectNodeLocalUsers(ctx context.Context) []NodeLocalUser {
 				v := formatRFC3339InBeijing(ts)
 				createdAt = &v
 			}
-			loginCtx, cancelLogin := context.WithTimeout(ctx, 1200*time.Millisecond)
-			if ts, ok := detectLastLoginAt(loginCtx, username); ok {
+			if ts, ok := logins.detect(ctx, username); ok {
 				v := formatRFC3339InBeijing(ts)
 				lastLoginAt = &v
 			}
-			cancelLogin()
 			duCtx, cancelDU := context.WithTimeout(ctx, 1200*time.Millisecond)
 			homeUsedGB = detectHomeUsedGB(duCtx, homeDir)
 			cancelDU()
@@ -563,18 +614,23 @@ func detectHomeCreatedAt(homeDir string) (time.Time, bool) {
 	if err != nil {
 		return time.Time{}, false
 	}
-	mod := info.ModTime()
-	// 使用 stat 的 birth time（若支持）优先，否则回退 mtime。
-	out, err := exec.Command("stat", "-c", "%W", homeDir).Output()
-	if err != nil {
-		return mod, true
+	// 使用 birth time（若支持）优先，否则回退 mtime。
+	if epoch, ok := fileBirthEpoch(homeDir); ok {
+		return time.Unix(epoch, 0), true
 	}
-	epochText := strings.TrimSpace(string(out))
-	epoch, err := strconv.ParseInt(epochText, 10, 64)
-	if err != nil || epoch <= 0 {
-		return mod, true
+	return info.ModTime(), true
+}
+
+// fileBirthEpoch 返回文件的创建时间（秒），口径与 `stat -c %W` 一致：不跟随符号链接，内核或文件系统不支持时 ok=false。
+func fileBirthEpoch(path string) (int64, bool) {
+	var st unix.Statx_t
+	if err := unix.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BTIME, &st); err != nil {
+		return 0, false
 	}
-	return time.Unix(epoch, 0), true
+	if st.Mask&unix.STATX_BTIME == 0 || st.Btime.Sec <= 0 {
+		return 0, false
+	}
+	return st.Btime.Sec, true
 }
 
 func detectHomeUsedGB(ctx context.Context, homeDir string) float64 {
@@ -600,37 +656,60 @@ func detectHomeUsedGB(ctx context.Context, homeDir string) float64 {
 	return bytes / 1024.0 / 1024.0 / 1024.0
 }
 
-func detectLastLoginAt(ctx context.Context, username string) (time.Time, bool) {
-	if ctx.Err() != nil {
-		return time.Time{}, false
-	}
-	// 优先使用 ISO 时间，规避本地化语言导致解析失败。
-	if out, err := exec.CommandContext(ctx, "lastlog", "-u", username, "--time-format", "iso").Output(); err == nil {
-		if t, ok := parseLastLoginOutput(string(out)); ok {
-			return t, true
+// lastLogins 是 lastlog 给出的各账号最近登录时间；从未登录或无法解析的账号不在其中。
+type lastLogins map[string]time.Time
+
+// loadLastLogins 一次读出全部账号的 lastlog 记录，取代逐账号执行 lastlog -u。
+func loadLastLogins(ctx context.Context) lastLogins {
+	logins := make(lastLogins)
+	for _, args := range [][]string{
+		{"--time-format", "iso"}, // 优先使用 ISO 时间，规避本地化语言导致解析失败；多数版本不支持该参数。
+		nil,                      // 老格式
+	} {
+		cmdCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		out, err := exec.CommandContext(cmdCtx, "lastlog", args...).Output()
+		cancel()
+		if err != nil {
+			continue
 		}
+		logins.merge(string(out))
 	}
-	// 回退老格式。
-	if out, err := exec.CommandContext(ctx, "lastlog", "-u", username).Output(); err == nil {
-		if t, ok := parseLastLoginOutput(string(out)); ok {
-			return t, true
-		}
-	}
-	// 最后尝试从 wtmp 获取最近一次登录。
-	if out, err := exec.CommandContext(ctx, "last", "-n", "1", "-F", username).Output(); err == nil {
-		if t, ok := parseLastCommandOutput(string(out)); ok {
-			return t, true
-		}
-	}
-	return time.Time{}, false
+	return logins
 }
 
-func parseLastLoginOutput(raw string) (time.Time, bool) {
+// merge 解析 lastlog 输出（首行为表头，每行首列为账号名），已有记录的账号保留先得到的结果。
+func (l lastLogins) merge(raw string) {
 	lines := strings.Split(strings.TrimSpace(raw), "\n")
-	if len(lines) < 2 {
+	for _, line := range lines[1:] {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		if _, ok := l[fields[0]]; ok {
+			continue
+		}
+		if t, ok := parseLastLoginLine(line); ok {
+			l[fields[0]] = t
+		}
+	}
+}
+
+// detect 返回账号最近一次登录时间；lastlog 没有记录时尝试从 wtmp 读取。
+func (l lastLogins) detect(ctx context.Context, username string) (time.Time, bool) {
+	if t, ok := l[username]; ok {
+		return t, true
+	}
+	cmdCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+	defer cancel()
+	out, err := exec.CommandContext(cmdCtx, "last", "-n", "1", "-F", username).Output()
+	if err != nil {
 		return time.Time{}, false
 	}
-	line := strings.TrimSpace(lines[1])
+	return parseLastCommandOutput(string(out))
+}
+
+func parseLastLoginLine(line string) (time.Time, bool) {
+	line = strings.TrimSpace(line)
 	if line == "" {
 		return time.Time{}, false
 	}
@@ -667,6 +746,14 @@ func parseLastCommandOutput(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+var flexibleTimePatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [+-]\d{4})`),
+	regexp.MustCompile(`(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})`),
+	regexp.MustCompile(`([A-Z][a-z]{2} [A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+[A-Z]{3}\s+\d{4})`),
+	regexp.MustCompile(`([A-Z][a-z]{2} [A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+[+-]\d{4}\s+\d{4})`),
+	regexp.MustCompile(`([A-Z][a-z]{2} [A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})`),
+}
+
 func parseFlexibleTime(s string) (time.Time, bool) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -674,15 +761,7 @@ func parseFlexibleTime(s string) (time.Time, bool) {
 	}
 
 	// 先直接从文本中提取常见时间片段，避免整行含有额外字段导致解析失败。
-	patterns := []string{
-		`(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [+-]\d{4})`,
-		`(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})`,
-		`([A-Z][a-z]{2} [A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+[A-Z]{3}\s+\d{4})`,
-		`([A-Z][a-z]{2} [A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+[+-]\d{4}\s+\d{4})`,
-		`([A-Z][a-z]{2} [A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})`,
-	}
-	for _, p := range patterns {
-		re := regexp.MustCompile(p)
+	for _, re := range flexibleTimePatterns {
 		if m := re.FindStringSubmatch(s); len(m) >= 2 {
 			if t, ok := parseTimeLayouts(m[1]); ok {
 				return t, true

@@ -569,8 +569,10 @@ function searchEntry(title: string, group: string, path: string, description: st
 const userSearchEntries = computed<FeatureSearchEntry[]>(() => [
   searchEntry(t("我的积分", "My Points"), t("我的中心", "My Center"), "/user/balance", t("查看通用、结转、专属积分、申请积分和变动记录", "Review points balances, request points, and view transaction history"), "积分余额 充值 结转 专属 申请积分 jf points balance"),
   searchEntry(t("我的节点", "My Nodes"), t("我的中心", "My Center"), "/user/nodes", t("查看已绑定节点的 GPU 实时状态、发布用卡声明与同节点约卡", "View live GPU status on your bound nodes, post usage notices, and coordinate with peers"), "节点 gpu 显卡 空闲 占卡 约卡 nodes"),
+  searchEntry(t("空卡提醒", "Free GPU Alerts"), t("我的节点", "My Nodes"), "/user/nodes", t("节点或 GPU 型号空出足够的卡时通知一次", "Get one notification when a node or GPU model has enough free GPUs"), "空卡 抢卡 空闲 订阅 提醒 gpu watch free alert kk"),
   searchEntry(t("我的用量", "My Usage"), t("我的中心", "My Center"), "/user/usage", t("查询个人 CPU、GPU 使用与积分消耗", "Review your CPU/GPU usage and points consumed"), "使用记录 进程 cpu gpu yl usage"),
   searchEntry(t("节点账号", "Node Accounts"), t("我的中心", "My Center"), "/user/accounts", t("查看节点账号、申请开通和解密密钥", "Review node accounts, request provisioning, and decrypt SSH keys"), "ssh 开通 密钥 解密 账号 jd key"),
+  searchEntry(t("SSH 公钥", "SSH Public Keys"), t("节点账号", "Node Accounts"), "/user/accounts?tab=keys", t("管理 SSH 公钥并同步到已绑定节点", "Manage SSH public keys and sync them to your bound nodes"), "ssh 公钥 同步 authorized_keys public key gy"),
   searchEntry(t("公告与用户准则", "Notices & Guidelines"), t("我的中心", "My Center"), "/user/notices", t("查看平台公告、维护信息和使用规范", "Read platform notices, maintenance updates, and usage guidelines"), "通知 公告 准则 notice guideline"),
   searchEntry(t("个人资料", "Profile"), t("账号安全", "Account Security"), "/user/profile", t("查看和修改个人身份资料", "Review and update your profile"), "姓名 邮箱 学号 导师 profile grzl"),
   searchEntry(t("修改密码", "Change Password"), t("账号安全", "Account Security"), "/user/change-password", t("修改当前登录密码", "Change your current password"), "密码 安全 password mm"),
@@ -593,6 +595,7 @@ const adminSearchEntries: FeatureSearchEntry[] = [
   searchEntry("GPU 可见与独享", "节点管理", "/admin/nodes", "配置用户可见 GPU 和节点独享规则", "显卡 可见 独占 exclusive visibility gpu"),
   searchEntry("节点安全事件", "节点管理", "/admin/nodes", "查看端口扫描、挖矿和可疑进程", "安全 恶意 扫描 挖矿 security aq"),
   searchEntry("进程审计", "资源与计费", "/admin/usage", "查询用户与节点进程使用记录", "进程 记录 usage audit csv jc"),
+  searchEntry("容量趋势", "进程审计", "/admin/usage?tab=capacity", "按天、型号与节点查看 GPU 利用率和容量并导出 CSV", "利用率 容量 趋势 空闲 capacity utilization trend rl"),
   searchEntry("积分管理", "资源与计费", "/admin/points", "查看余额并调整用户积分", "加分 扣分 余额 points jf"),
   searchEntry("积分月度规则", "积分管理", "/admin/points", "配置每月积分、结转和欠费上限", "博士 硕士 月初 结转 monthly rule"),
   searchEntry("积分特殊规则", "积分管理", "/admin/points", "配置单个用户的特殊积分规则", "special rule 特殊 用户 jf"),

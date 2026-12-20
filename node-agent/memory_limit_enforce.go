@@ -88,6 +88,7 @@ func collectTrackedUserMemorySnapshots(ctx context.Context, tracked map[string]f
 	if err != nil {
 		return nil, fmt.Errorf("获取进程列表失败：%w", err)
 	}
+	names := make(accountNames)
 	for _, proc := range procs {
 		select {
 		case <-ctx.Done():
@@ -98,11 +99,11 @@ func collectTrackedUserMemorySnapshots(ctx context.Context, tracked map[string]f
 		if pid <= 0 {
 			continue
 		}
-		username, err := proc.Username()
-		if err != nil {
+		uids, err := proc.UidsWithContext(ctx)
+		if err != nil || len(uids) == 0 {
 			continue
 		}
-		username = strings.TrimSpace(username)
+		username := strings.TrimSpace(names.lookup(uids[0]))
 		if username == "" {
 			continue
 		}

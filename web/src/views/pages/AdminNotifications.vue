@@ -453,7 +453,7 @@ function defaultEventPriority(key: string): NotificationPriority {
   const hit = availableEvents.value.find((e) => e.key === key);
   if (hit?.default_priority) return hit.default_priority;
   if (key === "node.alert" || key === "security.alert" || key === "user.announcement.published") return "low";
-  if (key === "disk.usage.alert" || key === "gpu.idle.escalated" || key === "user.gpu.idle_reminder" || key === "user.points.budget_alert") return "normal";
+  if (key === "disk.usage.alert" || key === "gpu.idle.escalated" || key === "user.gpu.idle_reminder" || key === "user.gpu.available" || key === "user.points.budget_alert") return "normal";
   if (key === "user.process.killed") return "critical";
   return "high";
 }
@@ -499,6 +499,7 @@ function eventLabel(key: string): string {
     "user.gpu_request.incoming": "收到约卡请求",
     "user.gpu_request.responded": "约卡已回复",
     "user.process.killed": "进程终止告警",
+    "user.gpu.available": "空卡提醒",
     "user.gpu.idle_reminder": "GPU 空转提醒",
     "user.announcement.published": "平台新公告",
   };

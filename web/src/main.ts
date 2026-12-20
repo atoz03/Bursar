@@ -1,6 +1,5 @@
 import { createApp } from "vue";
-import ElementPlus from "element-plus";
-import "element-plus/dist/index.css";
+import { installElementPlus } from "./lib/elementPlus";
 import "./styles/global.css";
 import "./styles/liquid-glass.css";
 import "./styles/mobile.css";
@@ -13,4 +12,4 @@ import { setupLiquidGlass } from "./lib/liquidGlass";
 setupDeviceDetection();
 setupLiquidGlass();
 setupMathSupport();
-createApp(App).use(router).use(ElementPlus).mount("#app");
+createApp(App).use(router).use(installElementPlus).mount("#app");

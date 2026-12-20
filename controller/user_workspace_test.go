@@ -594,6 +594,8 @@ func wsTestRouter(s *Server) *gin.Engine {
 	user := api.Group("/user")
 	user.Use(auth)
 	s.registerUserWorkspaceRoutes(user)
+	s.registerGPUWatchRoutes(user)
+	s.registerUserSSHKeyRoutes(user)
 	admin := api.Group("/admin")
 	admin.Use(auth)
 	s.registerAdminPointsRequestRoutes(admin)
@@ -2300,6 +2302,13 @@ func TestUserWorkspaceRoutesOnRealRouter(t *testing.T) {
 		{http.MethodPost, "/api/user/nodes/n1/gpu-requests"},
 		{http.MethodGet, "/api/user/points-requests"},
 		{http.MethodPost, "/api/user/points-requests"},
+		{http.MethodGet, "/api/user/gpu-watches"},
+		{http.MethodPost, "/api/user/gpu-watches"},
+		{http.MethodDelete, "/api/user/gpu-watches/1"},
+		{http.MethodGet, "/api/user/ssh-keys"},
+		{http.MethodPost, "/api/user/ssh-keys"},
+		{http.MethodPost, "/api/user/ssh-keys/sync"},
+		{http.MethodDelete, "/api/user/ssh-keys/1"},
 		{http.MethodGet, "/api/admin/points-requests"},
 		{http.MethodPost, "/api/admin/points-requests/1/approve"},
 		{http.MethodPost, "/api/admin/points-requests/1/reject"},

@@ -13,6 +13,10 @@
     "strict": true,
     "types": ["vite/client"]
   },
+  "vueCompilerOptions": {
+    "checkUnknownComponents": true,
+    "checkUnknownDirectives": true
+  },
   "include": ["src/**/*.ts", "src/**/*.vue", "src/env.d.ts"]
 }
 

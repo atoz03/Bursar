@@ -8,7 +8,6 @@ import (
 	"math"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -393,37 +392,12 @@ LIMIT $1`, limit)
 }
 
 func (s *Server) handleAdminNodeMonitor(c *gin.Context) {
-	limit := 200
-	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
-		if parsed, err := strconv.Atoi(raw); err == nil {
-			limit = parsed
-		}
-	}
-	nodes, err := s.store.ListNodes(c.Request.Context(), limit)
+	nodes, err := s.nodesVisibleToRequest(c, parseNodeListLimit(c.Query("limit")))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	if getAuthRole(c) == "power_user" {
-		username := strings.TrimSpace(c.GetString("auth_user"))
-		visible, err := s.store.ListVisibleNodeIDsForPowerUser(c.Request.Context(), username)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-		visibleSet := make(map[string]struct{}, len(visible))
-		for _, id := range visible {
-			visibleSet[strings.TrimSpace(id)] = struct{}{}
-		}
-		filtered := make([]NodeStatus, 0, len(nodes))
-		for _, node := range nodes {
-			if _, ok := visibleSet[strings.TrimSpace(node.NodeID)]; ok {
-				filtered = append(filtered, node)
-			}
-		}
-		nodes = filtered
-	}
-	monitorRows, err := s.store.ListNodeMonitorStatuses(c.Request.Context(), limit)
+	monitorRows, err := s.sharedNodeMonitors(c.Request.Context())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

@@ -162,13 +162,14 @@ type GPUExclusiveAssignment struct {
 type Action struct {
 	ActionID                int64                    `json:"action_id,omitempty"`    // 持久化动作 ID；节点执行后必须回执
 	ActionToken             string                   `json:"action_token,omitempty"` // 单次投递令牌；防止过期回执误完成新任务
-	Type                    string                   `json:"type"`                   // notify, block_user, unblock_user, kill_process, kick_ssh_all, kick_ssh_user, kill_all_processes, force_sync, create_local_account, set_cpu_quota, set_memory_limit, set_disk_quota, set_gpu_exclusive, set_gpu_visibility
+	Type                    string                   `json:"type"`                   // notify, block_user, unblock_user, kill_process, kick_ssh_all, kick_ssh_user, kill_all_processes, force_sync, create_local_account, sync_ssh_keys, set_cpu_quota, set_memory_limit, set_disk_quota, set_gpu_exclusive, set_gpu_visibility
 	Username                string                   `json:"username"`
 	PIDs                    []int32                  `json:"pids,omitempty"`
 	Reason                  string                   `json:"reason,omitempty"`
 	Message                 string                   `json:"message,omitempty"`
 	DelaySeconds            int                      `json:"delay_seconds,omitempty"`             // >0 时节点侧先等待再执行该动作
 	PublicKey               string                   `json:"public_key,omitempty"`                // create_local_account 使用（ssh-ed25519 公钥）
+	SSHPublicKeys           []string                 `json:"ssh_public_keys,omitzero"`            // sync_ssh_keys 使用：用户的全部托管公钥（“类型 base64”）；空列表表示清空，nil 表示未提供
 	SharedWorkspaceUsername string                   `json:"shared_workspace_username,omitempty"` // create_local_account 使用（同步创建 /shared 工作目录）
 	TargetUID               int                      `json:"target_uid,omitempty"`                // create_local_account 使用（为空时不调整 uid）
 	TargetPrimaryGID        int                      `json:"target_primary_gid,omitempty"`        // create_local_account 使用（为空时不调整主组 gid）

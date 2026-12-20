@@ -1,13 +1,33 @@
 <template>
   <div class="audit-page">
-    <header class="page-bar">
-      <h1>进程审计</h1>
-      <div class="bar-actions">
-        <el-button plain @click="openDataTools"><el-icon><Tools /></el-icon>数据工具</el-button>
-        <el-button type="primary" :loading="loading" @click="reload"><el-icon><Refresh /></el-icon>刷新</el-button>
+    <section class="ops-page-hero">
+      <div class="ops-hero-copy">
+        <div class="ops-title-row">
+          <span class="ops-hero-icon"><el-icon><Cpu /></el-icon></span>
+          <h1>进程审计</h1>
+        </div>
       </div>
-    </header>
+      <GlassTabs v-model="activeTab" class="ops-hero-tabs" :items="workspaceTabs" aria-label="进程审计工作区" />
+      <div class="ops-hero-actions">
+        <template v-if="activeTab === 'records'">
+          <el-button plain @click="openDataTools">
+            <el-icon><Tools /></el-icon>
+            数据工具
+          </el-button>
+          <el-button type="primary" :loading="loading" @click="reload">
+            <el-icon><Refresh /></el-icon>
+            刷新
+          </el-button>
+        </template>
+        <el-button v-else type="primary" :loading="Boolean(capacityPanel?.loading)" @click="capacityPanel?.load()">
+          <el-icon><Refresh /></el-icon>
+          刷新
+        </el-button>
+      </div>
+    </section>
 
+    <CapacityTrendPanel v-if="activeTab === 'capacity'" ref="capacityPanel" />
+    <template v-else>
     <el-alert v-if="error" :title="error" type="error" show-icon @close="error = ''" />
 
     <div class="filter-bar">
@@ -144,6 +164,8 @@
       </div>
     </div>
 
+    </template>
+
     <el-drawer v-model="dataToolsVisible" title="数据工具" size="min(680px, 94vw)" destroy-on-close append-to-body>
       <div class="data-tools" v-loading="retentionLoading">
         <div class="tool-block">
@@ -187,19 +209,33 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { Delete, Download, Monitor, Refresh, Search, Tools, User } from "@element-plus/icons-vue";
+import { Cpu, Delete, Download, Monitor, Refresh, Search, Tools, User } from "@element-plus/icons-vue";
 import { ApiClient, type ProcessAuditCase, type ProcessKillRecord, type UsageRecord, type UsageRetentionStatus } from "../../lib/api";
 import { settingsState } from "../../lib/settingsStore";
 import { authState } from "../../lib/authStore";
+import GlassTabs, { type GlassTabItem } from "../../components/GlassTabs.vue";
 import PlatformUserDetailDialog from "../../components/PlatformUserDetailDialog.vue";
 import { formatServerDate, formatServerDateTime, getServerTodayDateText, shiftServerDateText } from "../../lib/time";
+import CapacityTrendPanel from "./usage/CapacityTrendPanel.vue";
 
 type AuditCaseRow = ProcessAuditCase & { case_key: string; kill_count: number };
 type CaseDetail = { loading: boolean; records: UsageRecord[]; kills: ProcessKillRecord[] };
 
+type WorkspaceTab = "records" | "capacity";
+
 const PENDING_DETAIL: CaseDetail = { loading: true, records: [], kills: [] };
+
+const route = useRoute();
+const router = useRouter();
+const workspaceTabs: GlassTabItem<WorkspaceTab>[] = [
+  { key: "records", label: "进程记录" },
+  { key: "capacity", label: "容量趋势" },
+];
+const activeTab = ref<WorkspaceTab>(tabFromQuery(route.query.tab));
+const capacityPanel = ref<InstanceType<typeof CapacityTrendPanel> | null>(null);
 
 const loading = ref(false);
 const exporting = ref(false);
@@ -252,6 +288,10 @@ const sortedCases = computed(() => {
   });
 });
 const pagedCases = computed(() => sortedCases.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value));
+
+function tabFromQuery(value: unknown): WorkspaceTab {
+  return String(value || "") === "capacity" ? "capacity" : "records";
+}
 
 function client() { return new ApiClient(settingsState.baseUrl, { csrfToken: authState.csrfToken }); }
 function fmt1(value: unknown): string { return Number(value || 0).toFixed(1); }
@@ -522,16 +562,34 @@ async function addUnregisteredToBlacklist(row: AuditCaseRow) {
   } catch (e: any) { error.value = e?.message ?? String(e); } finally { blacklistingKey.value = ""; }
 }
 
-reload();
-loadAccountOptions();
+// The process list is loaded when its tab is first shown, not when only the capacity tab is open.
+let recordsRequested = false;
+function ensureRecords() {
+  if (recordsRequested || activeTab.value !== "records") return;
+  recordsRequested = true;
+  void reload();
+  void loadAccountOptions();
+}
+ensureRecords();
+
+watch(activeTab, (tab) => {
+  ensureRecords();
+  if (tabFromQuery(route.query.tab) === tab) return;
+  const query = { ...route.query };
+  if (tab === "records") delete query.tab;
+  else query.tab = tab;
+  void router.replace({ query });
+});
+watch(
+  () => route.query.tab,
+  (value) => {
+    activeTab.value = tabFromQuery(value);
+  },
+);
 </script>
 
 <style scoped>
 .audit-page { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-
-.page-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.page-bar h1 { margin: 0; color: var(--text-primary); font-size: 22px; letter-spacing: -.02em; }
-.bar-actions { display: flex; gap: 8px; }
 
 .filter-bar,
 .table-card { border: 1px solid var(--border-light); border-radius: var(--radius-lg); background: var(--bg-card); }

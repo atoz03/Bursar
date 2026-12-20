@@ -99,6 +99,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   "usage.retention_set": "修改用量保留天数",
   "usage.delete_range": "删除用量记录",
   "usage.export_csv": "导出用量记录",
+  "usage.capacity_trend_export_csv": "导出容量趋势",
   "billing.monthly_report_export_csv": "导出月度账单",
   "audit.export_csv": "导出审计日志",
 };
