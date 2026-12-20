@@ -66,23 +66,149 @@ func (a *NodeAgent) getGPUUsageMap(ctx context.Context) (map[int32][]GPUUsage, e
 }
 
 func (a *NodeAgent) getGPUDeviceStatuses(ctx context.Context) ([]GPUDeviceStatus, error) {
-	lines, err := a.runNvidiaSMI(ctx,
+	lines, err := a.runNvidiaSMIOutput(ctx,
 		"--query-gpu=index,uuid,name,pci.bus_id,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit",
 		"--format=csv,noheader,nounits",
 	)
+	if err != nil && errors.Is(err, errNoNvidiaSMI) {
+		return []GPUDeviceStatus{}, nil
+	}
+	out := parseGPUDeviceStatusLines(lines)
 	if err != nil {
-		if errors.Is(err, errNoNvidiaSMI) {
-			return []GPUDeviceStatus{}, nil
+		// 掉卡时 nvidia-smi 对坏卡报 "Unable to determine the device handle" 并以非零码退出，
+		// 其余卡的行仍然完整：按能解析的卡上报，控制器据此得到“实际/应有”卡数。
+		if len(out) > 0 {
+			return out, nil
 		}
 		return nil, err
 	}
+	return out, nil
+}
+
+func parseGPUDeviceStatusLines(lines []string) []GPUDeviceStatus {
 	out := make([]GPUDeviceStatus, 0, len(lines))
+	seen := make(map[int32]struct{}, len(lines))
 	for _, line := range lines {
-		if item, ok := parseGPUDeviceStatusLine(line); ok {
-			out = append(out, item)
+		item, ok := parseGPUDeviceStatusLine(line)
+		if !ok {
+			continue
+		}
+		if _, dup := seen[item.Index]; dup {
+			continue
+		}
+		seen[item.Index] = struct{}{}
+		out = append(out, item)
+	}
+	return out
+}
+
+// gpuHealthFields 是逐卡硬件健康字段（ECC 未纠正错误、PCIe 链路代数与宽度）。
+type gpuHealthFields struct {
+	ECCUncorrected   int64
+	PCIeLinkGen      int
+	PCIeLinkGenMax   int
+	PCIeLinkWidth    int
+	PCIeLinkWidthMax int
+}
+
+const (
+	gpuHealthQuery        = "--query-gpu=index,ecc.errors.uncorrected.volatile.total,pcie.link.gen.current,pcie.link.gen.max,pcie.link.width.current,pcie.link.width.max"
+	gpuHealthRetryBackoff = 30 * time.Minute
+)
+
+// getGPUHealthCached 用独立的 nvidia-smi 查询读取硬件健康字段，与主查询分开：旧驱动不认识某个字段时
+// 整条查询失败，只会让健康字段缺省，不影响利用率/显存等实时指标。失败后 30 分钟内不再重试。
+func (a *NodeAgent) getGPUHealthCached(ctx context.Context) map[int32]gpuHealthFields {
+	now := time.Now()
+	a.cacheMu.Lock()
+	ttl := a.healthRefreshInterval
+	if ttl <= 0 {
+		ttl = defaultHealthRefreshInterval
+	}
+	if now.Before(a.gpuHealthRetryAfter) {
+		a.cacheMu.Unlock()
+		return nil
+	}
+	if a.gpuHealthCache != nil && now.Sub(a.gpuHealthCachedAt) < ttl {
+		cached := make(map[int32]gpuHealthFields, len(a.gpuHealthCache))
+		for k, v := range a.gpuHealthCache {
+			cached[k] = v
+		}
+		a.cacheMu.Unlock()
+		return cached
+	}
+	a.cacheMu.Unlock()
+
+	lines, err := a.runNvidiaSMIOutput(ctx, gpuHealthQuery, "--format=csv,noheader,nounits")
+	parsed := make(map[int32]gpuHealthFields, len(lines))
+	for _, line := range lines {
+		if idx, fields, ok := parseGPUHealthLine(line); ok {
+			parsed[idx] = fields
 		}
 	}
-	return out, nil
+	a.cacheMu.Lock()
+	defer a.cacheMu.Unlock()
+	if err != nil && len(parsed) == 0 {
+		if !errors.Is(err, errNoNvidiaSMI) {
+			a.logger.Printf("GPU 硬件健康字段查询失败，%s 后重试（实时指标不受影响）：%v", gpuHealthRetryBackoff, err)
+		}
+		a.gpuHealthRetryAfter = now.Add(gpuHealthRetryBackoff)
+		a.gpuHealthCache = nil
+		return nil
+	}
+	a.gpuHealthCache = parsed
+	a.gpuHealthCachedAt = now
+	out := make(map[int32]gpuHealthFields, len(parsed))
+	for k, v := range parsed {
+		out[k] = v
+	}
+	return out
+}
+
+// parseGPUHealthLine 解析 "index, ecc, gen, gen_max, width, width_max"；[N/A]、[Not Supported] 记为 0。
+func parseGPUHealthLine(line string) (int32, gpuHealthFields, bool) {
+	parts := splitCSVLine(strings.TrimSpace(line))
+	if len(parts) < 6 {
+		return 0, gpuHealthFields{}, false
+	}
+	idx, err := parseInt32(parts[0])
+	if err != nil || idx < 0 {
+		return 0, gpuHealthFields{}, false
+	}
+	return idx, gpuHealthFields{
+		ECCUncorrected:   parseNvidiaInt(parts[1]),
+		PCIeLinkGen:      int(parseNvidiaInt(parts[2])),
+		PCIeLinkGenMax:   int(parseNvidiaInt(parts[3])),
+		PCIeLinkWidth:    int(parseNvidiaInt(parts[4])),
+		PCIeLinkWidthMax: int(parseNvidiaInt(parts[5])),
+	}, true
+}
+
+func parseNvidiaInt(raw string) int64 {
+	v, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || v < 0 {
+		return 0
+	}
+	return v
+}
+
+// applyGPUHealth 把硬件健康字段合并进逐卡状态；查询不可用时原样返回。
+func applyGPUHealth(devices []GPUDeviceStatus, health map[int32]gpuHealthFields) []GPUDeviceStatus {
+	if len(devices) == 0 || len(health) == 0 {
+		return devices
+	}
+	for i := range devices {
+		h, ok := health[devices[i].Index]
+		if !ok {
+			continue
+		}
+		devices[i].ECCUncorrected = h.ECCUncorrected
+		devices[i].PCIeLinkGen = h.PCIeLinkGen
+		devices[i].PCIeLinkGenMax = h.PCIeLinkGenMax
+		devices[i].PCIeLinkWidth = h.PCIeLinkWidth
+		devices[i].PCIeLinkWidthMax = h.PCIeLinkWidthMax
+	}
+	return devices
 }
 
 func parseGPUDeviceStatusLine(line string) (GPUDeviceStatus, bool) {
@@ -232,31 +358,42 @@ func (a *NodeAgent) getGPUInventory(ctx context.Context) (string, int, error) {
 }
 
 func (a *NodeAgent) runNvidiaSMI(ctx context.Context, args ...string) ([]string, error) {
+	lines, err := a.runNvidiaSMIOutput(ctx, args...)
+	if err != nil {
+		return nil, err
+	}
+	return lines, nil
+}
+
+// runNvidiaSMIOutput 与 runNvidiaSMI 相同，但 nvidia-smi 以非零码退出时仍返回已输出的行，
+// 由调用方决定能否使用部分结果。
+func (a *NodeAgent) runNvidiaSMIOutput(ctx context.Context, args ...string) ([]string, error) {
 	smiCtx := ctx
 	var cancel context.CancelFunc
 	if a.gpuCommandTimeout > 0 {
 		smiCtx, cancel = context.WithTimeout(ctx, a.gpuCommandTimeout)
 		defer cancel()
 	}
+	return runCommandLines(smiCtx, "nvidia-smi", args...)
+}
 
-	cmd := exec.CommandContext(smiCtx, "nvidia-smi", args...)
+func runCommandLines(ctx context.Context, name string, args ...string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	b, err := cmd.Output()
+	var lines []string
+	if text := strings.TrimSpace(string(b)); text != "" {
+		lines = strings.Split(text, "\n")
+	}
 	if err != nil {
 		// Linux 上找不到命令一般是 *exec.Error
 		var ee *exec.Error
 		if errors.As(err, &ee) {
 			return nil, errNoNvidiaSMI
 		}
-		return nil, fmt.Errorf("nvidia-smi 执行失败：%w（stderr=%s）", err, strings.TrimSpace(stderr.String()))
+		return lines, fmt.Errorf("%s 执行失败：%w（stderr=%s）", name, err, strings.TrimSpace(stderr.String()))
 	}
-
-	text := strings.TrimSpace(string(b))
-	if text == "" {
-		return nil, nil
-	}
-	lines := strings.Split(text, "\n")
 	return lines, nil
 }
 

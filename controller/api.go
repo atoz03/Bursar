@@ -66,6 +66,16 @@ type Server struct {
 	// userWorkspaceClock 为空时使用 time.Now；单元测试可注入内存实现与固定时钟。
 	userWorkspaceStore userWorkspaceBackend
 	userWorkspaceClock func() time.Time
+
+	// 集群健康与资源治理（cluster_governance.go、gpu_idle_watch.go）：governanceStore 为空时使用 store，
+	// governanceClock 为空时使用 time.Now，governanceNotify 为空时走 notifyAdminsAsync；单元测试可注入。
+	// 三个评估器的零值即可用，状态只在内存里。
+	governanceStore  clusterGovernanceBackend
+	governanceClock  func() time.Time
+	governanceNotify func(AdminNotificationEvent)
+	gpuHWAlerts      gpuHardwareAlertEvaluator
+	diskUsageAlerts  diskUsageAlertEvaluator
+	gpuIdle          gpuIdleTracker
 }
 
 type securitySignalState struct {
@@ -1372,6 +1382,8 @@ func (s *Server) RouterWeb() *gin.Engine {
 	admin.Use(s.authAdmin())
 	admin.GET("/setup", s.requireSuperAdmin(), s.handleAdminSetupGet)
 	admin.POST("/setup", s.requireSuperAdmin(), s.handleAdminSetupSave)
+	// 全集群巡检、存储总览与 GPU 空转（见 cluster_governance.go、gpu_idle_watch.go），仅超级管理员。
+	s.registerClusterGovernanceRoutes(admin)
 	admin.POST("/bootstrap", s.requireSuperAdmin(), s.handleAdminBootstrap)
 	admin.GET("/users", s.requirePlatformUsersPermission(), s.handleAdminUsers)
 	admin.GET("/users/details", s.requirePlatformUsersPermission(), s.handleAdminUserDetails)
@@ -10960,6 +10972,7 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 
 	var actions []Action
 	duplicate := false
+	gpuExpected := 0
 
 	err := s.store.WithTx(ctx, func(tx *sql.Tx) error {
 		inserted, err := s.store.TryInsertReportTx(ctx, tx, data.ReportID, data.NodeID, reportTS, intervalSeconds)
@@ -11693,9 +11706,11 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 		); err != nil {
 			return err
 		}
-		if err := s.store.UpsertNodeMonitorStatusTx(ctx, tx, data, reportTS); err != nil {
+		expected, err := s.store.UpsertNodeMonitorStatusTx(ctx, tx, data, reportTS)
+		if err != nil {
 			return err
 		}
+		gpuExpected = expected
 		previousLocalUsers, err := s.store.ListNodeLocalUsernamesByNodeTx(ctx, tx, data.NodeID, 100000)
 		if err != nil {
 			return err
@@ -11767,6 +11782,8 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 		s.metr.observeReport(now, true, 0, pending)
 		return pending, nil
 	}
+	// 掉卡/ECC/过热、磁盘容量与 GPU 空转只看实时上报的当前状态，且只在本次上报首次入库时评估一次。
+	s.observeClusterGovernance(data, gpuExpected, now)
 	actions = append(actions, s.popNodeActions(data.NodeID)...)
 	s.metr.observeReport(now, false, usageRecords, actions)
 	return actions, nil

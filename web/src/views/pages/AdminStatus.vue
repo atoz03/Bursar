@@ -7,147 +7,164 @@
           <h1>{{ t("集群总览", "Cluster Overview") }}</h1>
         </div>
       </div>
+      <GlassTabs v-model="activeTab" class="ops-hero-tabs" :items="workspaceTabs" :aria-label="t('集群总览工作区', 'Cluster overview workspaces')" />
       <div class="ops-hero-actions">
         <span class="live-badge"><i />{{ t("实时", "LIVE") }}</span>
         <span class="ops-sync-meta">{{ t(`${AUTO_REFRESH_SECONDS} 秒自动刷新 · ${lastRefreshText}`, `Auto-refreshes every ${AUTO_REFRESH_SECONDS}s · ${lastRefreshText}`) }}</span>
-        <el-button :loading="loading" type="primary" @click="loadMonitor">
+        <el-button :loading="activeLoading" type="primary" @click="refreshActive">
           <el-icon><Refresh /></el-icon>
           {{ t("立即刷新", "Refresh now") }}
         </el-button>
       </div>
     </section>
 
-    <el-alert v-if="error" class="monitor-error" type="error" show-icon :closable="false" :title="error" />
-
-    <section class="ops-metric-grid monitor-summary-grid">
-      <article class="ops-metric-card ops-tone-green">
-        <span>{{ t("在线节点", "Online nodes") }}</span>
-        <strong>{{ onlineCount }}<small>/ {{ nodes.length }}</small></strong>
-      </article>
-      <article class="ops-metric-card ops-tone-violet">
-        <span>{{ t("活跃 GPU", "Active GPUs") }}</span>
-        <strong>{{ busyGPUCount }}<small>/ {{ totalGPUCount }}</small></strong>
-      </article>
-      <article class="ops-metric-card ops-tone-blue">
-        <span>{{ t("平均 CPU", "Average CPU") }}</span>
-        <strong>{{ averageCPUText }}</strong>
-      </article>
-      <article class="ops-metric-card ops-tone-amber">
-        <span>{{ t("需关注", "Needs attention") }}</span>
-        <strong>{{ warningCount }}<small>{{ t(" 台", " nodes") }}</small></strong>
-      </article>
-    </section>
-
-    <section class="monitor-toolbar">
-      <GlassTabs v-model="activeFilter" :items="filterOptions" :aria-label="t('节点状态筛选', 'Filter node status')" />
-      <el-input v-model="keyword" class="node-search" clearable :placeholder="t('搜索节点、CPU 或 GPU 型号', 'Search node, CPU, or GPU model')">
-        <template #prefix><el-icon><Search /></el-icon></template>
-      </el-input>
-    </section>
-
-    <div v-if="loading && nodes.length === 0" class="skeleton-grid">
-      <el-skeleton v-for="i in 6" :key="i" animated class="node-skeleton" :rows="8" />
+    <ClusterDoctorPanel v-if="activeTab === 'doctor'" ref="doctorPanel" class="workspace-panel" />
+    <div v-else-if="activeTab === 'storage'" class="workspace-panel">
+      <StorageOverviewPanel ref="storagePanel" />
     </div>
+    <IdleGPUPanel v-else-if="activeTab === 'idle'" ref="idlePanel" class="workspace-panel" />
 
-    <section v-else-if="filteredNodes.length" class="node-grid">
-      <article
-        v-for="node in filteredNodes"
-        :key="node.node_id"
-        class="node-card"
-        :class="`state-${nodeState(node)}`"
-      >
-        <header class="node-head">
-          <div class="node-identity">
-            <span class="status-dot" />
-            <div>
-              <h2>{{ node.node_id }}</h2>
-              <span>{{ compactModel(node.gpu_model || node.cpu_model || t("硬件信息待上报", "Hardware data pending")) }}</span>
-            </div>
-          </div>
-          <div class="node-head-tags">
-            <span class="state-chip">{{ nodeStateText(node) }}</span>
-            <span class="heartbeat-chip">{{ heartbeatText(node) }}</span>
-          </div>
-        </header>
+    <template v-else>
+      <el-alert v-if="error" class="monitor-error" type="error" show-icon :closable="false" :title="error" />
 
-        <div v-if="hasWarning(node)" class="node-inline-alerts">
-          <span v-for="reason in warningReasons(node).slice(0, 2)" :key="reason" :title="reason">{{ reason }}</span>
-        </div>
+      <section class="ops-metric-grid monitor-summary-grid">
+        <article class="ops-metric-card ops-tone-green">
+          <span>{{ t("在线节点", "Online nodes") }}</span>
+          <strong>{{ onlineCount }}<small>/ {{ nodes.length }}</small></strong>
+        </article>
+        <article class="ops-metric-card ops-tone-violet">
+          <span>{{ t("活跃 GPU", "Active GPUs") }}</span>
+          <strong>{{ busyGPUCount }}<small>/ {{ totalGPUCount }}</small></strong>
+        </article>
+        <article class="ops-metric-card ops-tone-blue">
+          <span>{{ t("平均 CPU", "Average CPU") }}</span>
+          <strong>{{ averageCPUText }}</strong>
+        </article>
+        <article class="ops-metric-card ops-tone-amber">
+          <span>{{ t("需关注", "Needs attention") }}</span>
+          <strong>{{ warningCount }}<small>{{ t(" 台", " nodes") }}</small></strong>
+        </article>
+      </section>
 
-        <div class="primary-metrics">
-          <div class="metric-panel cpu-panel">
-            <div class="metric-title"><span>CPU</span><strong>{{ metricPercent(node.host_cpu_percent, node.monitor_metrics_available) }}</strong></div>
-            <div class="progress-track"><span :class="barTone(node.host_cpu_percent)" :style="barWidth(node.host_cpu_percent)" /></div>
-            <div class="metric-foot">
-              <span>{{ node.cpu_count || "-" }} {{ t("核", "cores") }}</span>
-              <span>{{ t("负载", "Load") }} {{ loadText(node) }}</span>
-            </div>
-          </div>
-          <div class="metric-panel memory-panel">
-            <div class="metric-title"><span>{{ t("内存", "Memory") }}</span><strong>{{ metricPercent(memoryPercent(node), node.monitor_metrics_available) }}</strong></div>
-            <div class="progress-track"><span :class="barTone(memoryPercent(node))" :style="barWidth(memoryPercent(node))" /></div>
-            <div class="metric-foot">
-              <span>{{ memoryUsageText(node) }}</span>
-            </div>
-          </div>
-        </div>
+      <section class="monitor-toolbar">
+        <GlassTabs v-model="activeFilter" :items="filterOptions" :aria-label="t('节点状态筛选', 'Filter node status')" />
+        <el-input v-model="keyword" class="node-search" clearable :placeholder="t('搜索节点、CPU 或 GPU 型号', 'Search node, CPU, or GPU model')">
+          <template #prefix><el-icon><Search /></el-icon></template>
+        </el-input>
+      </section>
 
-        <div class="gpu-section">
-          <div class="section-label">
-            <span>GPU <em>{{ compactModel(node.gpu_model || "") }}</em></span>
-            <small><b>{{ gpuBusyOnNode(node) }}</b>/{{ node.gpu_count || displayGPUs(node).length }} {{ t("活跃", "active") }}</small>
-          </div>
-          <div v-if="displayGPUs(node).length" class="gpu-grid">
-            <div
-              v-for="gpu in displayGPUs(node)"
-              :key="`${node.node_id}-${gpu.index}`"
-              class="gpu-tile"
-              :class="gpuState(gpu)"
-            >
-              <div class="gpu-head">
-                <strong :title="gpu.name || node.gpu_model">GPU {{ gpu.index }}</strong>
-                <span>{{ gpu.pending ? t("待上报", "Pending") : gpuStateText(gpu) }}</span>
-              </div>
-              <div class="gpu-values">
-                <span><i>{{ t("核心", "Core") }}</i><b>{{ gpu.pending ? "--" : `${round(gpu.utilization_percent)}%` }}</b></span>
-                <span><i>{{ t("显存", "Memory") }}</i><b>{{ gpu.pending ? "--" : `${round(gpuMemoryPercent(gpu))}%` }}</b></span>
-              </div>
-              <div class="gpu-bars">
-                <div class="mini-track"><i :class="barTone(gpu.utilization_percent)" :style="barWidth(gpu.utilization_percent)" /></div>
-                <div class="mini-track"><i :class="barTone(gpuMemoryPercent(gpu))" :style="barWidth(gpuMemoryPercent(gpu))" /></div>
-              </div>
-              <div class="gpu-meta">
-                <span>{{ gpu.pending ? t("等待新 Agent", "Waiting for agent") : `${formatMemory(gpu.memory_used_mb)} / ${formatMemory(gpu.memory_total_mb)}` }}</span>
-                <span v-if="!gpu.pending">{{ temperatureText(gpu) }} · {{ gpu.compute_processes || 0 }} {{ t("进程", "processes") }}</span>
+      <div v-if="loading && nodes.length === 0" class="skeleton-grid">
+        <el-skeleton v-for="i in 6" :key="i" animated class="node-skeleton" :rows="8" />
+      </div>
+
+      <section v-else-if="filteredNodes.length" class="node-grid">
+        <article
+          v-for="node in filteredNodes"
+          :key="node.node_id"
+          class="node-card"
+          :class="`state-${nodeState(node)}`"
+        >
+          <header class="node-head">
+            <div class="node-identity">
+              <span class="status-dot" />
+              <div>
+                <h2>{{ node.node_id }}</h2>
+                <span>{{ compactModel(node.gpu_model || node.cpu_model || t("硬件信息待上报", "Hardware data pending")) }}</span>
               </div>
             </div>
+            <div class="node-head-tags">
+              <span class="state-chip">{{ nodeStateText(node) }}</span>
+              <span class="heartbeat-chip">{{ heartbeatText(node) }}</span>
+            </div>
+          </header>
+
+          <div v-if="hasWarning(node)" class="node-inline-alerts">
+            <span v-for="reason in warningReasons(node).slice(0, 2)" :key="reason" :title="reason">{{ reason }}</span>
           </div>
-          <div v-else class="no-gpu">{{ t("GPU 数据不可用或未配置", "GPU data unavailable or not configured") }}</div>
-        </div>
 
-        <footer class="node-footer">
-          <span><i>{{ t("硬盘", "Disk") }}</i>{{ diskText(node) }}</span>
-          <span><i>SSH</i>{{ node.ssh_active_count || 0 }}</span>
-          <span><i>{{ t("运行", "Uptime") }}</i>{{ uptimeText(node.host_uptime_seconds).replace(t("运行 ", "Uptime "), "") }}</span>
-          <span class="heartbeat"><i>{{ t("负载", "Load") }}</i>{{ Number(node.host_load_1 || 0).toFixed(2) }}</span>
-        </footer>
-      </article>
-    </section>
+          <div class="primary-metrics">
+            <div class="metric-panel cpu-panel">
+              <div class="metric-title"><span>CPU</span><strong>{{ metricPercent(node.host_cpu_percent, node.monitor_metrics_available) }}</strong></div>
+              <div class="progress-track"><span :class="barTone(node.host_cpu_percent)" :style="barWidth(node.host_cpu_percent)" /></div>
+              <div class="metric-foot">
+                <span>{{ node.cpu_count || "-" }} {{ t("核", "cores") }}</span>
+                <span>{{ t("负载", "Load") }} {{ loadText(node) }}</span>
+              </div>
+            </div>
+            <div class="metric-panel memory-panel">
+              <div class="metric-title"><span>{{ t("内存", "Memory") }}</span><strong>{{ metricPercent(memoryPercent(node), node.monitor_metrics_available) }}</strong></div>
+              <div class="progress-track"><span :class="barTone(memoryPercent(node))" :style="barWidth(memoryPercent(node))" /></div>
+              <div class="metric-foot">
+                <span>{{ memoryUsageText(node) }}</span>
+              </div>
+            </div>
+          </div>
 
-    <el-empty v-else :description="t('没有符合筛选条件的节点', 'No nodes match the current filters')" />
+          <div class="gpu-section">
+            <div class="section-label">
+              <span>GPU <em>{{ compactModel(node.gpu_model || "") }}</em></span>
+              <small><b>{{ gpuBusyOnNode(node) }}</b>/{{ node.gpu_count || displayGPUs(node).length }} {{ t("活跃", "active") }}</small>
+            </div>
+            <div v-if="displayGPUs(node).length" class="gpu-grid">
+              <div
+                v-for="gpu in displayGPUs(node)"
+                :key="`${node.node_id}-${gpu.index}`"
+                class="gpu-tile"
+                :class="gpuState(gpu)"
+              >
+                <div class="gpu-head">
+                  <strong :title="gpu.name || node.gpu_model">GPU {{ gpu.index }}</strong>
+                  <span>{{ gpu.pending ? t("待上报", "Pending") : gpuStateText(gpu) }}</span>
+                </div>
+                <div class="gpu-values">
+                  <span><i>{{ t("核心", "Core") }}</i><b>{{ gpu.pending ? "--" : `${round(gpu.utilization_percent)}%` }}</b></span>
+                  <span><i>{{ t("显存", "Memory") }}</i><b>{{ gpu.pending ? "--" : `${round(gpuMemoryPercent(gpu))}%` }}</b></span>
+                </div>
+                <div class="gpu-bars">
+                  <div class="mini-track"><i :class="barTone(gpu.utilization_percent)" :style="barWidth(gpu.utilization_percent)" /></div>
+                  <div class="mini-track"><i :class="barTone(gpuMemoryPercent(gpu))" :style="barWidth(gpuMemoryPercent(gpu))" /></div>
+                </div>
+                <div class="gpu-meta">
+                  <span>{{ gpu.pending ? t("等待新 Agent", "Waiting for agent") : `${formatMemory(gpu.memory_used_mb)} / ${formatMemory(gpu.memory_total_mb)}` }}</span>
+                  <span v-if="!gpu.pending">{{ temperatureText(gpu) }} · {{ gpu.compute_processes || 0 }} {{ t("进程", "processes") }}</span>
+                </div>
+              </div>
+            </div>
+            <div v-else class="no-gpu">{{ t("GPU 数据不可用或未配置", "GPU data unavailable or not configured") }}</div>
+          </div>
+
+          <footer class="node-footer">
+            <span><i>{{ t("硬盘", "Disk") }}</i>{{ diskText(node) }}</span>
+            <span><i>SSH</i>{{ node.ssh_active_count || 0 }}</span>
+            <span><i>{{ t("运行", "Uptime") }}</i>{{ uptimeText(node.host_uptime_seconds).replace(t("运行 ", "Uptime "), "") }}</span>
+            <span class="heartbeat"><i>{{ t("负载", "Load") }}</i>{{ Number(node.host_load_1 || 0).toFixed(2) }}</span>
+          </footer>
+        </article>
+      </section>
+
+      <el-empty v-else :description="t('没有符合筛选条件的节点', 'No nodes match the current filters')" />
+    </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import { Monitor, Refresh, Search } from "@element-plus/icons-vue";
 import { ApiClient, type GPUDeviceStatus, type NodeMonitorStatus } from "../../lib/api";
 import { authState } from "../../lib/authStore";
 import { settingsState } from "../../lib/settingsStore";
 import { pickText } from "../../lib/uiLocale";
 import GlassTabs, { type GlassTabItem } from "../../components/GlassTabs.vue";
+import ClusterDoctorPanel from "./status/ClusterDoctorPanel.vue";
+import StorageOverviewPanel from "./status/StorageOverviewPanel.vue";
+import IdleGPUPanel from "./status/IdleGPUPanel.vue";
 
 type FilterValue = "all" | "online" | "busy" | "warning" | "offline";
+type WorkspaceTab = "nodes" | "doctor" | "storage" | "idle";
+type WorkspacePanel = { load: () => Promise<void>; loading: boolean; lastRefreshAt: number };
+
+const WORKSPACE_TABS: WorkspaceTab[] = ["nodes", "doctor", "storage", "idle"];
 type DisplayGPU = GPUDeviceStatus & { pending?: boolean };
 
 const AUTO_REFRESH_SECONDS = 15;
@@ -158,6 +175,57 @@ const keyword = ref("");
 const activeFilter = ref<FilterValue>("all");
 const lastRefreshAt = ref(0);
 let refreshTimer: ReturnType<typeof setInterval> | null = null;
+
+const route = useRoute();
+const router = useRouter();
+const activeTab = ref<WorkspaceTab>(tabFromQuery(route.query.tab));
+const doctorPanel = ref<WorkspacePanel | null>(null);
+const storagePanel = ref<WorkspacePanel | null>(null);
+const idlePanel = ref<WorkspacePanel | null>(null);
+
+function tabFromQuery(value: unknown): WorkspaceTab {
+  const text = String(Array.isArray(value) ? value[0] : value || "");
+  return (WORKSPACE_TABS as string[]).includes(text) ? (text as WorkspaceTab) : "nodes";
+}
+
+const workspaceTabs = computed<GlassTabItem<WorkspaceTab>[]>(() => [
+  { key: "nodes", label: t("节点", "Nodes") },
+  { key: "doctor", label: t("巡检", "Health") },
+  { key: "storage", label: t("存储", "Storage") },
+  { key: "idle", label: t("空转 GPU", "Idle GPUs") },
+]);
+
+function activePanel(): WorkspacePanel | null {
+  if (activeTab.value === "doctor") return doctorPanel.value;
+  if (activeTab.value === "storage") return storagePanel.value;
+  if (activeTab.value === "idle") return idlePanel.value;
+  return null;
+}
+
+const activeLoading = computed(() => (activeTab.value === "nodes" ? loading.value : Boolean(activePanel()?.loading)));
+
+function refreshActive(): void {
+  if (activeTab.value === "nodes") {
+    void loadMonitor();
+    return;
+  }
+  void activePanel()?.load();
+}
+
+watch(activeTab, (tab) => {
+  if (tabFromQuery(route.query.tab) === tab) return;
+  const query = { ...route.query };
+  if (tab === "nodes") delete query.tab;
+  else query.tab = tab;
+  void router.replace({ query });
+});
+
+watch(
+  () => route.query.tab,
+  (value) => {
+    activeTab.value = tabFromQuery(value);
+  },
+);
 
 function t(zh: string, en: string): string {
   return pickText(zh, en);
@@ -265,8 +333,9 @@ const filteredNodes = computed(() => {
 });
 
 const lastRefreshText = computed(() => {
-  if (!lastRefreshAt.value) return t("尚未刷新", "Not refreshed");
-  return new Date(lastRefreshAt.value).toLocaleTimeString("en-GB", { hour12: false });
+  const at = activeTab.value === "nodes" ? lastRefreshAt.value : Number(activePanel()?.lastRefreshAt || 0);
+  if (!at) return t("尚未刷新", "Not refreshed");
+  return new Date(at).toLocaleTimeString("en-GB", { hour12: false });
 });
 
 function displayGPUs(node: NodeMonitorStatus): DisplayGPU[] {
@@ -385,13 +454,17 @@ async function loadMonitor(): Promise<void> {
 function startRefresh(): void {
   const intervalMs = (document.documentElement.classList.contains("is-mobile-ua") ? AUTO_REFRESH_SECONDS * 2 : AUTO_REFRESH_SECONDS) * 1000;
   refreshTimer = setInterval(() => {
-    if (!document.hidden) void loadMonitor();
+    if (!document.hidden) refreshActive();
   }, intervalMs);
 }
 
 onMounted(() => {
-  void loadMonitor();
+  if (activeTab.value === "nodes") void loadMonitor();
   startRefresh();
+});
+
+watch(activeTab, (tab) => {
+  if (tab === "nodes" && !lastRefreshAt.value) void loadMonitor();
 });
 
 onBeforeUnmount(() => {
@@ -407,6 +480,7 @@ onBeforeUnmount(() => {
 }
 
 .monitor-error { margin-top: 16px; }
+.workspace-panel { margin-top: 14px; }
 
 .monitor-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 18px 0; padding: 10px; border: 1px solid rgba(148,163,184,.25); border-radius: 16px; background: rgba(255,255,255,.7); }
 .node-search { width: min(330px, 100%); }

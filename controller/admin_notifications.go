@@ -37,6 +37,11 @@ const (
 	NotifyEventNodeAlert            = "node.alert"
 	NotifyEventSecurityAlert        = "security.alert"
 
+	// 集群健康与资源治理（cluster_governance.go、gpu_idle_watch.go），仅超级管理员可订阅。
+	NotifyEventGPUHardwareAlert = "gpu.hardware.alert"
+	NotifyEventDiskUsageAlert   = "disk.usage.alert"
+	NotifyEventGPUIdleEscalated = "gpu.idle.escalated"
+
 	// 普通用户 / 个人中心事件
 	NotifyEventUserPointsLowBalance       = "user.points.low_balance"
 	NotifyEventUserPointsRequestReviewed  = "user.points_request.reviewed"
@@ -46,6 +51,7 @@ const (
 	NotifyEventUserGPURequestResponded    = "user.gpu_request.responded"
 	NotifyEventUserProcessKilled          = "user.process.killed"
 	NotifyEventUserAnnouncementPublished  = "user.announcement.published"
+	NotifyEventUserGPUIdleReminder        = "user.gpu.idle_reminder"
 
 	notifyChannelTypeTelegram = "telegram"
 	notifyChannelTypeBark     = "bark"
@@ -129,6 +135,30 @@ var allAdminNotificationEvents = []AdminNotificationEventDef{
 		Category:        "admin",
 		DefaultPriority: NotifyPriorityLow,
 	},
+	{
+		Key:             NotifyEventGPUHardwareAlert,
+		Label:           "GPU 硬件告警",
+		Description:     "连续上报出现掉卡、ECC 不可纠正错误或 GPU 过热时通知",
+		Category:        "admin",
+		DefaultPriority: NotifyPriorityHigh,
+		AdminOnly:       true,
+	},
+	{
+		Key:             NotifyEventDiskUsageAlert,
+		Label:           "磁盘容量预警",
+		Description:     "本地挂载使用率达到预警或严重阈值时通知，同一挂载点每级每天一次",
+		Category:        "admin",
+		DefaultPriority: NotifyPriorityNormal,
+		AdminOnly:       true,
+	},
+	{
+		Key:             NotifyEventGPUIdleEscalated,
+		Label:           "GPU 空转升级通知",
+		Description:     "进程占用显存而所在 GPU 空闲达到提醒时长两倍时通知管理员",
+		Category:        "admin",
+		DefaultPriority: NotifyPriorityNormal,
+		AdminOnly:       true,
+	},
 	// 普通用户 / 个人中心事件
 	{
 		Key:             NotifyEventUserPointsLowBalance,
@@ -178,6 +208,13 @@ var allAdminNotificationEvents = []AdminNotificationEventDef{
 		Description:     "你的计费账号因欠费拦截等原因被终止进程时立即通知",
 		Category:        "user",
 		DefaultPriority: NotifyPriorityCritical,
+	},
+	{
+		Key:             NotifyEventUserGPUIdleReminder,
+		Label:           "GPU 空转提醒",
+		Description:     "你的进程占用显存但所在 GPU 长时间空闲时提醒（不会结束进程）",
+		Category:        "user",
+		DefaultPriority: NotifyPriorityNormal,
 	},
 	{
 		Key:             NotifyEventUserAnnouncementPublished,
@@ -245,7 +282,16 @@ func isWithinQuietHours(hour int, startHour int, endHour int) bool {
 }
 
 func resolveEffectivePriority(ch AdminNotificationChannel, eventType string, now time.Time) string {
+	return resolveEffectivePriorityWithBase(ch, eventType, "", now)
+}
+
+// resolveEffectivePriorityWithBase 与 resolveEffectivePriority 相同，但事件可带基础优先级（例如磁盘
+// 严重级别为 high、预警级别为 normal）；通道为该事件单独设置的优先级仍然优先，静默时段规则不变。
+func resolveEffectivePriorityWithBase(ch AdminNotificationChannel, eventType string, base string, now time.Time) string {
 	prio := defaultPriorityForEvent(eventType)
+	if isValidNotificationPriority(base) {
+		prio = strings.ToLower(strings.TrimSpace(base))
+	}
 	if ch.EventPriorities != nil {
 		if custom, ok := ch.EventPriorities[eventType]; ok && isValidNotificationPriority(custom) {
 			prio = strings.ToLower(strings.TrimSpace(custom))
@@ -445,6 +491,8 @@ type AdminNotificationEvent struct {
 	Body           string
 	LinkPath       string
 	Data           map[string]any
+	// Priority 为空时使用事件默认优先级；非空时作为基础优先级（通道自定义优先级仍然优先）。
+	Priority string
 }
 
 func maskSecretValue(raw string) string {
@@ -1231,7 +1279,7 @@ WHERE enabled = TRUE AND $1 = ANY(subscribed_events)`, ev.EventType)
 		if !s.channelOwnerStillAuthorized(ctx, ch, ev.EventType) {
 			continue
 		}
-		effPrio := resolveEffectivePriority(ch, ev.EventType, now)
+		effPrio := resolveEffectivePriorityWithBase(ch, ev.EventType, ev.Priority, now)
 		payloadMap := map[string]any{
 			"event_type": ev.EventType,
 			"priority":   effPrio,

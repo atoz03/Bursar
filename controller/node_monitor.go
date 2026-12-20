@@ -89,6 +89,13 @@ func normalizeMonitorGPUDevices(in []GPUDeviceStatus) []GPUDeviceStatus {
 		if item.ComputeProcesses < 0 {
 			item.ComputeProcesses = 0
 		}
+		if item.ECCUncorrected < 0 {
+			item.ECCUncorrected = 0
+		}
+		item.PCIeLinkGen = clampInt(item.PCIeLinkGen, 0, 64)
+		item.PCIeLinkGenMax = clampInt(item.PCIeLinkGenMax, 0, 64)
+		item.PCIeLinkWidth = clampInt(item.PCIeLinkWidth, 0, 64)
+		item.PCIeLinkWidthMax = clampInt(item.PCIeLinkWidthMax, 0, 64)
 		out = append(out, item)
 		if len(out) >= 64 {
 			break
@@ -106,26 +113,48 @@ func monitorText(raw string, maxLen int) string {
 	return value
 }
 
-func (s *Store) UpsertNodeMonitorStatusTx(ctx context.Context, tx *sql.Tx, data MetricsData, reportTS time.Time) error {
+func clampInt(v, lo, hi int) int {
+	return min(max(v, lo), hi)
+}
+
+// UpsertNodeMonitorStatusTx 写入节点实时监控状态，返回该节点的应有 GPU 数（历史最大值）。
+// 旧版 Agent 不上报 health 时保留上一份诊断快照；只有带逐卡指标的上报才会抬高应有 GPU 数。
+func (s *Store) UpsertNodeMonitorStatusTx(ctx context.Context, tx *sql.Tx, data MetricsData, reportTS time.Time) (int, error) {
 	if tx == nil {
-		return errors.New("tx 不能为空")
+		return 0, errors.New("tx 不能为空")
 	}
 	nodeID := strings.TrimSpace(data.NodeID)
 	if nodeID == "" {
-		return errors.New("node_id 不能为空")
+		return 0, errors.New("node_id 不能为空")
 	}
-	devicesJSON, err := json.Marshal(normalizeMonitorGPUDevices(data.GPUDevices))
+	devices := normalizeMonitorGPUDevices(data.GPUDevices)
+	devicesJSON, err := json.Marshal(devices)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	_, err = tx.ExecContext(ctx, `
+	var healthJSON any
+	var healthTS any
+	if health := normalizeNodeHealth(data.Health); health != nil {
+		raw, err := json.Marshal(health)
+		if err != nil {
+			return 0, err
+		}
+		healthJSON = string(raw)
+		healthTS = reportTS
+	}
+	observedGPUs := 0
+	if data.MonitorMetricsAvailable {
+		observedGPUs = len(devices)
+	}
+	var expected int
+	err = tx.QueryRowContext(ctx, `
 INSERT INTO node_monitor_status(
   node_id, report_ts, metrics_available, host_cpu_percent,
   host_memory_total_mb, host_memory_used_mb,
   host_load_1, host_load_5, host_load_15, host_uptime_seconds,
-  agent_memory_mb, gpu_devices, updated_at
+  agent_memory_mb, gpu_devices, health_json, health_report_ts, gpu_expected_count, updated_at
 )
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,NOW())
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14,$15,NOW())
 ON CONFLICT (node_id) DO UPDATE SET
   report_ts=EXCLUDED.report_ts,
   metrics_available=EXCLUDED.metrics_available,
@@ -138,7 +167,11 @@ ON CONFLICT (node_id) DO UPDATE SET
   host_uptime_seconds=EXCLUDED.host_uptime_seconds,
   agent_memory_mb=EXCLUDED.agent_memory_mb,
   gpu_devices=EXCLUDED.gpu_devices,
-  updated_at=NOW()`,
+  health_json=COALESCE(EXCLUDED.health_json, node_monitor_status.health_json),
+  health_report_ts=COALESCE(EXCLUDED.health_report_ts, node_monitor_status.health_report_ts),
+  gpu_expected_count=GREATEST(node_monitor_status.gpu_expected_count, EXCLUDED.gpu_expected_count),
+  updated_at=NOW()
+RETURNING gpu_expected_count`,
 		nodeID,
 		reportTS,
 		data.MonitorMetricsAvailable,
@@ -151,8 +184,162 @@ ON CONFLICT (node_id) DO UPDATE SET
 		int64(data.HostUptimeSeconds),
 		finiteNonNegative(data.AgentMemoryMB),
 		string(devicesJSON),
-	)
-	return err
+		healthJSON,
+		healthTS,
+		observedGPUs,
+	).Scan(&expected)
+	return expected, err
+}
+
+// normalizeNodeHealth 清洗 Agent 上报的诊断快照：去掉非有限数、截断文本、限制列表长度。nil 原样返回。
+func normalizeNodeHealth(in *NodeHealthDiagnostics) *NodeHealthDiagnostics {
+	if in == nil {
+		return nil
+	}
+	out := NodeHealthDiagnostics{
+		CollectedAt:         monitorText(in.CollectedAt, 40),
+		Hostname:            monitorText(in.Hostname, 128),
+		KernelVersion:       monitorText(in.KernelVersion, 128),
+		NvidiaDriverVersion: monitorText(in.NvidiaDriverVersion, 40),
+		NTPSource:           monitorText(in.NTPSource, 128),
+		DStateProcesses:     max(in.DStateProcesses, 0),
+		PendingReportsCount: max(in.PendingReportsCount, 0),
+	}
+	if in.NTPSynced != nil {
+		v := *in.NTPSynced
+		out.NTPSynced = &v
+	}
+	if in.ClockOffsetMS != nil && !math.IsNaN(*in.ClockOffsetMS) && !math.IsInf(*in.ClockOffsetMS, 0) {
+		v := *in.ClockOffsetMS
+		out.ClockOffsetMS = &v
+	}
+	if in.XidCount != nil {
+		v := max(*in.XidCount, 0)
+		out.XidCount = &v
+	}
+	for _, m := range in.NFSMounts {
+		if len(out.NFSMounts) >= 16 {
+			break
+		}
+		mp := monitorText(m.Mountpoint, 256)
+		if mp == "" {
+			continue
+		}
+		item := NFSMountHealth{
+			Mountpoint: mp,
+			Source:     monitorText(m.Source, 256),
+			Mounted:    m.Mounted,
+			Reachable:  m.Reachable,
+			Error:      monitorText(m.Error, 120),
+		}
+		if m.LatencyMS != nil {
+			v := finiteNonNegative(*m.LatencyMS)
+			item.LatencyMS = &v
+		}
+		out.NFSMounts = append(out.NFSMounts, item)
+	}
+	for _, m := range in.Mounts {
+		if len(out.Mounts) >= 64 {
+			break
+		}
+		mp := monitorText(m.Mountpoint, 256)
+		if mp == "" {
+			continue
+		}
+		out.Mounts = append(out.Mounts, NodeMountUsage{
+			Mountpoint:    mp,
+			Device:        monitorText(m.Device, 256),
+			FSType:        monitorText(m.FSType, 32),
+			TotalGB:       finiteNonNegative(m.TotalGB),
+			UsedGB:        finiteNonNegative(m.UsedGB),
+			AvailGB:       finiteNonNegative(m.AvailGB),
+			UsedPct:       monitorPercent(m.UsedPct),
+			InodesUsedPct: monitorPercent(m.InodesUsedPct),
+		})
+	}
+	return &out
+}
+
+// NodeHealthSnapshot 是巡检、存储总览读取的逐节点快照（node_monitor_status 中的一行）。
+type NodeHealthSnapshot struct {
+	NodeID                  string
+	ReportTS                time.Time
+	MonitorMetricsAvailable bool
+	GPUDevices              []GPUDeviceStatus
+	Health                  *NodeHealthDiagnostics
+	HealthReportTS          *time.Time
+	GPUExpectedCount        int
+}
+
+func (s *Store) ListNodeHealthSnapshots(ctx context.Context) ([]NodeHealthSnapshot, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT node_id, report_ts, metrics_available, COALESCE(gpu_devices, '[]'::jsonb),
+       health_json, health_report_ts, gpu_expected_count
+FROM node_monitor_status
+ORDER BY node_id
+LIMIT 2000`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]NodeHealthSnapshot, 0)
+	for rows.Next() {
+		var item NodeHealthSnapshot
+		var devicesRaw []byte
+		var healthRaw []byte
+		var healthTS sql.NullTime
+		if err := rows.Scan(
+			&item.NodeID,
+			&item.ReportTS,
+			&item.MonitorMetricsAvailable,
+			&devicesRaw,
+			&healthRaw,
+			&healthTS,
+			&item.GPUExpectedCount,
+		); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(devicesRaw, &item.GPUDevices); err != nil {
+			return nil, err
+		}
+		item.GPUDevices = normalizeMonitorGPUDevices(item.GPUDevices)
+		if len(healthRaw) > 0 {
+			var health NodeHealthDiagnostics
+			// 损坏的快照按“未上报”处理，不让一行脏数据拖垮整个巡检页。
+			if err := json.Unmarshal(healthRaw, &health); err == nil {
+				item.Health = normalizeNodeHealth(&health)
+			}
+		}
+		if healthTS.Valid {
+			ts := asBeijingWallTime(healthTS.Time)
+			item.HealthReportTS = &ts
+		}
+		item.ReportTS = asBeijingWallTime(item.ReportTS)
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// ResetNodeGPUExpectedCount 把节点的应有 GPU 数重置为当前上报的卡数（确认卡被永久移除后使用）。
+func (s *Store) ResetNodeGPUExpectedCount(ctx context.Context, nodeID string) (int, bool, error) {
+	nodeID = strings.TrimSpace(nodeID)
+	if nodeID == "" {
+		return 0, false, errors.New("node_id 不能为空")
+	}
+	var expected int
+	err := s.db.QueryRowContext(ctx, `
+UPDATE node_monitor_status
+SET gpu_expected_count = CASE WHEN jsonb_typeof(gpu_devices) = 'array' THEN jsonb_array_length(gpu_devices) ELSE 0 END,
+    updated_at = NOW()
+WHERE node_id = $1
+RETURNING gpu_expected_count`, nodeID).Scan(&expected)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return expected, true, nil
 }
 
 func (s *Store) ListNodeMonitorStatuses(ctx context.Context, limit int) ([]NodeMonitorStatus, error) {

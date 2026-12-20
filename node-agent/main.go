@@ -64,6 +64,15 @@ type NodeAgent struct {
 	gpuInventoryCachedAt          time.Time
 	gpuInventoryCacheTTL          time.Duration
 	gpuCommandTimeout             time.Duration
+
+	// 全集群巡检诊断（health.go）与 GPU 硬件健康字段（gpu.go）的缓存。
+	healthCache           *NodeHealthDiagnostics
+	healthCachedAt        time.Time
+	healthRefreshInterval time.Duration
+	gpuHealthCache        map[int32]gpuHealthFields
+	gpuHealthCachedAt     time.Time
+	gpuHealthRetryAfter   time.Time
+	statfs                statfsGuard
 }
 
 func main() {
@@ -98,6 +107,7 @@ func main() {
 		gpuBusMapCacheTTL:             10 * time.Minute,
 		gpuInventoryCacheTTL:          30 * time.Minute,
 		gpuCommandTimeout:             4 * time.Second,
+		healthRefreshInterval:         defaultHealthRefreshInterval,
 	}
 
 	if sec := strings.TrimSpace(os.Getenv("INTERVAL_SECONDS")); sec != "" {
@@ -156,6 +166,11 @@ func main() {
 	if sec := strings.TrimSpace(os.Getenv("GPU_COMMAND_TIMEOUT_SECONDS")); sec != "" {
 		if v, err := strconv.Atoi(sec); err == nil && v > 0 {
 			agent.gpuCommandTimeout = time.Duration(v) * time.Second
+		}
+	}
+	if sec := strings.TrimSpace(os.Getenv("HEALTH_REFRESH_SECONDS")); sec != "" {
+		if v, err := strconv.Atoi(sec); err == nil && v > 0 {
+			agent.healthRefreshInterval = time.Duration(v) * time.Second
 		}
 	}
 

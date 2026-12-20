@@ -113,3 +113,19 @@ passkey_allow_all_users: false
 passkey_rp_id: ""
 passkey_rp_origins: []
 passkey_rp_display_name: ""
+
+# 集群健康与资源治理（巡检 / 存储 / GPU 空转，见“集群总览”页的工作区页签）。以下均为默认值，按需取消注释。
+# 进程在某张卡上占用显存 ≥ gpu_idle_min_memory_mb 且该卡利用率 ≤ gpu_idle_max_util_percent，
+# 持续 gpu_idle_minutes 分钟提醒绑定的平台用户、两倍时长通知管理员；平台从不结束进程。负数关闭跟踪。
+# gpu_idle_min_memory_mb: 2048
+# gpu_idle_max_util_percent: 5
+# gpu_idle_minutes: 120
+# 本地挂载使用率预警 / 严重阈值（每个挂载点每级每天通知一次）。
+# disk_usage_warn_percent: 85
+# disk_usage_critical_percent: 95
+# GPU 硬件告警：掉卡、ECC 不可纠正错误或温度 ≥ gpu_alert_temperature_c 需连续出现的上报次数。
+# gpu_alert_consecutive_reports: 2
+# gpu_alert_temperature_c: 90
+# 应有 GPU 数默认取节点上报过的最多卡数；卡被永久移除时可在这里固定，或在巡检页点“按当前”。
+# gpu_expected_counts:
+#   "node-01": 4

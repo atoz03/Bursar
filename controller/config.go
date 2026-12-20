@@ -109,6 +109,23 @@ type Config struct {
 	TelemetryPruneTime string `yaml:"telemetry_prune_time"`
 	// TelemetryPruneBatchSize：每批删除的行数，默认 5000。
 	TelemetryPruneBatchSize int `yaml:"telemetry_prune_batch_size"`
+
+	// 集群健康与资源治理（cluster_governance.go、gpu_idle_watch.go）。未配置（0）时使用默认值。
+	// GPUIdleMinMemoryMB / GPUIdleMaxUtilPercent / GPUIdleMinutes：进程在某张卡上占用显存 ≥ 该值、
+	// 且这张卡利用率 ≤ 该值，持续 GPUIdleMinutes 分钟后提醒用户，两倍时长后通知管理员；从不结束进程。
+	// 默认 2048 MiB / 5% / 120 分钟；gpu_idle_minutes 为负数时关闭空转跟踪。
+	GPUIdleMinMemoryMB    float64  `yaml:"gpu_idle_min_memory_mb"`
+	GPUIdleMaxUtilPercent *float64 `yaml:"gpu_idle_max_util_percent"`
+	GPUIdleMinutes        int      `yaml:"gpu_idle_minutes"`
+	// DiskUsageWarnPercent / DiskUsageCriticalPercent：本地挂载使用率预警与严重阈值，默认 85 / 95。
+	DiskUsageWarnPercent     float64 `yaml:"disk_usage_warn_percent"`
+	DiskUsageCriticalPercent float64 `yaml:"disk_usage_critical_percent"`
+	// GPUAlertConsecutiveReports：GPU 硬件异常需连续出现的上报次数，默认 2。
+	GPUAlertConsecutiveReports int `yaml:"gpu_alert_consecutive_reports"`
+	// GPUAlertTemperatureC：GPU 过热阈值（摄氏度），默认 90。
+	GPUAlertTemperatureC float64 `yaml:"gpu_alert_temperature_c"`
+	// GPUExpectedCounts：按节点固定应有 GPU 数，覆盖“历史最大卡数”（卡被永久移除时使用）。
+	GPUExpectedCounts map[string]int `yaml:"gpu_expected_counts"`
 }
 
 const (
@@ -319,6 +336,9 @@ func (c *Config) Validate() error {
 		c.SharedClusterRoot = filepath.FromSlash("/srv/gpu-ops/cluster")
 	}
 	if err := c.validateTelemetryRetention(); err != nil {
+		return err
+	}
+	if err := c.validateClusterGovernance(); err != nil {
 		return err
 	}
 	return nil

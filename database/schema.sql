@@ -141,7 +141,12 @@ CREATE TABLE IF NOT EXISTS node_monitor_status (
     host_uptime_seconds BIGINT NOT NULL DEFAULT 0,
     agent_memory_mb DOUBLE PRECISION NOT NULL DEFAULT 0,
     gpu_devices JSONB NOT NULL DEFAULT '[]'::JSONB,
-    updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    -- 全集群巡检诊断快照（0096）：旧版 Agent 不上报时保留上一份；health_report_ts 为该快照的上报时间
+    health_json JSONB NULL,
+    health_report_ts TIMESTAMP NULL,
+    -- 观测到的最大 GPU 数（只升不降），掉卡告警以它为基准
+    gpu_expected_count INT NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_node_monitor_status_report_ts

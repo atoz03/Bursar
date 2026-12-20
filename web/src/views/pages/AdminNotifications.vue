@@ -453,6 +453,7 @@ function defaultEventPriority(key: string): NotificationPriority {
   const hit = availableEvents.value.find((e) => e.key === key);
   if (hit?.default_priority) return hit.default_priority;
   if (key === "node.alert" || key === "security.alert" || key === "user.announcement.published") return "low";
+  if (key === "disk.usage.alert" || key === "gpu.idle.escalated" || key === "user.gpu.idle_reminder") return "normal";
   if (key === "user.process.killed") return "critical";
   return "high";
 }
@@ -487,6 +488,9 @@ function eventLabel(key: string): string {
     "account_request.unbind": "节点账号解绑",
     "node.alert": "节点告警",
     "security.alert": "安全告警",
+    "gpu.hardware.alert": "GPU 硬件告警",
+    "disk.usage.alert": "磁盘容量预警",
+    "gpu.idle.escalated": "GPU 空转升级通知",
     "user.points.low_balance": "积分不足预警",
     "user.points_request.reviewed": "积分审批结果",
     "user.account_request.reviewed": "账号审批结果",
@@ -494,6 +498,7 @@ function eventLabel(key: string): string {
     "user.gpu_request.incoming": "收到约卡请求",
     "user.gpu_request.responded": "约卡已回复",
     "user.process.killed": "进程终止告警",
+    "user.gpu.idle_reminder": "GPU 空转提醒",
     "user.announcement.published": "平台新公告",
   };
   return fallback[key] || key;

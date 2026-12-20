@@ -79,6 +79,9 @@ func (a *NodeAgent) CollectMetrics(ctx context.Context) (*MetricsData, error) {
 		gpuMap = collected
 	}
 	if devices, err := a.getGPUDeviceStatuses(ctx); err == nil {
+		if len(devices) > 0 {
+			devices = applyGPUHealth(devices, a.getGPUHealthCached(ctx))
+		}
 		metrics.GPUDevices = applyGPUProcessCounts(devices, gpuMap)
 		if len(devices) > 0 {
 			metrics.GPUModel = devices[0].Name
@@ -109,6 +112,7 @@ func (a *NodeAgent) CollectMetrics(ctx context.Context) (*MetricsData, error) {
 		metrics.NetRxBytes = ioStats[0].BytesRecv
 		metrics.NetTxBytes = ioStats[0].BytesSent
 	}
+	metrics.Health = a.collectHealthCached(ctx)
 	metrics.SSHUsers = a.getSSHUsers(ctx)
 	metrics.SystemServicesCheckedAt, metrics.SystemServices = a.collectSystemServicesCached(ctx)
 	localUsers := a.collectNodeLocalUsersCached(ctx)

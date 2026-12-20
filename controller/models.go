@@ -46,7 +46,9 @@ type MetricsData struct {
 	SystemServices          []NodeSystemServiceStatus `json:"system_services,omitempty"`
 	UserDiskQuotas          []NodeUserDiskQuota       `json:"user_disk_quotas,omitempty"`
 	LocalUsers              []NodeLocalUser           `json:"local_users,omitempty"`
-	Users                   []UserProcess             `json:"users"`
+	// Health 为全集群巡检的诊断快照；旧版 Agent 不发送，此时保留数据库里上一次的快照。
+	Health *NodeHealthDiagnostics `json:"health,omitempty"`
+	Users  []UserProcess          `json:"users"`
 
 	// Replay 为 true 表示这是节点从 pending.jsonl 重放的补报：控制器只入账，不据此更新节点状态或下发动作。
 	Replay bool `json:"replay,omitempty"`
@@ -103,6 +105,48 @@ type GPUDeviceStatus struct {
 	PowerDrawW       float64 `json:"power_draw_w,omitempty"`
 	PowerLimitW      float64 `json:"power_limit_w,omitempty"`
 	ComputeProcesses int     `json:"compute_processes"`
+	// 硬件健康字段：旧版 Agent 或驱动不支持时缺省为 0。
+	ECCUncorrected   int64 `json:"ecc_uncorrected,omitempty"`
+	PCIeLinkGen      int   `json:"pcie_link_gen,omitempty"`
+	PCIeLinkGenMax   int   `json:"pcie_link_gen_max,omitempty"`
+	PCIeLinkWidth    int   `json:"pcie_link_width,omitempty"`
+	PCIeLinkWidthMax int   `json:"pcie_link_width_max,omitempty"`
+}
+
+// NodeHealthDiagnostics 与 node-agent/types.go 保持一致；所有字段均可缺省。
+type NodeHealthDiagnostics struct {
+	CollectedAt         string           `json:"collected_at,omitempty"`
+	Hostname            string           `json:"hostname,omitempty"`
+	KernelVersion       string           `json:"kernel_version,omitempty"`
+	NvidiaDriverVersion string           `json:"nvidia_driver_version,omitempty"`
+	NTPSynced           *bool            `json:"ntp_synced,omitempty"`
+	NTPSource           string           `json:"ntp_source,omitempty"`
+	ClockOffsetMS       *float64         `json:"clock_offset_ms,omitempty"`
+	NFSMounts           []NFSMountHealth `json:"nfs_mounts,omitempty"`
+	DStateProcesses     int              `json:"d_state_processes,omitempty"`
+	PendingReportsCount int              `json:"pending_reports_count,omitempty"`
+	XidCount            *int             `json:"xid_count,omitempty"`
+	Mounts              []NodeMountUsage `json:"mounts,omitempty"`
+}
+
+type NFSMountHealth struct {
+	Mountpoint string   `json:"mountpoint"`
+	Source     string   `json:"source,omitempty"`
+	Mounted    bool     `json:"mounted,omitempty"`
+	Reachable  bool     `json:"reachable,omitempty"`
+	LatencyMS  *float64 `json:"latency_ms,omitempty"`
+	Error      string   `json:"error,omitempty"`
+}
+
+type NodeMountUsage struct {
+	Mountpoint    string  `json:"mountpoint"`
+	Device        string  `json:"device,omitempty"`
+	FSType        string  `json:"fstype,omitempty"`
+	TotalGB       float64 `json:"total_gb,omitempty"`
+	UsedGB        float64 `json:"used_gb,omitempty"`
+	AvailGB       float64 `json:"avail_gb,omitempty"`
+	UsedPct       float64 `json:"used_pct,omitempty"`
+	InodesUsedPct float64 `json:"inodes_used_pct,omitempty"`
 }
 
 type ControllerResponse struct {

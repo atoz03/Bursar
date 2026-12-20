@@ -437,6 +437,123 @@ export type GPUDeviceStatus = {
   power_draw_w?: number;
   power_limit_w?: number;
   compute_processes: number;
+  ecc_uncorrected?: number;
+  pcie_link_gen?: number;
+  pcie_link_gen_max?: number;
+  pcie_link_width?: number;
+  pcie_link_width_max?: number;
+};
+
+export type NFSMountHealth = {
+  mountpoint: string;
+  source?: string;
+  mounted?: boolean;
+  reachable?: boolean;
+  latency_ms?: number | null;
+  error?: string;
+};
+
+export type ClusterDoctorNode = {
+  node_id: string;
+  hostname: string;
+  online: boolean;
+  report_age_sec: number | null;
+  health_reported: boolean;
+  health_age_sec: number | null;
+  agent_version: string;
+  kernel_version: string;
+  nvidia_driver_version: string;
+  gpu_expected: number;
+  gpu_expected_source: "observed" | "config";
+  gpu_reported: number | null;
+  gpu_hw_issues: {
+    ecc_uncorrected_total: number;
+    max_temp_c: number;
+    pcie_degraded_count: number;
+    xid_count: number | null;
+  };
+  ntp_synced: boolean | null;
+  ntp_source: string;
+  clock_offset_ms: number | null;
+  nfs_mounts: NFSMountHealth[];
+  nfs_unreachable: number;
+  nfs_max_latency_ms: number | null;
+  d_state_processes: number | null;
+  pending_reports_count: number | null;
+  root_disk_used_pct: number | null;
+  max_mount_used_pct: number | null;
+  max_mountpoint: string;
+};
+
+export type StorageMountRow = {
+  node_id: string;
+  hostname: string;
+  online: boolean;
+  mountpoint: string;
+  fstype: string;
+  device: string;
+  total_gb: number;
+  used_gb: number;
+  avail_gb: number;
+  used_pct: number;
+  inodes_used_pct: number | null;
+  report_age_sec: number | null;
+  legacy: boolean;
+};
+
+export type StorageUserNode = {
+  node_id: string;
+  local_username: string;
+  home_used_gb: number;
+  quota_used_gb: number;
+  quota_mounts: string[];
+};
+
+export type StorageUserRow = {
+  key: string;
+  platform_username: string;
+  local_usernames: string[];
+  node_count: number;
+  home_used_gb: number;
+  quota_used_gb: number;
+  nodes: StorageUserNode[];
+};
+
+export type StorageOverviewResp = {
+  mounts: StorageMountRow[];
+  users: StorageUserRow[];
+  warn_percent: number;
+  critical_percent: number;
+  generated_at: string;
+};
+
+export type GPUIdleProcess = {
+  node_id: string;
+  gpu_index: number;
+  gpu_name: string;
+  username: string;
+  platform_username: string;
+  pid: number;
+  memory_mb: number;
+  gpu_util_pct: number;
+  idle_minutes: number;
+  idle_since: string;
+  last_seen_at: string;
+  command: string;
+  reminded_at: string | null;
+  escalated_at: string | null;
+};
+
+export type GPUIdleProcessesResp = {
+  processes: GPUIdleProcess[];
+  config: {
+    enabled: boolean;
+    min_memory_mb: number;
+    max_util_percent: number;
+    idle_minutes: number;
+    escalate_minutes: number;
+  };
+  generated_at: string;
 };
 
 export type NodeMonitorStatus = NodeStatus & {
@@ -2513,6 +2630,26 @@ export class ApiClient {
 
   async adminNodeMonitor(limit = 200): Promise<{ nodes: NodeMonitorStatus[]; generated_at: string }> {
     return await this.getJson(`/api/admin/node-monitor?limit=${limit}`, this.adminHeaders());
+  }
+
+  async adminClusterDoctor(): Promise<{
+    nodes: ClusterDoctorNode[];
+    gpu_alert: { consecutive_reports: number; temperature_c: number };
+    generated_at: string;
+  }> {
+    return await this.getJson("/api/admin/cluster/doctor", this.adminHeaders());
+  }
+
+  async adminClusterDoctorGPUBaseline(nodeId: string): Promise<{ ok: boolean; node_id: string; gpu_expected: number }> {
+    return await this.postJson(`/api/admin/cluster/doctor/${encodeURIComponent(nodeId)}/gpu-baseline`, {}, this.adminHeaders());
+  }
+
+  async adminStorageOverview(): Promise<StorageOverviewResp> {
+    return await this.getJson("/api/admin/storage/overview", this.adminHeaders());
+  }
+
+  async adminGPUIdleProcesses(): Promise<GPUIdleProcessesResp> {
+    return await this.getJson("/api/admin/gpu/idle-processes", this.adminHeaders());
   }
 
   async adminPowerRacks(): Promise<PowerRackOverview> {

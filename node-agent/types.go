@@ -43,7 +43,9 @@ type MetricsData struct {
 	SystemServices          []NodeSystemServiceStatus `json:"system_services,omitempty"`
 	UserDiskQuotas          []NodeUserDiskQuota       `json:"user_disk_quotas,omitempty"`
 	LocalUsers              []NodeLocalUser           `json:"local_users,omitempty"`
-	Users                   []UserProcess             `json:"users"`
+	// Health 为全集群巡检的轻量诊断（见 health.go）；旧控制器忽略该字段。
+	Health *NodeHealthDiagnostics `json:"health,omitempty"`
+	Users  []UserProcess          `json:"users"`
 
 	// Replay 标记从 pending.jsonl 重放的补报：控制器只入账，不据此更新节点状态或下发动作。
 	Replay bool `json:"replay,omitempty"`
@@ -101,6 +103,50 @@ type GPUDeviceStatus struct {
 	PowerDrawW       float64 `json:"power_draw_w,omitempty"`
 	PowerLimitW      float64 `json:"power_limit_w,omitempty"`
 	ComputeProcesses int     `json:"compute_processes"`
+	// 以下硬件健康字段来自独立的 nvidia-smi 查询（驱动不支持时整组缺省）。
+	ECCUncorrected   int64 `json:"ecc_uncorrected,omitempty"`
+	PCIeLinkGen      int   `json:"pcie_link_gen,omitempty"`
+	PCIeLinkGenMax   int   `json:"pcie_link_gen_max,omitempty"`
+	PCIeLinkWidth    int   `json:"pcie_link_width,omitempty"`
+	PCIeLinkWidthMax int   `json:"pcie_link_width_max,omitempty"`
+}
+
+// NodeHealthDiagnostics 为全集群巡检的诊断快照。每项采集都有超时，失败时对应字段留空。
+type NodeHealthDiagnostics struct {
+	CollectedAt         string           `json:"collected_at,omitempty"`
+	Hostname            string           `json:"hostname,omitempty"`
+	KernelVersion       string           `json:"kernel_version,omitempty"`
+	NvidiaDriverVersion string           `json:"nvidia_driver_version,omitempty"`
+	NTPSynced           *bool            `json:"ntp_synced,omitempty"`
+	NTPSource           string           `json:"ntp_source,omitempty"`
+	ClockOffsetMS       *float64         `json:"clock_offset_ms,omitempty"`
+	NFSMounts           []NFSMountHealth `json:"nfs_mounts,omitempty"`
+	DStateProcesses     int              `json:"d_state_processes,omitempty"`
+	PendingReportsCount int              `json:"pending_reports_count,omitempty"`
+	XidCount            *int             `json:"xid_count,omitempty"`
+	Mounts              []NodeMountUsage `json:"mounts,omitempty"`
+}
+
+// NFSMountHealth 为一个 NFS 挂载点的可达性探测结果；LatencyMS 为 statfs 往返耗时，超时时为空。
+type NFSMountHealth struct {
+	Mountpoint string   `json:"mountpoint"`
+	Source     string   `json:"source,omitempty"`
+	Mounted    bool     `json:"mounted,omitempty"`
+	Reachable  bool     `json:"reachable,omitempty"`
+	LatencyMS  *float64 `json:"latency_ms,omitempty"`
+	Error      string   `json:"error,omitempty"`
+}
+
+// NodeMountUsage 为本地真实文件系统的容量；UsedPct 与 df 一致：used / (used + avail)。
+type NodeMountUsage struct {
+	Mountpoint    string  `json:"mountpoint"`
+	Device        string  `json:"device,omitempty"`
+	FSType        string  `json:"fstype,omitempty"`
+	TotalGB       float64 `json:"total_gb,omitempty"`
+	UsedGB        float64 `json:"used_gb,omitempty"`
+	AvailGB       float64 `json:"avail_gb,omitempty"`
+	UsedPct       float64 `json:"used_pct,omitempty"`
+	InodesUsedPct float64 `json:"inodes_used_pct,omitempty"`
 }
 
 type ControllerResponse struct {

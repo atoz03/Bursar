@@ -1,0 +1,36 @@
+/* Shared by the cluster overview workspaces (doctor, storage, idle GPU). Tables flow with
+   the document and page their rows; nothing here sets a table height. */
+.status-card :deep(.el-card__header) { padding: 12px 18px; }
+.status-card + .status-card { margin-top: 16px; }
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px 12px; flex-wrap: wrap; }
+.card-head strong { display: inline-flex; align-items: center; gap: 2px; font-size: 15px; }
+.card-count { margin-left: 6px; color: #64748b; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.card-search { width: min(280px, 100%); }
+.card-alert { margin-bottom: 12px; }
+
+.muted { color: #94a3b8; }
+.emphasis { color: #b45309; font-weight: 650; }
+.sub { margin-left: 6px; color: #94a3b8; font-size: 12px; font-style: normal; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+.inline-action { margin-left: 6px; }
+.online-dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: #cbd5e1; vertical-align: middle; }
+.online-dot.on { background: #10b981; }
+.stack { display: flex; flex-direction: column; gap: 2px; min-width: 0; line-height: 1.35; }
+.node-line { overflow: hidden; color: #94a3b8; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.online-dot + strong { vertical-align: middle; }
+
+.detail-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px 18px; padding: 4px 16px 10px 48px; color: #334155; font-size: 12px; }
+.detail-grid span { display: flex; gap: 8px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.detail-grid i { flex: 0 0 auto; color: #94a3b8; font-style: normal; }
+.inner-table { margin: 0 16px 8px 48px; width: auto; }
+
+.usage-cell { display: flex; align-items: center; gap: 8px; }
+.usage-track { flex: 1 1 auto; min-width: 48px; height: 6px; overflow: hidden; border-radius: 999px; background: rgba(148, 163, 184, .22); }
+.usage-track i { display: block; height: 100%; border-radius: inherit; background: #64748b; }
+.usage-cell b { min-width: 46px; color: #1e293b; font-weight: 650; font-variant-numeric: tabular-nums; text-align: right; }
+
+html.is-mobile-ui .detail-grid { padding-left: 12px; }
+html.is-mobile-ui .inner-table { margin-left: 12px; margin-right: 12px; }
+@media (max-width: 760px) {
+  .card-search { width: 100%; }
+}
