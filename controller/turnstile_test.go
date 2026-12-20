@@ -86,9 +86,15 @@ func TestTurnstileEnabledForRequest(t *testing.T) {
 	}{
 		{name: "public domain", host: "dash.example.org", want: true},
 		{name: "forwarded public domain over loopback", host: "127.0.0.1:8080", xfh: "dash.example.org", want: true},
+		{name: "forwarded public domain over tailscale", host: "100.64.0.10:8080", xfh: "dash.example.org", want: true},
 		{name: "localhost ssh tunnel", host: "localhost:8080", want: false},
 		{name: "127.0.0.1 ssh tunnel", host: "127.0.0.1:8080", want: false},
 		{name: "ipv6 loopback ssh tunnel", host: "[::1]:8080", want: false},
+		{name: "tailscale ipv4", host: "100.64.0.10:8080", want: false},
+		{name: "tailscale ipv6 ula", host: "[fd7a:115c:a1e0::1]:8080", want: false},
+		{name: "tailscale magicdns", host: "console.example.ts.net:8080", want: false},
+		{name: "private lan ipv4", host: "10.0.0.10:8080", want: false},
+		{name: "public ip outside cgnat", host: "100.128.0.1:8080", want: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -101,5 +107,12 @@ func TestTurnstileEnabledForRequest(t *testing.T) {
 				t.Fatalf("host=%q xfh=%q: got %v, want %v", tc.host, tc.xfh, got, tc.want)
 			}
 		})
+	}
+
+	s.cfg.TurnstileExpectedHostnames = []string{"10.0.0.20"}
+	req, _ := http.NewRequest(http.MethodGet, "http://10.0.0.20:8080/api/auth/login/captcha", nil)
+	req.Host = "10.0.0.20:8080"
+	if !s.turnstileEnabledForRequest(req) {
+		t.Fatalf("explicitly configured TurnstileExpectedHostnames should still use Turnstile")
 	}
 }

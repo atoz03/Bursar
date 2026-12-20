@@ -42,13 +42,45 @@ func requestEffectiveHostname(r *http.Request) string {
 	return strings.Trim(strings.TrimSpace(raw), "[]")
 }
 
-// turnstileEnabledForRequest 在公网域名访问时启用 Turnstile；
-// 当用户通过 SSH 端口转发（localhost / 127.0.0.1 / ::1）访问时自动回退到本地简易数字验证码。
+func isTailscaleCGNATIP(ip net.IP) bool {
+	ip4 := ip.To4()
+	if ip4 == nil {
+		return false
+	}
+	// RFC 6598 / Tailscale CGNAT: 100.64.0.0/10
+	return ip4[0] == 100 && (ip4[1]&0xc0) == 64
+}
+
+func isTurnstileFallbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" {
+		return false
+	}
+	if isLoopbackHostname(h) || strings.HasSuffix(h, ".ts.net") || strings.HasSuffix(h, ".local") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || isTailscaleCGNATIP(ip)
+	}
+	return false
+}
+
+// turnstileEnabledForRequest 在公网域名（或显式配置在 turnstile_expected_hostnames 中的主机）访问时启用 Turnstile；
+// 当用户通过 SSH 端口转发（localhost / 127.0.0.1 / ::1）、Tailscale（100.64.0.0/10、*.ts.net）或内网 IP 访问时自动回退到本地简易数字验证码。
 func (s *Server) turnstileEnabledForRequest(r *http.Request) bool {
 	if !s.turnstileEnabled() {
 		return false
 	}
-	if host := requestEffectiveHostname(r); host != "" && isLoopbackHostname(host) {
+	host := requestEffectiveHostname(r)
+	if host == "" {
+		return true
+	}
+	for _, allowed := range s.cfg.TurnstileExpectedHostnames {
+		if strings.EqualFold(strings.TrimSpace(allowed), host) {
+			return true
+		}
+	}
+	if isTurnstileFallbackHost(host) {
 		return false
 	}
 	return true
