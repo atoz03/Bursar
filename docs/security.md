@@ -84,7 +84,8 @@ These are accepted behaviors, not defects. Decide whether each is acceptable for
 - **`cookie_secure` defaults to `false`.** This is required for plain-HTTP local evaluation. Set it to `true` for every deployment behind HTTPS.
 - **`POST /api/registry/bind-claim` is reachable without an agent token.** It is authenticated by a one-time challenge token instead, because the claiming client is a user process on a node. It is rate-limited by challenge validity, not by IP.
 - **Single-port mode exposes internal routes on the public listener.** They still require an agent token, but the attack surface is larger. Use `internal_listen_addr` in production.
-- **Node agents run as root.** Enforcement requires cgroup, systemd, and process control. A compromised controller can direct a node agent to terminate processes and change limits.
+- **Node agents run as root.** Enforcement requires cgroup, systemd, and process control. A compromised controller can direct a node agent to terminate processes, change limits, and add SSH keys to user accounts.
+- **Synced SSH keys outlive the account binding.** Unbinding a node account or deleting a platform user does not remove public keys already written to a node. To refuse further logins right away, add the account to the SSH deny list, which every node with the SSH guard installed enforces even while the guard is switched off.
 - **SMTP credentials are stored in PostgreSQL** as runtime settings. Protect database backups accordingly.
 - **No rate limiting on login.** Registration has abuse controls (domain allow-lists, disposable-domain blocking, optional Turnstile); password login does not. Put a rate limiter in the reverse proxy.
 

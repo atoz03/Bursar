@@ -17,6 +17,8 @@
 
 **监听归属。** 配置了 `internal_listen_addr` 时，Agent、registry 与 HA 路由只在内部监听（默认 `8081`）上提供。留空时，它们同时挂载在 Web 监听（默认 `8080`）上。
 
+**压缩与数据新鲜度。** 请求接受 gzip 时，Web 监听会压缩 1 KB 及以上的文本与 JSON 响应。页面轮询的全集群数据——节点列表与指标、集群健康、存储、空转 GPU、我的节点——读自最多 3 秒前的快照（按账号汇总的存储用量最多 5 秒），`/api/admin` 下的任何写操作都会清空它。权限在每次请求时检查，收回的访问权限立即生效。
+
 ## 健康与指标
 
 ### `GET /healthz`
@@ -112,13 +114,23 @@
 
 ### `POST /api/node/actions/:id/result`
 
-需要 `X-Agent-Token`，且令牌须与 `node_id` 绑定。用于回执持久化的节点账号动作（创建账号或 UID/GID 对齐）。这类动作带有仅对单次投递有效的 `action_token`。
+需要 `X-Agent-Token`，且令牌须与 `node_id` 绑定。用于回执持久化的节点账号动作（创建账号、UID/GID 对齐或 SSH 公钥同步）。这类动作带有仅对单次投递有效的 `action_token`。
 
 ```json
 {"node_id":"node-01","action_token":"<delivery token>","success":true,"error":""}
 ```
 
 令牌已过期或已被新投递取代的回执返回 `200` 且 `"accepted": false`，不会改变动作状态。60 秒租约内未回执的投递会重新下发，直至达到该动作的重试上限。
+
+### 节点动作 `sync_ssh_keys`
+
+更新本地账号 `~/.ssh/authorized_keys` 中的托管区块。Agent 在节点上的检查见 [Node Agent](node-agent.md#托管-ssh-公钥)。
+
+```json
+{"type":"sync_ssh_keys","action_id":42,"action_token":"<delivery token>","username":"alice","ssh_public_keys":["ssh-ed25519 AAAA..."]}
+```
+
+`ssh_public_keys` 是用户登记的全部公钥，每项为不含选项与注释的“类型 base64”。空数组表示移除托管区块，缺少该字段视为错误。每个节点账号最多有一个未完成的同步，再次同步会替换其内容；最多投递 5 次，离线节点在恢复上线后收到。同一账号还有未完成的开通任务时，公钥同步会等待它结束，因为开通会整份重写该文件。早于此动作的 Agent 会报告“未知动作”，在升级该 Agent 之前同步会失败。
 
 ## 用户接口
 
@@ -168,6 +180,41 @@
 均需会话 cookie：`GET /api/user/me`、`/me/balance`、`/me/usage`、`/me/points-increments`、`/me/profile`、`/me/profile-change-requests`、`/accounts`、`/requests`。
 
 `GET /api/user/nodes/live` 为 **我的节点** 返回调用者已绑定的节点。每个节点带有 `ssh_host`（Setup 中设置的统一 SSH 入口，未设置时为空）和 `ssh_port`：节点编号是 1–65535 的数字时即为该编号，否则为 `22`，与开通节点账号时的约定一致。页面据此生成 **复制 SSH** 与 **导出 SSH 配置**。
+
+### `/api/user/gpu-watches`
+
+当前登录用户的空卡提醒。
+
+| 路由 | 用途 |
+| --- | --- |
+| `GET /api/user/gpu-watches` | `watches`：进行中的提醒，以及最近 7 天触发过的提醒；另有 `active_count`、`max_active` 与 `notify_channel_count`（该用户启用且订阅了此事件的通道数） |
+| `POST /api/user/gpu-watches` | 新建提醒 |
+| `DELETE /api/user/gpu-watches/:id` | 取消进行中的提醒（`"result":"cancelled"`），或移除已触发的提醒（`"removed"`） |
+
+```json
+{"target_type":"node","target_value":"node-01","min_free_gpus":2}
+```
+
+`target_type` 为 `node` 或 `gpu_model`。提醒只覆盖用户已绑定的节点，按型号订阅时须由单台节点满足。没有计算进程、且显存占用低于 5% 的 GPU 视为空闲；对用户不可见、或独享分配给他人的 GPU 不计入。连续两次实时上报满足条件时，提醒变为 `triggered`，并向该用户的通道发送一次 `user.gpu.available`。连续次数保存在控制器内存中，重启后重新计数。HA 备机不评估提醒。
+
+失败的请求带有 `reason`：`409` 为 `gpu_watch_duplicate` 或 `gpu_watch_limit_reached`（进行中的提醒已达 5 条）；`403` 为 `node_not_mapped` 或 `gpu_watch_role_unsupported`（管理员不接收个人事件）；`400` 为 `invalid_target_type`、`invalid_min_free_gpus`、`gpu_model_not_found` 或 `node_gpu_unknown`。
+
+### `/api/user/ssh-keys`
+
+当前登录用户的 SSH 公钥。
+
+| 路由 | 用途 |
+| --- | --- |
+| `GET /api/user/ssh-keys` | `keys`、`max_keys`，以及 `targets`：每个已绑定节点账号的同步状态 |
+| `POST /api/user/ssh-keys` | 添加公钥；`"sync": true` 时随即同步到全部已绑定账号 |
+| `DELETE /api/user/ssh-keys/:id` | 删除公钥；`?sync=1` 时随即同步到全部已绑定账号 |
+| `POST /api/user/ssh-keys/sync` | 同步到全部已绑定账号，或只同步 `node_ids` 中的节点；`queued` 为账号数 |
+
+```json
+{"label":"laptop","public_key":"ssh-ed25519 AAAA... me@laptop","sync":true}
+```
+
+公钥必须是单行 OpenSSH 格式：Ed25519、ECDSA P-256/384/521、FIDO（`sk-`），或至少 2048 位的 RSA。私钥、多行内容、`command=` 等选项、SSH 证书与 DSA 公钥返回 `400`；重复的公钥或第 11 把公钥返回 `409`。`targets` 的 `state` 为 `never`（尚未成功同步）、`queued`、`synced`、`outdated`（最近一次同步之后公钥有变化，或账号被重新开通过）或 `failed`（原因见 `last_error`）。`key_count` 是按最近一次成功同步计算的节点上托管公钥数。删除平台账号会一并删除其公钥，恢复账号不会恢复公钥。
 
 ## 注册与账号绑定
 
@@ -248,6 +295,7 @@ CPU 计费使用保留型号名 `CPU_CORE`，按核分钟计价（100% CPU ≈ 1
 | `GET /api/admin/usage/days` | 有记录的日期，含行数与预估 CSV 体积 |
 | `GET /api/admin/usage/range-estimate` | 导出或删除前，预览某日期区间的行数与体积 |
 | `POST /api/admin/usage/delete-range` | 不可逆地删除区间内的 `usage_records` |
+| `GET /api/admin/usage/capacity-trend` | 按天、GPU 型号与节点统计的 GPU 利用率和容量，见[容量趋势](#容量趋势) |
 | `GET`/`POST /api/admin/usage/retention` | 读取或设置进程样本保留天数（`retention_days`，0–3650；`0` 表示全部保留）。设为 N 天即保留最近 N×24 小时；响应包含现有样本数、最早样本时间以及该窗口将删除的样本数 |
 
 删除请求与响应：
@@ -259,6 +307,19 @@ CPU 计费使用保留型号名 `CPU_CORE`，按核分钟计价（100% CPU ≈ 1
 ```json
 {"ok":true,"records_before":1200,"deleted_records":1200}
 ```
+
+### 容量趋势
+
+`GET /api/admin/usage/capacity-trend` 需要超级管理员。`days` 默认 30，取值夹在 1–90。统计区间由完整自然日（北京时间）组成，止于最近一个已汇总日，通常为昨天；开始汇总之前的日期不计入，因此响应中的 `days` 可能小于 `requested_days`。响应还包含 `from`、`to`、`generated_at`，以及：
+
+- `summary`：`node_count`、`gpu_count`、`capacity_gpu_hours`（当前 GPU 数 × 24 × `days`）、`active_gpu_hours`、`utilization_pct`、`active_users`（有用量的账号，含未映射的本地账号）与 `points_consumed`；
+- `by_node`：逐节点的同类指标，另有 `node_name`（节点上报的主机名）、`gpu_model`、`idle_pct`、`peak_day` 与 `peak_gpu_hours`；
+- `by_model`：按 GPU 型号汇总的节点数、GPU 数、容量、占用卡时、利用率与积分；
+- `daily`：逐日的占用卡时、容量、利用率、活跃用户与积分。
+
+`active_gpu_hours` 是一张卡上有计算进程的时长，同一张卡上有多个进程也只计一次，因此与月度账单按进程累计的 `gpu_hours` 不同。没有 GPU 容量时 `utilization_pct` 与 `idle_pct` 为 `null`。`format=csv` 按节点导出，每个节点一行，导出会记入审计。
+
+控制器在启动约两分钟后把 `usage_records` 汇总到 `node_gpu_daily_usage`，之后每小时检查一次：补齐缺失的日期（以原始样本的保留范围为限），并每天重算最近 8 天，以计入补报。HA 备机不汇总。
 
 ### 节点
 

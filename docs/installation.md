@@ -211,7 +211,7 @@ location / {
 }
 ```
 
-Configure certificates and modern TLS policy in the proxy. Set `cookie_secure: true` after HTTPS is active. Do not expose PostgreSQL or the controller's internal listener to the public Internet.
+The controller compresses responses and sets cache headers itself, so the proxy needs no rules for either. Configure certificates and modern TLS policy in the proxy. Set `cookie_secure: true` after HTTPS is active. Do not expose PostgreSQL or the controller's internal listener to the public Internet.
 
 ## 7. Configure the internal listener
 

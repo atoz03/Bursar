@@ -14,14 +14,29 @@ Notable changes are recorded here. Releases follow [Semantic Versioning](https:/
 - **SSH guard dry run** — SSH lists → **Dry Run** shows, per node, who would be disconnected now or refused at next login if the SSH guard were enforced, with recent agent `401`s and policy downloads (`GET /api/admin/ssh-guard/dry-run`).
 - **Monthly billing** — Points management → **Monthly Bill** lists each account's GPU process hours, points used and granted, and balances for a month, with CSV export (`GET /api/admin/billing/monthly-report`), plus a once-a-month `user.points.budget_alert` when points used reach `budget_alert_ratio` (default `0.8`) of the monthly grant.
 - **SSH config export** — **My Nodes** exports `~/.ssh/config` entries built from the shared SSH host and each node's port; `/api/user/nodes/live` now returns `ssh_port`.
+- **Free GPU alerts** — **My Nodes** → **Free GPU Alerts** watches a bound node or a GPU model for a number of free GPUs and sends one `user.gpu.available` notification once two consecutive reports meet it (`/api/user/gpu-watches`, migration `0098`).
+- **SSH public keys** — **Node accounts** → **SSH Public Keys** keeps up to ten public keys per user and syncs them to the bound node accounts through a durable `sync_ssh_keys` action (`/api/user/ssh-keys`, migration `0098`). The agent rewrites only a marked block of `authorized_keys`, and refuses symbolic links, hard links, and files that belong to someone else.
+- **Capacity trend** — Process audit → **Capacity Trend** shows GPU utilisation, GPU-hours used, capacity, active users, and points by day, GPU model, and node, with CSV export (`GET /api/admin/usage/capacity-trend`). The controller aggregates GPU-hours per node and day in the background (migration `0099`).
 
 ### Changed
 
 - **Copy SSH** on **My Nodes** adds `-p <port>` when a node's port is not 22.
+- The controller compresses text and JSON responses with gzip, lets browsers cache the hashed files under `/static` for a year, and has `index.html` revalidated on every load, so a new release appears after a normal refresh.
+- Pages that poll cluster-wide data share one database read for up to 3 seconds (5 seconds for per-account storage usage). Any change made under `/api/admin` clears the cache, and permissions are still checked on every request.
+- Usage queries for a single account use a new index (migration `0100`). The platform user list takes its usage totals from the daily summaries, so they no longer shrink when old samples are pruned.
+- The notification worker backs off from 5 to 30 seconds between polls while idle, and wakes up as soon as a notification is queued, including low-balance notifications.
+- The Web UI bundles only the Element Plus components it uses, and loads MathJax only on pages that render Markdown.
+- The node agent collects with less overhead: one `ps` call for login sessions instead of three, one `lastlog` read for all accounts instead of one per account, and `/proc/stat` no longer reread for every process.
 
 ### Fixed
 
+- Plain primary buttons no longer show blue text on a blue background.
 - `high_cpu_load` security events name only the users that actually carry the load and store their top processes, instead of the ten busiest users on the node; GPU ECC and over-temperature alerts name only the processes on the affected GPU.
+
+### Upgrade notes
+
+- Migrations `0096`–`0100` run automatically at startup. If `usage_records` holds millions of rows, build `idx_usage_username_timestamp` with `CREATE INDEX CONCURRENTLY` first, so that `0100` has nothing left to build; see [Operations](docs/operations.md#upgrades).
+- SSH key sync needs this version of the node agent. Syncing to a node with an older agent fails, and the user's page says so; sync again after upgrading it.
 
 ## [0.1.1] - 2026-12-14
 

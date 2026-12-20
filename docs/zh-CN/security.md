@@ -84,7 +84,8 @@ Web 监听自身不终止 TLS，请置于反向代理之后，并在启用 HTTPS
 - **`cookie_secure` 默认为 `false`。** 这是本地 HTTP 评估所必需的。任何 HTTPS 部署都应设置为 `true`。
 - **`POST /api/registry/bind-claim` 无需 Agent token 即可访问。** 它改用一次性 challenge token 鉴权，因为调用方是节点上的用户进程。其限流依赖 challenge 有效期，而不是来源 IP。
 - **单端口模式会把内部路由暴露在公开监听上。** 这些路由仍然需要 Agent token，但攻击面更大。生产环境请使用 `internal_listen_addr`。
-- **Node Agent 以 root 运行。** 策略执行需要 cgroup、systemd 和进程控制权限。被攻破的控制器可以指挥 Agent 终止进程、修改限制。
+- **Node Agent 以 root 运行。** 策略执行需要 cgroup、systemd 和进程控制权限。被攻破的控制器可以指挥 Agent 终止进程、修改限制，以及向用户账号添加 SSH 公钥。
+- **已同步的 SSH 公钥不随账号绑定失效。** 解绑节点账号或删除平台用户不会移除已写入节点的公钥。需要立即拒绝后续登录时，请把账号加入 SSH 黑名单：安装了 SSH Guard 的节点即使关闭拦截开关也会执行黑名单。
 - **SMTP 凭据存储在 PostgreSQL** 中作为运行时设置，数据库备份需同等保护。
 - **登录接口没有限流。** 注册有防滥用措施（域名白名单、一次性邮箱拦截、可选 Turnstile），密码登录没有。请在反向代理上配置限流。
 

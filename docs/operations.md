@@ -101,6 +101,12 @@ Agent `401` responses stay `{"error":"unauthorized"}`; the controller log names 
 
 Take a database backup first. Migrations are forward-only; rolling back means restoring.
 
+If `usage_records` holds millions of rows, build the index of migration `0100` before the upgrade. Building it at startup blocks writes to the table and counts against the 30 seconds all migrations share:
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_usage_username_timestamp ON usage_records(username, timestamp DESC);
+```
+
 ### From source
 
 ```bash
@@ -153,11 +159,15 @@ On each node it runs `install_agent_local.sh AGENT_BINARY_ONLY=1`, which verifie
 
 The controller accepts reports from older agents. Do not run a newer agent against an older controller: agents may send fields the controller does not understand.
 
+A feature that needs a newer agent reports that per node: SSH key sync fails on a node, with the reason on the user's page, until its agent is upgraded.
+
 ## Database maintenance
 
 Migrations run automatically at controller startup, in order, from `database/migrations/`. Startup fails if a migration fails; the controller does not start with a partially migrated schema.
 
 Usage records grow continuously. Set process-sample retention in the data tools on Admin → Process audit, or call the retention API. A setting of N days keeps exactly the trailing N×24 hours and advances continuously; the drawer shows how many samples exist, how far back they reach, and how many a new window would delete before you save it. Daily usage summaries are never pruned, so totals outlive the raw rows. `POST /api/admin/usage/delete-range` deletes a date range irreversibly — take a backup first and check the range estimate endpoint before running it; the affected daily summaries are reduced by exactly the deleted rows.
+
+The capacity trend reads `node_gpu_daily_usage`, one small row per node and day, which the controller aggregates from the raw samples and never prunes. Days whose raw samples were pruned before they were aggregated cannot be filled in later.
 
 Telemetry tables (`node_runtime_snapshots`, `metric_reports`) are pruned once a day at `telemetry_prune_time` in small batches; see [Configuration](configuration.md#telemetry-retention).
 

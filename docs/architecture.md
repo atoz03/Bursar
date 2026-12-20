@@ -15,7 +15,7 @@ The Go controller:
 - applies PostgreSQL migrations at startup;
 - stores identities, account mappings, points, prices, usage, policies, audit records, and runtime settings;
 - calculates usage cost and queues node actions;
-- runs monthly points, retention, reminder, and HA schedulers;
+- runs monthly points, retention, capacity, reminder, and HA schedulers;
 - reads backup status files produced by system-level backup jobs.
 
 ### Node Agent
@@ -24,7 +24,7 @@ The Go agent runs on each Linux compute node. It collects hardware and process s
 
 ### Web UI
 
-The Vue application is compiled into `web/dist`. The controller serves the static files and the API from the same origin, which keeps cookie and CSRF handling simple. During development, Vite proxies API traffic to `127.0.0.1:8080`.
+The Vue application is compiled into `web/dist`. The controller serves the static files and the API from the same origin, which keeps cookie and CSRF handling simple. Files under `/static` carry a content hash in their name and are cached for a year, while `index.html` is revalidated on every load, so a new release appears after a normal refresh. During development, Vite proxies API traffic to `127.0.0.1:8080`.
 
 ### PostgreSQL
 

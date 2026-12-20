@@ -36,6 +36,8 @@
 
 **每次写操作都返回 `csrf_required`。** 客户端必须携带来自 `GET /api/auth/me` 的 `X-CSRF-Token`。使用不带该头的工具重放会话 cookie 时也会出现这个错误。
 
+**容量趋势为空。** 它至少需要一个已过完的自然日的进程样本，首次汇总在控制器启动约两分钟后进行。HA 备机显示的是从主控同步来的数据。
+
 **所有人同时被登出。** `auth_secret` 发生了变化。会话用它签名，修改后全部失效。
 
 ## 鉴权与访问
@@ -66,11 +68,13 @@
 
 **`/api/metrics` 返回 `422`。** 上报早于 `metrics_max_report_age_hours`，或补报没有有效时间戳。Agent 会把这类上报移入 `pending.dead.jsonl`，不再重试。先检查节点时钟；重新排队死信的方法见 [Node Agent](node-agent.md#积压上报与死信)。
 
+**SSH 公钥同步失败。** 用户页面会显示节点返回的原因。“节点 Agent 版本过旧”表示该 Agent 尚不支持公钥同步，需要升级。其余原因说明 Agent 在家目录中发现的问题，例如符号链接或标记损坏，见 [Node Agent](node-agent.md#托管-ssh-公钥)。在节点上修正后重新同步即可。
+
 ## 数据库
 
 **`too many connections`。** 其它客户端占用了连接池，或多个控制器指向同一个数据库。一个数据库只应有一个控制器写入。
 
-**查询逐渐变慢。** 未在管理端 → 进程审计设置进程样本保留天数时，`usage_records` 会一直增长。`node_runtime_snapshots` 与 `metric_reports` 按 `telemetry_retention_days` 每天清理；已有的大 `metric_reports` 表建议在升级前用 `CREATE INDEX CONCURRENTLY` 预建 `idx_metric_reports_timestamp`，迁移 `0089` 便无需再建索引。
+**查询逐渐变慢。** 未在管理端 → 进程审计设置进程样本保留天数时，`usage_records` 会一直增长。`node_runtime_snapshots` 与 `metric_reports` 按 `telemetry_retention_days` 每天清理；已有的大 `metric_reports` 表建议在升级前用 `CREATE INDEX CONCURRENTLY` 预建 `idx_metric_reports_timestamp`，迁移 `0089` 便无需再建索引。大的 `usage_records` 表与 `idx_usage_username_timestamp`（迁移 `0100`）同理，见[运维手册](operations.md#升级)。
 
 **删除用量区间后磁盘空间没有释放。** PostgreSQL 会在内部复用这些空间。若需要归还给文件系统，请执行 `VACUUM`。
 

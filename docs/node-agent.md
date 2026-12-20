@@ -139,6 +139,25 @@ The controller deduplicates on `report_id`, so a report that was already recorde
 
 Processes of accounts with a UID below 1000, and of `nobody`, are system daemons, not platform users: the agent does not report them, so they are never billed, and it never runs process-termination actions against them or `root`. The controller also drops processes of well-known daemon accounts (`root`, `gdm`, `messagebus`, `systemd-*`, …) from reports sent by older agents, unless the node reports a regular account with that name.
 
+## Managed SSH keys
+
+When a user syncs their SSH public keys, the agent updates `~/.ssh/authorized_keys` of the bound local account. It rewrites only the lines between these markers, adds the block at the end if there is none, and leaves every other line as it is:
+
+```text
+# BEGIN GPU-OPS MANAGED KEYS
+# END GPU-OPS MANAGED KEYS
+```
+
+The agent runs as root in a directory the user controls, so it refuses to write, and reports why, when:
+
+- the account does not exist on the node, or is `root` or another system account;
+- the home directory does not belong to the account;
+- `.ssh` is a symbolic link, is not a directory, or belongs to another account;
+- `authorized_keys` is a symbolic link or not a regular file, has other hard links, belongs to another account, belongs to root and is not readable by the account, or is larger than 1 MiB;
+- the markers do not pair up, because managed keys could then no longer be told apart from the user's own.
+
+New content goes to a temporary file in `.ssh`, mode `0600` and owned by the account, which then replaces `authorized_keys` in one step. Write permission for group and others is removed, since sshd ignores the file otherwise. A file that is already up to date is not touched.
+
 ## Time sync
 
 Billing windows and replay deduplication depend on node clocks. `scripts/configure_time_sync_local.sh` keeps whatever daemon the node already runs (chrony, systemd-timesyncd, or ntpd), points it at `TIME_SYNC_SERVER`, and only slews the clock, never steps it:

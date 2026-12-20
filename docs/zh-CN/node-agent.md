@@ -139,6 +139,25 @@ jq -c .report pending.dead.jsonl >> pending.jsonl
 
 UID 小于 1000 的账号以及 `nobody` 是系统守护进程，不是平台用户：Agent 不上报它们的进程，因此不会计费，也从不对它们或 `root` 执行清理进程类动作。对于较旧 Agent 的上报，控制器也会丢弃常见守护进程账号（`root`、`gdm`、`messagebus`、`systemd-*` 等）的进程，除非该节点上报了同名的普通账号。
 
+## 托管 SSH 公钥
+
+用户同步 SSH 公钥时，Agent 会更新其绑定的本地账号的 `~/.ssh/authorized_keys`。它只改写下面两个标记之间的内容，没有该区块时追加到文件末尾，其余各行原样保留：
+
+```text
+# BEGIN GPU-OPS MANAGED KEYS
+# END GPU-OPS MANAGED KEYS
+```
+
+Agent 以 root 身份在用户可控的目录中操作，因此遇到以下情况会拒绝写入并报告原因：
+
+- 节点上没有该账号，或它是 `root` 或其他系统账号；
+- 家目录不属于该账号；
+- `.ssh` 是符号链接、不是目录，或属于其他账号；
+- `authorized_keys` 是符号链接或不是普通文件、有其他硬链接、属于其他账号、属于 root 且该账号不可读，或大于 1 MiB；
+- 标记不成对：此时已无法区分托管公钥与用户自己的公钥。
+
+新内容先写入 `.ssh` 中的临时文件（权限 `0600`，归该账号所有），再一次性替换 `authorized_keys`。组与其他用户的写权限会被去掉，否则 sshd 会忽略该文件。内容已是最新时不改动文件。
+
 ## 时间同步
 
 计费窗口与补报去重都依赖节点时钟。`scripts/configure_time_sync_local.sh` 沿用节点上已在运行的守护进程（chrony、systemd-timesyncd 或 ntpd），把时间源设为 `TIME_SYNC_SERVER`，全程只平滑校正（slew），从不跳变：

@@ -96,6 +96,10 @@ CI 会执行同样的检查，并额外运行 PostgreSQL 集成测试、构建�
 
 **路由。** 新增路由意味着需要同步更新两种语言的 [API 参考](api-reference.md)，并明确决定它属于 Web 路由、内部路由，还是两者都有。
 
+**共享读取。** 页面轮询的全集群数据通过 `controller/read_cache.go` 中的 `shared*` 方法读取。只缓存对所有调用者都相同的数据，读取之后再按权限过滤。`/api/admin` 下的写路由由中间件自动清空缓存。
+
+**Element Plus。** 只有在 `web/src/lib/elementPlus.ts` 中登记的组件与样式才会打包。模板用到新组件时，请在该文件中登记并引入其样式。未登记的组件在生产构建中会原样输出成未知标签且不报错；`pnpm build` 会先运行 `vue-tsc`，由它报错。
+
 **界面文案。** 界面以中文编写，英文模式通过 `web/src/lib/zhToEn.dict.ts` 翻译每条文案：每条文案一行有序的 `"原文": "English"`，键为合并空白后的原文。修改界面文案后，在 `web/` 下执行 `node scripts/check-ui-translations.mjs`。缺少英文的文案会让检查失败；加 `--verbose` 还会列出已不再使用、应当删除的条目。
 
 ## 测试

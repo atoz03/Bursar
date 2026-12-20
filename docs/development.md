@@ -96,6 +96,10 @@ CI runs the same checks plus the PostgreSQL integration tests and a container im
 
 **Routes.** Adding a route means updating [api-reference.md](api-reference.md) in both languages. Decide deliberately whether it belongs on the Web router, the internal router, or both.
 
+**Shared reads.** Cluster-wide data that pages poll goes through the `shared*` methods in `controller/read_cache.go`. Cache only data that is identical for every caller, and apply permissions after reading it. Write routes under `/api/admin` clear the cache through middleware.
+
+**Element Plus.** Only the components and styles registered in `web/src/lib/elementPlus.ts` are bundled. When a template uses a new component, register it and import its stylesheet there. An unregistered component renders as an unknown tag in production without an error; `vue-tsc`, which `pnpm build` runs first, reports it.
+
 **Interface text.** The UI is written in Chinese, and its English mode translates every string through `web/src/lib/zhToEn.dict.ts`: one sorted `"source": "English"` entry per string, keyed by the source text with whitespace collapsed. After changing UI text, run `node scripts/check-ui-translations.mjs` from `web/`. It fails when a string has no English entry; `--verbose` also lists entries that are no longer used, which should be deleted.
 
 ## Testing

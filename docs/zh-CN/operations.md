@@ -101,6 +101,12 @@ Agent 收到的 `401` 响应仍是 `{"error":"unauthorized"}`；控制器日志�
 
 先做数据库备份。迁移只向前执行，回滚意味着恢复备份。
 
+`usage_records` 达到数百万行时，请在升级前预建迁移 `0100` 的索引。在启动时建索引会阻塞对该表的写入，并占用全部迁移共用的 30 秒时限：
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_usage_username_timestamp ON usage_records(username, timestamp DESC);
+```
+
 ### 源码方式
 
 ```bash
@@ -153,11 +159,15 @@ bash scripts/deploy_node_agent_artifact.sh --rollback latest --nodes node-01
 
 控制器接受较旧 Agent 的上报。不要用较新的 Agent 对接较旧的控制器：Agent 可能发送控制器无法识别的字段。
 
+需要新版 Agent 的功能会逐节点提示：在 Agent 升级之前，SSH 公钥同步在该节点上会失败，原因显示在用户页面上。
+
 ## 数据库维护
 
 控制器启动时按顺序自动执行 `database/migrations/` 中的迁移。任一迁移失败都会导致启动失败，控制器不会带着半迁移的 schema 运行。
 
 用量记录会持续增长。请在管理端 → 进程审计的数据工具中设置进程样本保留天数，或调用保留策略接口。设为 N 天即精确保留最近 N×24 小时并持续滚动；抽屉会显示现有样本数、最早样本时间，以及保存前新窗口将删除的样本数。每日用量汇总永不清理，原始记录删除后汇总仍在。`POST /api/admin/usage/delete-range` 会不可逆地删除某个日期区间——执行前先备份，并用区间估算接口确认范围；受影响的每日汇总会精确减去被删除的记录。
+
+容量趋势读取 `node_gpu_daily_usage`：每个节点每天一行，由控制器从原始样本汇总，永不清理。原始样本在汇总之前已被清理的日期，之后无法补齐。
 
 遥测表（`node_runtime_snapshots`、`metric_reports`）每天在 `telemetry_prune_time` 分小批清理，见 [配置参考](configuration.md#遥测保留)。
 

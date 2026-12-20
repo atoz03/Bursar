@@ -36,6 +36,8 @@ The default port is now `8080`. Deployments created before this change used `600
 
 **`csrf_required` on every write.** The client must send `X-CSRF-Token` from `GET /api/auth/me`. This also appears when a session cookie is being replayed by a tool that does not carry the header.
 
+**The capacity trend is empty.** It needs at least one completed day of process samples, and the first aggregation runs about two minutes after the controller starts. On an HA standby it shows what was copied from the primary.
+
 **Everyone was logged out at once.** `auth_secret` changed. Sessions are signed with it, so changing it invalidates all of them.
 
 ## Authentication and access
@@ -66,11 +68,13 @@ The default port is now `8080`. Deployments created before this change used `600
 
 **`422` on `/api/metrics`.** The report is older than `metrics_max_report_age_hours`, or a replay carries no valid timestamp. The agent moves such reports to `pending.dead.jsonl` instead of retrying them. Check the node clock first; see [Node agent](node-agent.md#report-backlog-and-dead-letters) to requeue dead letters.
 
+**SSH key sync fails.** The user's page shows the node's reason. `The node agent is too old to sync SSH keys` (`节点 Agent 版本过旧，尚不支持公钥同步`) means the agent predates key sync and needs an upgrade. The other reasons name what the agent found in the home directory, such as a symbolic link or damaged markers; see [Node agent](node-agent.md#managed-ssh-keys). Fix it on the node and sync again.
+
 ## Database
 
 **`too many connections`.** Other clients are consuming the pool, or several controllers point at one database. Only one controller should write to a database.
 
-**Queries slow down over time.** `usage_records` grows until process-sample retention is set under Admin → Process audit. `node_runtime_snapshots` and `metric_reports` are pruned daily according to `telemetry_retention_days`; an existing large `metric_reports` table benefits from building `idx_metric_reports_timestamp` with `CREATE INDEX CONCURRENTLY` before upgrading, so migration `0089` has nothing left to build.
+**Queries slow down over time.** `usage_records` grows until process-sample retention is set under Admin → Process audit. `node_runtime_snapshots` and `metric_reports` are pruned daily according to `telemetry_retention_days`; an existing large `metric_reports` table benefits from building `idx_metric_reports_timestamp` with `CREATE INDEX CONCURRENTLY` before upgrading, so migration `0089` has nothing left to build. The same applies to a large `usage_records` table and `idx_usage_username_timestamp` (migration `0100`); see [Operations](operations.md#upgrades).
 
 **Deleting a usage range did not free disk space.** PostgreSQL reuses the space internally. Run `VACUUM` if you need it returned to the filesystem.
 

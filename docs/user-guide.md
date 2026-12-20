@@ -76,6 +76,24 @@ The balance API requires a credential. On a managed node the helper reads it fro
 
 If a process of yours holds GPU memory while its GPU stays idle (two hours by default), you get a GPU idle reminder; the platform never ends the process. Under **Notifications** you can also subscribe to the monthly budget alert, sent once a month when your points used reach a share of your monthly grant (80% by default).
 
+**Free GPU Alerts**, also on **My Nodes**, tells you when GPUs open up. Pick a node or a GPU model and how many free GPUs you need. When two reports in a row meet the condition, each of your notification channels subscribed to **Free GPU Alerts** gets one message and the alert ends; add it again for another. A GPU is free when it has no compute process and less than 5% of its memory is in use. Only GPUs you may use on your bound nodes are counted, and an alert for a model needs that many on a single node. You can have five alerts active at once. An alert does not reserve anything, so log in soon after it arrives.
+
+## SSH public keys
+
+Under **Node accounts → SSH Public Keys** you add your public keys once and sync them to every node you have an account on, instead of editing `authorized_keys` on each node.
+
+```bash
+ssh-keygen -t ed25519          # on your own computer, if you have no key pair yet
+cat ~/.ssh/id_ed25519.pub      # paste this line; never upload the file without .pub
+```
+
+You can keep up to ten keys: Ed25519, ECDSA, FIDO (`sk-`), or RSA with at least 2048 bits.
+
+- Only the lines between `# BEGIN GPU-OPS MANAGED KEYS` and `# END GPU-OPS MANAGED KEYS` in `~/.ssh/authorized_keys` are rewritten. Keys you added yourself stay as they are; do not edit between the markers.
+- A deleted key keeps working on a node until that node syncs. Offline nodes sync when they come back.
+- Unbinding a node account does not remove synced keys. Delete the keys and sync before you request the unbind.
+- When a sync fails, the page shows why, for example because `.ssh` or `authorized_keys` is a symbolic link, or a marker line is damaged. Fix the cause on the node, then choose **Sync** again.
+
 ## Registering and binding accounts
 
 When the cluster blocks SSH for unregistered accounts, register before you can log in:

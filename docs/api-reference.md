@@ -17,6 +17,8 @@ The HTTP contract for agents, node-side helpers, and operator scripts. This is a
 
 **Listener placement.** When `internal_listen_addr` is configured, agent, registry, and HA routes are served only on the internal listener (default `8081`). When it is empty, they are also mounted on the Web listener (default `8080`).
 
+**Compression and freshness.** The Web listener gzip-compresses text and JSON responses of 1 KB or more when the request accepts it. Cluster-wide data that pages poll — the node list and metrics, cluster health, storage, idle GPUs, and live nodes — is read from a snapshot up to 3 seconds old (5 seconds for per-account storage usage). Every write under `/api/admin` clears it. Permissions are checked on each request, so revoked access takes effect immediately.
+
 ## Health and metrics
 
 ### `GET /healthz`
@@ -112,13 +114,23 @@ Requires `X-Agent-Token`. Returns pending actions for the calling node.
 
 ### `POST /api/node/actions/:id/result`
 
-Requires `X-Agent-Token`, bound to `node_id`. Acknowledges a durable node account action (account creation or UID/GID alignment). Such actions carry an `action_token` that is valid for one delivery.
+Requires `X-Agent-Token`, bound to `node_id`. Acknowledges a durable node account action (account creation, UID/GID alignment, or SSH key sync). Such actions carry an `action_token` that is valid for one delivery.
 
 ```json
 {"node_id":"node-01","action_token":"<delivery token>","success":true,"error":""}
 ```
 
 A receipt whose token has expired or been superseded returns `200` with `"accepted": false` and does not change the action. A delivery that is not acknowledged within its 60-second lease is offered again until the action's attempt limit is reached.
+
+### Node action `sync_ssh_keys`
+
+Updates the managed block of a local account's `~/.ssh/authorized_keys`. [Node agent](node-agent.md#managed-ssh-keys) describes what the agent checks on the node.
+
+```json
+{"type":"sync_ssh_keys","action_id":42,"action_token":"<delivery token>","username":"alice","ssh_public_keys":["ssh-ed25519 AAAA..."]}
+```
+
+`ssh_public_keys` holds every key the user has registered, as `type base64` without options or comments. An empty array removes the block; a missing field is an error. A node account has at most one unfinished sync, and a later one replaces its content. It is offered up to five times, and an offline node receives it when it comes back. While an account creation for the same account is unfinished, the sync waits, because provisioning rewrites the whole file. An agent that predates this action reports it as unknown, and the sync fails until that agent is upgraded.
 
 ## User endpoints
 
@@ -168,6 +180,41 @@ A positive amount is credited to the non-expiring top-up pool, after first repay
 All require a session cookie: `GET /api/user/me`, `/me/balance`, `/me/usage`, `/me/points-increments`, `/me/profile`, `/me/profile-change-requests`, `/accounts`, `/requests`.
 
 `GET /api/user/nodes/live` returns the caller's bound nodes for **My Nodes**. Each node carries `ssh_host`, the shared SSH host from Setup (empty when none is set), and `ssh_port`: the node ID when it is a number from 1 to 65535, otherwise `22` — the same convention account provisioning uses. The page builds **Copy SSH** and **Export SSH Config** from these two fields.
+
+### `/api/user/gpu-watches`
+
+Free GPU alerts of the signed-in user.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /api/user/gpu-watches` | `watches`: active alerts and those triggered in the last 7 days; also `active_count`, `max_active`, and `notify_channel_count`, the user's enabled channels subscribed to the event |
+| `POST /api/user/gpu-watches` | Add an alert |
+| `DELETE /api/user/gpu-watches/:id` | Cancel an active alert (`"result":"cancelled"`) or remove a triggered one (`"removed"`) |
+
+```json
+{"target_type":"node","target_value":"node-01","min_free_gpus":2}
+```
+
+`target_type` is `node` or `gpu_model`. An alert covers only nodes the user is bound to, and a model alert must be met on a single node. A GPU is free when it has no compute process and less than 5% of its memory is in use; GPUs hidden from the user, or exclusively assigned to someone else, are not counted. When two consecutive live reports meet the condition, the alert becomes `triggered` and `user.gpu.available` is sent once to the user's channels. The count of consecutive reports is kept in controller memory and starts again after a restart. An HA standby does not evaluate alerts.
+
+A failed request carries a `reason`: `gpu_watch_duplicate` or `gpu_watch_limit_reached` (five active alerts) with `409`; `node_not_mapped` or `gpu_watch_role_unsupported` (administrators receive no personal events) with `403`; `invalid_target_type`, `invalid_min_free_gpus`, `gpu_model_not_found`, or `node_gpu_unknown` with `400`.
+
+### `/api/user/ssh-keys`
+
+SSH public keys of the signed-in user.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /api/user/ssh-keys` | `keys`, `max_keys`, and `targets`: the sync state of each bound node account |
+| `POST /api/user/ssh-keys` | Add a key; `"sync": true` also syncs every bound account |
+| `DELETE /api/user/ssh-keys/:id` | Delete a key; `?sync=1` also syncs every bound account |
+| `POST /api/user/ssh-keys/sync` | Sync every bound account, or only those on `node_ids`; `queued` is the number of accounts |
+
+```json
+{"label":"laptop","public_key":"ssh-ed25519 AAAA... me@laptop","sync":true}
+```
+
+A key must be one OpenSSH line: Ed25519, ECDSA P-256/384/521, FIDO (`sk-`), or RSA with at least 2048 bits. Private keys, several lines, options such as `command=`, SSH certificates, and DSA keys are refused with `400`; a duplicate key or an eleventh key with `409`. The `state` of a target is `never` (no successful sync yet), `queued`, `synced`, `outdated` (the keys changed, or the account was provisioned again, after the last sync), or `failed` with `last_error`. `key_count` is the number of managed keys on the node as of the last successful sync. Deleting a platform account deletes its keys, and restoring the account does not bring them back.
 
 ## Registration and account binding
 
@@ -248,6 +295,7 @@ CPU billing uses the reserved model name `CPU_CORE`, priced per core-minute (100
 | `GET /api/admin/usage/days` | Dates that have records, with row counts and estimated CSV size |
 | `GET /api/admin/usage/range-estimate` | Row count and size for a date range, before exporting or deleting |
 | `POST /api/admin/usage/delete-range` | Irreversibly deletes `usage_records` in a range |
+| `GET /api/admin/usage/capacity-trend` | GPU utilisation and capacity by day, GPU model, and node; see [Capacity trend](#capacity-trend) |
 | `GET`/`POST /api/admin/usage/retention` | Read or set process-sample retention (`retention_days`, 0–3650; `0` keeps everything). A setting of N days keeps the trailing N×24 hours; the response reports the stored samples, the oldest one, and how many the window would delete |
 
 Delete request and response:
@@ -259,6 +307,19 @@ Delete request and response:
 ```json
 {"ok":true,"records_before":1200,"deleted_records":1200}
 ```
+
+### Capacity trend
+
+`GET /api/admin/usage/capacity-trend` requires a super administrator. `days` defaults to 30 and is clamped to 1–90. The range is made of whole days in Beijing time and ends on the last aggregated day, normally yesterday. Days before aggregation began are left out, so `days` in the response can be smaller than `requested_days`. The response also carries `from`, `to`, `generated_at`, and:
+
+- `summary`: `node_count`, `gpu_count`, `capacity_gpu_hours` (current GPUs × 24 × `days`), `active_gpu_hours`, `utilization_pct`, `active_users` (accounts with usage, including unmapped local accounts), and `points_consumed`;
+- `by_node`: the same measures per node, with `node_name` (the reported hostname), `gpu_model`, `idle_pct`, `peak_day`, and `peak_gpu_hours`;
+- `by_model`: node and GPU counts, capacity, GPU-hours used, utilisation, and points per GPU model;
+- `daily`: GPU-hours used, capacity, utilisation, active users, and points per day.
+
+`active_gpu_hours` is the time a GPU has a compute process on it, counted once however many processes share the GPU, so it differs from the per-process `gpu_hours` of the monthly bill. `utilization_pct` and `idle_pct` are `null` where there is no GPU capacity. `format=csv` exports one row per node, and the export is audited.
+
+The controller aggregates `usage_records` into `node_gpu_daily_usage` about two minutes after startup and then checks every hour. It fills in missing days, as far back as the raw samples reach, and recomputes the last eight days once a day so that replayed reports are included. An HA standby does not aggregate.
 
 ### Nodes
 

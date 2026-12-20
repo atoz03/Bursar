@@ -209,7 +209,7 @@ location / {
 }
 ```
 
-在代理侧配置证书与现代 TLS 策略。HTTPS 生效后设置 `cookie_secure: true`。不要把 PostgreSQL 或控制器内部监听暴露到公网。
+控制器自行压缩响应并设置缓存头，代理无需为此配置规则。在代理侧配置证书与现代 TLS 策略。HTTPS 生效后设置 `cookie_secure: true`。不要把 PostgreSQL 或控制器内部监听暴露到公网。
 
 ## 7. 配置内部监听
 

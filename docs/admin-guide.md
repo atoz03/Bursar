@@ -49,6 +49,7 @@ The console follows the browser: phones and narrow windows get a mobile layout w
 | --- | --- |
 | Node management | `/admin/nodes` |
 | Process audit | `/admin/usage` |
+| Capacity trend | `/admin/usage?tab=capacity` |
 | Points management | `/admin/points` |
 | Monthly billing | `/admin/points?tab=billing` |
 
@@ -108,7 +109,7 @@ The same reports drive two alerts. `gpu.hardware.alert` fires when a node report
 
 ## Audit trail
 
-Cluster overview → **Audit** (super administrators) records every change an administrator or power user makes in the console or through the API — Setup, points and recharges, SSH lists and the SSH guard, node actions and limits, account mapping and provisioning, notification channels, HA, platform users and roles — and the CSV exports of users, usage, monthly billing, and the audit trail itself. Successful, failed, and permission-denied requests are all recorded with the operator and role, action, target, result, summary, and client IP; the detail view shows the request and result and, for some actions, the state before the change.
+Cluster overview → **Audit** (super administrators) records every change an administrator or power user makes in the console or through the API — Setup, points and recharges, SSH lists and the SSH guard, node actions and limits, account mapping and provisioning, notification channels, HA, platform users and roles — and the CSV exports of users, usage, the capacity trend, monthly billing, and the audit trail itself. Successful, failed, and permission-denied requests are all recorded with the operator and role, action, target, result, summary, and client IP; the detail view shows the request and result and, for some actions, the state before the change.
 
 Passwords, tokens, private keys, and extraction codes are replaced with `[redacted]` before they are stored, and webhook addresses keep only their host. Recording is best-effort: a failed audit write never fails the operation. The list shows the newest 500 matching entries, and a CSV export holds up to 20,000.
 
@@ -117,6 +118,12 @@ Passwords, tokens, private keys, and extraction codes are replaced with `[redact
 The process audit page shows one row per platform user and local account for the applied time range: nodes, sample and process counts, peak CPU and memory, cost, and kills, all sortable. Expanding a row loads that account's samples and kill records for the same range, so the detail always matches the row. The page lists facts; it does not label anyone as risky.
 
 Process-sample retention lives in the page's data tools. A setting of N days keeps exactly the trailing N×24 hours and advances continuously; before you save, the drawer shows how many samples exist, how far back they reach, and how many the new window would delete. Daily usage summaries are kept when raw samples are pruned.
+
+**Capacity trend** (Process audit → **Capacity Trend**, super administrators) shows GPU utilisation over the last 7 or 30 days: GPU-hours used against capacity, active users, and points used, by day, by GPU model, and by node. The CSV export has one row per node.
+
+- GPU-hours used is the time a GPU has a compute process on it, counted once however many processes share the GPU. The monthly bill's GPU process hours add up per process, so the two figures are not meant to match.
+- Capacity is each node's current GPU count × 24 hours × days. Only completed days in Beijing time are counted, never today. After GPUs are removed from a node, its past utilisation can exceed 100%.
+- The controller aggregates the data in the background, starting about two minutes after startup and then checking every hour. After an upgrade it fills in up to 90 days of history, as far back as the raw process samples reach. The daily results are kept.
 
 ## Points management
 
@@ -151,6 +158,8 @@ Mapping identity is matched exactly on node ID plus node account. Editing a mapp
 **Account provisioning.** Provisions a node account and delivers credentials as ciphertext in the platform plus an extraction code by email. If the account is already mapped to the same platform user, a second confirmation allows regenerating and resending.
 
 Account creation and UID/GID alignment actions are persisted, retried under a lease, and complete only when the node acknowledges them. Failure reasons are shown in the not-ready account details.
+
+**SSH public keys.** Users maintain their own keys under **Node accounts → SSH Public Keys** and sync them to the node accounts bound to them. The platform manages only the lines between the `GPU-OPS MANAGED KEYS` markers in `authorized_keys`; the key written at provisioning and keys users add themselves are left alone. Regenerating a key in account provisioning rewrites the whole file, which removes the managed keys until the user syncs again. Unbinding, force-unbinding, or deleting an account does not remove keys already written to a node; to refuse further logins right away, add the account to the SSH deny list. The controller log records each addition, deletion, and sync with the username and source IP, and additions and deletions with the key fingerprint.
 
 While provisioning, a recommendation panel ranks online nodes by current SSH and GPU load, free disk, accounts already assigned, users with the same advisor, and similarity between the applicant's request and those of existing users on the node. It is advisory; the administrator still chooses the node. To keep specific nodes out of the ranking, list their IDs in `PROVISION_BLOCKED_NODE_IDS` in `web/src/views/pages/AdminAccountProvision.vue`.
 
