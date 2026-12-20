@@ -11259,53 +11259,21 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 
 		// 节点总体 CPU 高负载告警与安全信号描述的是节点“当前”状态，补报不再记录。
 		if !replay {
-			// 节点总体 CPU 高负载告警（默认阈值 95%）：用于追踪疑似恶意账号并形成审计日志。
-			type userCPUStat struct {
-				username   string
-				cpuPercent float64
-			}
-			cpuByUser := map[string]float64{}
-			for _, proc := range data.Users {
-				user := strings.TrimSpace(proc.Username)
-				if user == "" {
-					continue
+			// 节点总体 CPU 高负载告警（默认阈值 95%）：仅归因真正高占用的用户与进程，不把同节点低占用/无关用户记入告警。
+			attr := attributeHighCPULoad(data.Users, data.CPUCount, cpuPercentSum)
+			if attr.UsageRatio >= 0.95 {
+				reason := fmt.Sprintf("节点 CPU 总负载 %.2f%%（阈值 95%%）", attr.UsageRatio*100.0)
+				if attr.ReasonSummary != "" {
+					reason += "；主要占用：" + attr.ReasonSummary
 				}
-				cpuByUser[user] += proc.CPUPercent
-			}
-			topUsers := make([]userCPUStat, 0, len(cpuByUser))
-			for user, sum := range cpuByUser {
-				topUsers = append(topUsers, userCPUStat{username: user, cpuPercent: round4(sum)})
-			}
-			sort.Slice(topUsers, func(i, j int) bool {
-				if topUsers[i].cpuPercent == topUsers[j].cpuPercent {
-					return topUsers[i].username < topUsers[j].username
+				topPayload := make([]map[string]any, 0, len(attr.TopUsers))
+				for _, u := range attr.TopUsers {
+					topPayload = append(topPayload, map[string]any{
+						"username":              u.Username,
+						"cpu_percent":           u.CPUPercent,
+						"share_of_node_percent": u.ShareOfNodePct,
+					})
 				}
-				return topUsers[i].cpuPercent > topUsers[j].cpuPercent
-			})
-			topN := 10
-			if len(topUsers) < topN {
-				topN = len(topUsers)
-			}
-			topPayload := make([]map[string]any, 0, topN)
-			relatedUsers := make([]string, 0, topN)
-			for i := 0; i < topN; i++ {
-				topPayload = append(topPayload, map[string]any{
-					"username":    topUsers[i].username,
-					"cpu_percent": topUsers[i].cpuPercent,
-				})
-				relatedUsers = append(relatedUsers, topUsers[i].username)
-			}
-			nodeCPUCount := data.CPUCount
-			if nodeCPUCount <= 0 {
-				nodeCPUCount = 1
-			}
-			totalCPUPercent := float64(nodeCPUCount) * 100.0
-			usageRatio := 0.0
-			if totalCPUPercent > 0 {
-				usageRatio = cpuPercentSum / totalCPUPercent
-			}
-			if usageRatio >= 0.95 {
-				reason := fmt.Sprintf("节点 CPU 总负载 %.2f%%（阈值 95%%）", usageRatio*100.0)
 				inserted, err := s.store.InsertNodeSecurityEventTx(
 					ctx,
 					tx,
@@ -11314,15 +11282,17 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 					"high_cpu_load",
 					"warning",
 					reason,
-					relatedUsers,
+					attr.RelatedUsers,
 					map[string]any{
 						"node_id":                data.NodeID,
 						"report_ts":              formatRFC3339InBeijing(reportTS),
 						"cpu_percent_sum":        round4(cpuPercentSum),
-						"node_cpu_count":         nodeCPUCount,
+						"node_cpu_count":         attr.NodeCPUCount,
 						"threshold_percent":      95.0,
-						"node_capacity_percent":  round4(totalCPUPercent),
-						"usage_ratio_percent":    round4(usageRatio * 100.0),
+						"node_capacity_percent":  round4(attr.TotalCPUPct),
+						"usage_ratio_percent":    round4(attr.UsageRatio * 100.0),
+						"related_usernames":      attr.RelatedUsers,
+						"high_load_processes":    attr.TopProcesses,
 						"top_user_cpu_breakdown": topPayload,
 					},
 					5*time.Minute,

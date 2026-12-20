@@ -909,8 +909,68 @@ func beijingDay(t time.Time) string {
 	return inBeijing(t).Format("2006-01-02")
 }
 
+type gpuAlertProcess struct {
+	Username string  `json:"username"`
+	PID      int32   `json:"pid"`
+	MemoryMB float64 `json:"memory_mb"`
+	Command  string  `json:"command,omitempty"`
+}
+
+func gpuAlertProcessesByIndex(procs []UserProcess) map[int32][]gpuAlertProcess {
+	out := make(map[int32][]gpuAlertProcess)
+	for _, proc := range procs {
+		user := strings.TrimSpace(proc.Username)
+		if user == "" || len(proc.GPUUsage) == 0 {
+			continue
+		}
+		cmd := strings.TrimSpace(proc.Command)
+		if len(cmd) > 120 {
+			cmd = cmd[:120]
+		}
+		for _, g := range proc.GPUUsage {
+			if g.GPUID < 0 {
+				continue
+			}
+			out[g.GPUID] = append(out[g.GPUID], gpuAlertProcess{
+				Username: user,
+				PID:      proc.PID,
+				MemoryMB: round4(g.MemoryMB),
+				Command:  cmd,
+			})
+		}
+	}
+	for idx := range out {
+		sort.Slice(out[idx], func(i, j int) bool {
+			if out[idx][i].MemoryMB == out[idx][j].MemoryMB {
+				return out[idx][i].PID < out[idx][j].PID
+			}
+			return out[idx][i].MemoryMB > out[idx][j].MemoryMB
+		})
+		if len(out[idx]) > 5 {
+			out[idx] = out[idx][:5]
+		}
+	}
+	return out
+}
+
+func formatGPUAlertOwners(procs []gpuAlertProcess) string {
+	if len(procs) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(procs))
+	for _, p := range procs {
+		parts = append(parts, fmt.Sprintf("%s(pid=%d, %.0fMiB)", p.Username, p.PID, p.MemoryMB))
+	}
+	return "；进程：" + strings.Join(parts, ", ")
+}
+
 // gpuHardwareAlertEvents 把同一节点同类条件合并成一条通知（例如多张卡同时过热）。
 func gpuHardwareAlertEvents(nodeID string, fired []gpuHardwareCondition, tempThreshold float64, now time.Time) []AdminNotificationEvent {
+	return gpuHardwareAlertEventsWithProcesses(nodeID, fired, tempThreshold, nil, now)
+}
+
+func gpuHardwareAlertEventsWithProcesses(nodeID string, fired []gpuHardwareCondition, tempThreshold float64, procs []UserProcess, now time.Time) []AdminNotificationEvent {
+	procsByGPU := gpuAlertProcessesByIndex(procs)
 	byKind := map[string][]gpuHardwareCondition{}
 	for _, c := range fired {
 		byKind[c.Kind] = append(byKind[c.Kind], c)
@@ -947,7 +1007,7 @@ func gpuHardwareAlertEvents(nodeID string, fired []gpuHardwareCondition, tempThr
 		case gpuConditionECC:
 			lines := make([]string, 0, len(conds))
 			for _, c := range conds {
-				lines = append(lines, fmt.Sprintf("GPU %d（%s）：%d 次", c.GPUIndex, c.GPUName, int64(c.Value)))
+				lines = append(lines, fmt.Sprintf("GPU %d（%s）：%d 次%s", c.GPUIndex, c.GPUName, int64(c.Value), formatGPUAlertOwners(procsByGPU[c.GPUIndex])))
 			}
 			ev.Title = fmt.Sprintf("[GPU ECC] %s GPU %s 出现不可纠正错误", nodeID, joinGPUIndices(conds))
 			ev.Body = fmt.Sprintf("节点：%s\nECC 不可纠正错误（本次开机以来）：\n%s\n时间：%s", nodeID, strings.Join(lines, "\n"), reportAt)
@@ -955,7 +1015,7 @@ func gpuHardwareAlertEvents(nodeID string, fired []gpuHardwareCondition, tempThr
 		case gpuConditionThermal:
 			lines := make([]string, 0, len(conds))
 			for _, c := range conds {
-				lines = append(lines, fmt.Sprintf("GPU %d（%s）：%.0f℃", c.GPUIndex, c.GPUName, c.Value))
+				lines = append(lines, fmt.Sprintf("GPU %d（%s）：%.0f℃%s", c.GPUIndex, c.GPUName, c.Value, formatGPUAlertOwners(procsByGPU[c.GPUIndex])))
 			}
 			ev.Title = fmt.Sprintf("[GPU 过热] %s GPU %s ≥%.0f℃", nodeID, joinGPUIndices(conds), tempThreshold)
 			ev.Body = fmt.Sprintf("节点：%s\n温度：\n%s\n阈值：%.0f℃\n时间：%s", nodeID, strings.Join(lines, "\n"), tempThreshold, reportAt)
@@ -963,10 +1023,27 @@ func gpuHardwareAlertEvents(nodeID string, fired []gpuHardwareCondition, tempThr
 		}
 		if kind != gpuConditionDropped {
 			gpus := make([]map[string]any, 0, len(conds))
+			relatedSet := make(map[string]struct{})
+			relatedUsers := make([]string, 0)
 			for _, c := range conds {
-				gpus = append(gpus, map[string]any{"index": c.GPUIndex, "name": c.GPUName, "value": c.Value})
+				gpuProcs := procsByGPU[c.GPUIndex]
+				entry := map[string]any{"index": c.GPUIndex, "name": c.GPUName, "value": c.Value}
+				if len(gpuProcs) > 0 {
+					entry["processes"] = gpuProcs
+					for _, p := range gpuProcs {
+						if _, dup := relatedSet[p.Username]; !dup {
+							relatedSet[p.Username] = struct{}{}
+							relatedUsers = append(relatedUsers, p.Username)
+						}
+					}
+				}
+				gpus = append(gpus, entry)
 			}
+			sort.Strings(relatedUsers)
 			data["gpus"] = gpus
+			if len(relatedUsers) > 0 {
+				data["related_usernames"] = relatedUsers
+			}
 		}
 		ev.Data = data
 		out = append(out, ev)
@@ -1086,7 +1163,7 @@ func (s *Server) evaluateClusterGovernance(data MetricsData, gpuExpectedObserved
 	devices := normalizeMonitorGPUDevices(data.GPUDevices)
 	conds := gpuHardwareConditions(devices, data.MonitorMetricsAvailable, expected, tempThreshold)
 	if fired := s.gpuHWAlerts.observe(nodeID, conds, s.cfg.gpuAlertConsecutiveReports()); len(fired) > 0 {
-		events = append(events, gpuHardwareAlertEvents(nodeID, fired, tempThreshold, now)...)
+		events = append(events, gpuHardwareAlertEventsWithProcesses(nodeID, fired, tempThreshold, data.Users, now)...)
 	}
 
 	warn, crit := s.cfg.diskUsageThresholds()
