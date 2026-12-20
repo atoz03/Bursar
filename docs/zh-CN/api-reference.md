@@ -104,6 +104,8 @@
 
 `timestamp` 早于 `metrics_max_report_age_hours` 的上报会以 `422` 拒收；没有有效 RFC 3339 时间戳的补报（`"replay": true`，Agent 处理积压时发送）同样拒收；实时上报缺少时间戳或格式不对时，按接收时间入账。不要重试 `422`：问题在记录本身。补报只记录用量，不返回动作。系统账号的进程会从上报中丢弃，永不计费。
 
+上报还可以携带 `health` 对象——时间同步状态与偏差、NFS 挂载点的可达性与延迟、D 状态进程数、待补报条数、内核与 NVIDIA 驱动版本、NVIDIA Xid 计数以及本地挂载用量——以及逐卡的 `ecc_uncorrected`、`pcie_link_gen`、`pcie_link_gen_max`、`pcie_link_width`、`pcie_link_width_max`。不带这些字段的 Agent 照常上报，控制器保留最近一次收到的诊断快照。
+
 ### `GET /api/node/actions`
 
 需要 `X-Agent-Token`。返回该节点的待执行动作。
@@ -164,6 +166,8 @@
 ### 会话作用域的用户路由
 
 均需会话 cookie：`GET /api/user/me`、`/me/balance`、`/me/usage`、`/me/points-increments`、`/me/profile`、`/me/profile-change-requests`、`/accounts`、`/requests`。
+
+`GET /api/user/nodes/live` 为 **我的节点** 返回调用者已绑定的节点。每个节点带有 `ssh_host`（Setup 中设置的统一 SSH 入口，未设置时为空）和 `ssh_port`：节点编号是 1–65535 的数字时即为该编号，否则为 `22`，与开通节点账号时的约定一致。页面据此生成 **复制 SSH** 与 **导出 SSH 配置**。
 
 ## 注册与账号绑定
 
@@ -289,6 +293,41 @@ CPU 计费使用保留型号名 `CPU_CORE`，按核分钟计价（100% CPU ≈ 1
 | `DELETE /api/admin/power-racks/:code` | 删除机柜及其槽位分配 |
 | `POST /api/admin/power-racks/:code/nodes` | 把节点放入槽位（`node_id`、`slot_number`、`allocated_power_w`、`device_label`、`note`） |
 | `DELETE /api/admin/power-racks/:code/nodes/:node_id` | 把节点移出机柜 |
+
+### 集群健康
+
+以下路由均需要超级管理员，只列事实、不给结论。
+
+| 路由 | 用途 |
+| --- | --- |
+| `GET /api/admin/cluster/doctor` | 逐节点事实：在线状态与上报时延，Agent、内核与 NVIDIA 驱动版本，应有与上报 GPU 数，ECC 错误、最高温度、PCIe 降宽、Xid 计数，时间同步，NFS 挂载点，D 状态进程，待补报条数，以及根分区与最满挂载点的使用率。节点未上报的字段为 `null`；`gpu_alert` 给出告警阈值 |
+| `POST /api/admin/cluster/doctor/:node_id/gpu-baseline` | 卡被永久移除后，把节点的应有 GPU 数改为当前上报的卡数。节点由 `gpu_expected_counts` 固定时返回 `409`，没有监控数据时返回 `404` |
+| `GET /api/admin/storage/overview` | 全部节点的本地挂载点（按使用率从高到低），以及按绑定的平台账号合并的 `home_used_gb` 与 `quota_used_gb`。不上报逐挂载点数据的 Agent 回退到 `/`、`/home`、`/mnt` 合计，并标记 `legacy` |
+| `GET /api/admin/gpu/idle-processes` | 正在跟踪的“占用显存但所在 GPU 空闲”的进程，含空转时长与提醒状态，以及空转跟踪的 `config` |
+
+应有 GPU 数取节点上报过的最多卡数，除非 `gpu_expected_counts` 固定了它；`gpu_expected_source` 为 `observed` 或 `config`。相关通知事件：`gpu.hardware.alert`、`disk.usage.alert`、`gpu.idle.escalated`（超级管理员），以及发给进程所绑定平台用户的 `user.gpu.idle_reminder`。
+
+### 操作审计
+
+`GET /api/admin/audit-logs` 需要超级管理员，按时间倒序列出审计记录。过滤参数：`actor`、`action`（完整动作名如 `points.adjust`，或 `points` 这样的分组前缀）、`target_type`、`status`（`ok`、`error` 或 `denied`）、`q`（模糊匹配对象、摘要、操作人、动作、错误信息与来源 IP）、`from` 与 `to`（RFC 3339 或 `YYYY-MM-DD`；仅日期的 `to` 包含当天）、`limit`（默认 100，最大 500）、`offset`。响应包含 `logs`、`total`、动作目录 `actions` 与已知操作人 `actors`。`format=csv` 最多导出 20000 行；以 `=`、`+`、`-`、`@` 等公式字符开头的文本单元格会前置单引号，导出本身也会记入审计。
+
+控制器记录 `controller/audit_log.go` 中 `adminAuditRouteTable` 列出的 `/api/admin` 变更路由——包括 Setup、积分、SSH 名单与拦截、节点动作与限额、账号、通知通道、容灾和平台用户等——以及 `POST /api/users/:username/recharge` 和若干 CSV 导出；成功、失败与权限不足被拒绝都会记录。请求参数写入 `after_json`，密码、令牌、私钥、提取码等字段替换为 `[redacted]`，Webhook 地址只保留主机名。审计写库失败不影响原请求。
+
+### SSH 拦截灰度预览
+
+`GET /api/admin/ssh-guard/dry-run` 需要超级管理员，不修改任何数据。`days` 取 1–90（默认 30），按“拦截已生效”推演每个节点——依次判断豁免名单、黑名单、节点拉取的 `users.txt` 允许名单——返回：
+
+- `nodes`：逐节点的策略与计数，其中 `recent_auth_failures` 与 `guard_state_fetched_at` 是该节点 Agent 的 `401` 次数与最近一次成功拉取策略的时间，只保存在控制器内存中（最近 1 小时）；
+- `would_impact_now`：节点最近一次上报中仍活跃（有 SSH 会话或进程）且会被断开的账号；
+- `would_refuse_next_login`：`days` 天内登录过或有用量、下次登录会被拒绝的账号。
+
+每行账号带有 `reason`：`not_in_allowlist`、`in_denylist` 或 `exclusive_other`。
+
+### 月度账单
+
+`GET /api/admin/billing/monthly-report` 需要超级管理员。`month` 为 `YYYY-MM`（默认北京时间当月，不接受未来月份）。响应包含 `month`、`from`、`to`、`totals`、`budget_alert_ratio`，以及每个账号一行：`gpu_hours`（来自每日用量汇总的 GPU 进程小时）、`points_spent`、`monthly_grant`（按当前月度配置计算，仅普通用户）、`spent_ratio`、`points_granted`（本月金额为正、且不是月初重置或结转的积分记录之和）、`current_balance`（通用 + 结转 + 充值，当前值）、`exclusive_balance`、`top_node_type` 与 `node_count`。`format=csv` 导出账单，导出会记入审计。
+
+相关通知事件：`user.points.budget_alert`。普通用户当月已用积分达到月度额度 × `budget_alert_ratio` 时，向其本人的通知通道发送一次，每个账号每月一次。
 
 ### HA 与备份
 

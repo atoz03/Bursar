@@ -85,6 +85,7 @@ Set these in `/etc/gpu-cluster/node-agent.env`.
 | `GPU_BUS_MAP_CACHE_SECONDS` | `600` | GPU bus-ID map cache lifetime |
 | `GPU_INVENTORY_CACHE_SECONDS` | `1800` | GPU inventory cache lifetime |
 | `GPU_COMMAND_TIMEOUT_SECONDS` | `4` | Timeout for `nvidia-smi` calls |
+| `HEALTH_REFRESH_SECONDS` | `60` | Refresh interval of the health snapshot and the GPU ECC and PCIe fields |
 
 ### Installer options
 
@@ -151,6 +152,18 @@ Billing windows and replay deduplication depend on node clocks. `scripts/configu
 | `serve-local` | On the time server itself (usually the controller host): lets chrony keep serving the LAN at stratum 10 without an upstream |
 
 Run it on a node with `sudo TIME_SYNC_ACTION=check TIME_SYNC_SERVER=<address> bash scripts/configure_time_sync_local.sh`, through the installer with `TIME_SYNC_ONLY=1`, or across nodes with `deploy_node_agent_artifact.sh --time-sync check|prepare|apply|rollback --time-server <address>`. The last line of output is always `TIME_SYNC_RESULT=...`.
+
+## Health snapshot
+
+Each report carries a `health` snapshot for the **Health** tab of Cluster overview:
+
+- time sync: synchronised or not, the time source, and the clock offset, read from `timedatectl`, `chronyc`, systemd-timesyncd, or `ntpq`;
+- NFS: every NFS mount in `/proc/self/mounts` and every non-`noauto` NFS entry in `/etc/fstab`, with reachability and `statfs` latency;
+- the number of processes in uninterruptible sleep (D state) and the length of the report backlog;
+- kernel and NVIDIA driver versions, and the number of `NVRM: Xid` lines in `dmesg`;
+- size and usage of every local filesystem, skipping pseudo filesystems, `/boot`, snaps, and container storage.
+
+Every probe has a 2-second timeout and leaves its field empty when it fails. A mount whose previous `statfs` is still blocked, as on a dead NFS server, is not probed again until that call returns. GPU ECC and PCIe link fields come from a separate `nvidia-smi` query; if the driver rejects it, those fields are left out for 30 minutes and the regular GPU metrics are unaffected. When a GPU falls off the bus, the agent still reports every GPU `nvidia-smi` can read, so the controller can compare reported and expected GPU counts.
 
 ## Operating the service
 

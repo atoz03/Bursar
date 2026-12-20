@@ -6,6 +6,23 @@
 
 ## [未发布]
 
+### 新增
+
+- **集群健康**——集群总览为超级管理员新增 **巡检**、**存储**、**空转 GPU** 页签。Agent 上报带缓存的诊断快照（时间同步、NFS 可达性、D 状态进程、待补报条数、内核与驱动版本、Xid 计数、本地挂载；`HEALTH_REFRESH_SECONDS`）以及逐卡 ECC 与 PCIe 链路字段；控制器保存快照与每个节点的应有 GPU 数（迁移 `0096`），提供 `/api/admin/cluster/doctor`、`/api/admin/storage/overview` 与 `/api/admin/gpu/idle-processes`。
+- **健康通知**——`gpu.hardware.alert`（卡数少于应有数、ECC 不可纠正错误、过热）、`disk.usage.alert`（挂载使用率预警与严重）、`gpu.idle.escalated`，以及面向用户的 `user.gpu.idle_reminder`：提醒占用显存而所在 GPU 空闲的进程属主，从不结束进程。阈值由新增的 `gpu_alert_*`、`gpu_expected_counts`、`disk_usage_*`、`gpu_idle_*` 配置项控制。
+- **操作审计**——管理员与高级用户发起的变更（含 Setup、充值与 CSV 导出）记录在 `admin_audit_logs`（迁移 `0097`）中，敏感字段已脱敏，成功、失败与被拒绝都会记录。集群总览 → **审计** 可筛选和导出（`GET /api/admin/audit-logs`）。
+- **SSH 拦截灰度预览**——SSH 名单 → **灰度预览** 逐节点推演开启 SSH 拦截后当前会被断开、下次登录会被拒绝的账号，并展示最近的 Agent `401` 与策略拉取时间（`GET /api/admin/ssh-guard/dry-run`）。
+- **月度账单**——积分管理 → **月度账单** 按月列出每个账号的 GPU 进程小时、已用与发放积分以及余额，可导出 CSV（`GET /api/admin/billing/monthly-report`）；普通用户当月已用积分达到月度额度的 `budget_alert_ratio`（默认 `0.8`）时，发送一次 `user.points.budget_alert`。
+- **导出 SSH 配置**——**我的节点** 可按统一 SSH 入口与各节点端口生成 `~/.ssh/config` 条目；`/api/user/nodes/live` 新增 `ssh_port`。
+
+### 变更
+
+- **我的节点** 的 **复制 SSH** 在节点端口不是 22 时附带 `-p <端口>`。
+
+### 修复
+
+- `high_cpu_load` 安全事件只记录真正造成负载的用户并保存其占用最高的进程，不再把节点上 CPU 占用前十的用户全部列入；GPU ECC 与过热告警只列出该卡上的进程。
+
 ## [0.1.1] - 2026-12-14
 
 ### 修复

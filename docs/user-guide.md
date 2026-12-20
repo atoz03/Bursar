@@ -70,6 +70,12 @@ CONTROLLER_URL=https://gpu-ops.example.org balance-query
 
 The balance API requires a credential. On a managed node the helper reads it from `/etc/gpu-ops/query-token`. If you get an authentication error, ask your administrator to deploy that file — it is not something you can create yourself.
 
+## My Nodes
+
+**My Nodes** shows the nodes your accounts are bound to. When your administrator has set a shared SSH host, **Copy SSH** copies the login command, and **Export SSH Config** writes `~/.ssh/config` entries for the accounts you choose — `HostName` is the shared host, `Port` the node's port, and the `Host` alias the node ID — so `ssh <node ID>` works directly.
+
+If a process of yours holds GPU memory while its GPU stays idle (two hours by default), you get a GPU idle reminder; the platform never ends the process. Under **Notifications** you can also subscribe to the monthly budget alert, sent once a month when your points used reach a share of your monthly grant (80% by default).
+
 ## Registering and binding accounts
 
 When the cluster blocks SSH for unregistered accounts, register before you can log in:

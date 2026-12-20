@@ -104,6 +104,8 @@ Response:
 
 A report whose `timestamp` is more than `metrics_max_report_age_hours` old is rejected with `422`, and so is a replay (`"replay": true`, sent by an agent working through its backlog) without a valid RFC 3339 timestamp; a live report with a missing or invalid timestamp is accepted with the receive time. Do not retry a `422`: the record itself is the problem. Replays are recorded for usage only and return no actions. Processes of system accounts are dropped from a report and never billed.
 
+A report may also carry a `health` object — time-sync state and offset, NFS mount reachability and latency, the number of D-state processes, the report backlog, kernel and NVIDIA driver versions, the NVIDIA Xid count, and local mount usage — and per-GPU `ecc_uncorrected`, `pcie_link_gen`, `pcie_link_gen_max`, `pcie_link_width`, and `pcie_link_width_max`. Agents that omit them still report normally; the controller keeps the last health snapshot it received.
+
 ### `GET /api/node/actions`
 
 Requires `X-Agent-Token`. Returns pending actions for the calling node.
@@ -164,6 +166,8 @@ A positive amount is credited to the non-expiring top-up pool, after first repay
 ### Session-scoped user routes
 
 All require a session cookie: `GET /api/user/me`, `/me/balance`, `/me/usage`, `/me/points-increments`, `/me/profile`, `/me/profile-change-requests`, `/accounts`, `/requests`.
+
+`GET /api/user/nodes/live` returns the caller's bound nodes for **My Nodes**. Each node carries `ssh_host`, the shared SSH host from Setup (empty when none is set), and `ssh_port`: the node ID when it is a number from 1 to 65535, otherwise `22` — the same convention account provisioning uses. The page builds **Copy SSH** and **Export SSH Config** from these two fields.
 
 ## Registration and account binding
 
@@ -289,6 +293,41 @@ All routes require a super administrator.
 | `DELETE /api/admin/power-racks/:code` | Delete a rack and its slot assignments |
 | `POST /api/admin/power-racks/:code/nodes` | Place a node in a slot (`node_id`, `slot_number`, `allocated_power_w`, `device_label`, `note`) |
 | `DELETE /api/admin/power-racks/:code/nodes/:node_id` | Remove a node from the rack |
+
+### Cluster health
+
+All routes require a super administrator. They report facts and draw no conclusions.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /api/admin/cluster/doctor` | Per-node facts: online state and report age, agent, kernel, and NVIDIA driver versions, expected and reported GPU counts, ECC errors, maximum temperature, PCIe width downgrades, Xid count, time sync, NFS mounts, D-state processes, report backlog, and root and fullest mount usage. Fields a node did not report are `null`; `gpu_alert` holds the alert thresholds |
+| `POST /api/admin/cluster/doctor/:node_id/gpu-baseline` | Set a node's expected GPU count to the GPUs it reports now, after a GPU has been removed for good. `409` when `gpu_expected_counts` pins the node, `404` when the node has no monitoring data |
+| `GET /api/admin/storage/overview` | Every local mount on every node, fullest first, and per-account `home_used_gb` and `quota_used_gb` merged under the bound platform account. Agents without per-mount data fall back to the `/`, `/home`, and `/mnt` totals, flagged `legacy` |
+| `GET /api/admin/gpu/idle-processes` | Processes tracked as holding GPU memory on an idle GPU, with idle time and reminder state, plus the idle-tracking `config` |
+
+The expected GPU count is the most GPUs a node has ever reported, unless `gpu_expected_counts` pins it; `gpu_expected_source` is `observed` or `config`. Related notifications: `gpu.hardware.alert`, `disk.usage.alert`, and `gpu.idle.escalated` for super administrators, and `user.gpu.idle_reminder` for the platform user bound to the process.
+
+### Audit trail
+
+`GET /api/admin/audit-logs` requires a super administrator and lists recorded operations, newest first. Filters: `actor`, `action` (a full action such as `points.adjust`, or a group prefix such as `points`), `target_type`, `status` (`ok`, `error`, or `denied`), `q` (matches target, summary, actor, action, error, and client IP), `from` and `to` (RFC 3339 or `YYYY-MM-DD`; a date-only `to` is inclusive), `limit` (default 100, maximum 500), and `offset`. The response carries `logs`, `total`, the `actions` catalogue, and the known `actors`. `format=csv` exports up to 20,000 rows; a text cell that starts with a formula character such as `=`, `+`, `-`, or `@` gets a leading quote, and the export is itself audited.
+
+The controller records the changing routes under `/api/admin` that `adminAuditRouteTable` in `controller/audit_log.go` lists — Setup, points, SSH lists and guard, node actions and limits, accounts, notification channels, HA, and platform users among them — plus `POST /api/users/:username/recharge` and several CSV exports, whether the request succeeds, fails, or is refused for lack of permission. Request parameters are stored in `after_json` with passwords, tokens, private keys, and extraction codes replaced by `[redacted]` and webhook URLs cut to their host. A failed audit write never fails the request.
+
+### SSH guard dry run
+
+`GET /api/admin/ssh-guard/dry-run` requires a super administrator and changes nothing. With `days` from 1 to 90 (default 30), it evaluates every node as if its SSH guard were enforced — exemptions first, then the deny list, then the allow list the node downloads as `users.txt` — and returns:
+
+- `nodes`: per-node policy and counts, with `recent_auth_failures` and `guard_state_fetched_at` — the node's agent `401`s and its last successful policy download, both held in controller memory for the past hour;
+- `would_impact_now`: accounts active in the node's latest report (an SSH session or a process) that would be disconnected;
+- `would_refuse_next_login`: accounts that logged in or used the node within `days` days and would be refused at their next login.
+
+Each account row carries `reason`: `not_in_allowlist`, `in_denylist`, or `exclusive_other`.
+
+### Monthly billing report
+
+`GET /api/admin/billing/monthly-report` requires a super administrator. `month` is `YYYY-MM` (default the current Beijing month; future months are rejected). The response carries `month`, `from`, `to`, `totals`, `budget_alert_ratio`, and one row per account: `gpu_hours` (GPU process hours from the daily usage summaries), `points_spent`, `monthly_grant` (from the current monthly configuration; regular users only), `spent_ratio`, `points_granted` (this month's positive points records other than the monthly reset and carryover), `current_balance` (general + carryover + top-up, as of now), `exclusive_balance`, `top_node_type`, and `node_count`. `format=csv` exports the report, and the export is audited.
+
+Related notification: `user.points.budget_alert`, sent once per account per month to the user's own channels when points used reach `budget_alert_ratio` × the monthly grant.
 
 ### HA and backup
 

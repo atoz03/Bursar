@@ -111,6 +111,24 @@ Prices configured in PostgreSQL override YAML fallbacks. Validate model matching
 
 `metric_reports` is what stops an agent replay from being charged twice, so the maximum report age must be at least one day shorter than the retention window; the controller refuses to start otherwise. The prune never runs at startup. Raw usage records follow the process-sample retention set on the Process Audit page, and daily usage summaries are kept forever.
 
+## Cluster health and budget alerts
+
+Every key is optional; an omitted key uses its default.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `gpu_alert_consecutive_reports` | `2` | Consecutive reports a GPU condition must persist before `gpu.hardware.alert` is sent: fewer GPUs than expected, an uncorrectable ECC error, or a GPU at or above the temperature threshold. 0–60; `0` uses the default |
+| `gpu_alert_temperature_c` | `90` | GPU temperature threshold in °C. 0–150; `0` uses the default |
+| `gpu_expected_counts` | none | Map of node ID to a fixed expected GPU count (0–64), overriding the most GPUs the node has reported |
+| `disk_usage_warn_percent` | `85` | Local mount usage that sends a `disk.usage.alert` warning; `0` uses the default |
+| `disk_usage_critical_percent` | `95` | Local mount usage that sends a critical `disk.usage.alert`; must be above the warning level; `0` uses the default |
+| `gpu_idle_min_memory_mb` | `2048` | GPU memory, in MiB, a process must hold on a GPU to be tracked as idle; `0` uses the default |
+| `gpu_idle_max_util_percent` | `5` | GPU utilisation at or below which that GPU counts as idle, 0–100 |
+| `gpu_idle_minutes` | `120` | Idle time before the platform user bound to the process is reminded; administrators are notified at twice this. Up to `10080`; `0` uses the default and a negative value turns idle tracking off |
+| `budget_alert_ratio` | `0.8` | Share of the monthly grant at which a regular user receives `user.points.budget_alert`, once a month; `0` or below turns it off, maximum `10` |
+
+Disk usage alerts are sent at most once per level, mount point, and day. Idle tracking only observes and reminds — the platform never ends a process — and its state lives in memory, so timing restarts with the controller. A controller configured as an HA standby keeps these states up to date but sends none of these notifications.
+
 ## SMTP defaults
 
 `smtp_host`, `smtp_port`, `smtp_user`, `smtp_pass`, `from_email`, and `from_name` seed mail behavior. The administrator can change mail settings in Setup or the mail page. SMTP passwords stored as runtime settings are protected by database access controls and backups, not by application-level encryption.

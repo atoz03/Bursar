@@ -85,6 +85,7 @@ sudo env \
 | `GPU_BUS_MAP_CACHE_SECONDS` | `600` | GPU 总线 ID 映射缓存时长 |
 | `GPU_INVENTORY_CACHE_SECONDS` | `1800` | GPU 清单缓存时长 |
 | `GPU_COMMAND_TIMEOUT_SECONDS` | `4` | `nvidia-smi` 调用超时 |
+| `HEALTH_REFRESH_SECONDS` | `60` | 诊断快照以及 GPU ECC、PCIe 字段的刷新周期 |
 
 ### 安装脚本选项
 
@@ -151,6 +152,18 @@ UID 小于 1000 的账号以及 `nobody` 是系统守护进程，不是平台用
 | `serve-local` | 仅用于时间源服务器本身（通常是控制节点）：没有上游时让 chrony 继续以 stratum 10 向内网提供时间 |
 
 可在节点上执行 `sudo TIME_SYNC_ACTION=check TIME_SYNC_SERVER=<地址> bash scripts/configure_time_sync_local.sh`，也可以通过安装脚本的 `TIME_SYNC_ONLY=1`，或用 `deploy_node_agent_artifact.sh --time-sync check|prepare|apply|rollback --time-server <地址>` 批量执行。输出最后一行固定为 `TIME_SYNC_RESULT=...`。
+
+## 诊断快照
+
+每次上报都带有供集群总览 **巡检** 页签使用的 `health` 诊断快照：
+
+- 时间同步：是否已同步、时间源与时钟偏差，来自 `timedatectl`、`chronyc`、systemd-timesyncd 或 `ntpq`；
+- NFS：`/proc/self/mounts` 中的全部 NFS 挂载点，以及 `/etc/fstab` 中未标记 `noauto` 的 NFS 条目，含可达性与 `statfs` 延迟；
+- 处于不可中断睡眠（D 状态）的进程数，以及待补报队列长度；
+- 内核与 NVIDIA 驱动版本，以及 `dmesg` 中 `NVRM: Xid` 行的数量；
+- 每个本地文件系统的容量与使用率，跳过伪文件系统、`/boot`、snap 与容器存储。
+
+每项探测都有 2 秒超时，失败时对应字段留空。挂载点上一次 `statfs` 仍卡住时（例如 NFS 服务端失联），在它返回之前不会再次探测。GPU ECC 与 PCIe 链路字段来自单独的一次 `nvidia-smi` 查询；驱动不支持时这些字段缺省 30 分钟，常规 GPU 指标不受影响。GPU 掉卡时，Agent 仍上报 `nvidia-smi` 能读到的全部 GPU，控制器据此比较上报卡数与应有卡数。
 
 ## 服务运维
 

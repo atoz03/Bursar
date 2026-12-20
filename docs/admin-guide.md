@@ -39,6 +39,8 @@ The console follows the browser: phones and narrow windows get a mobile layout w
 | --- | --- |
 | Operations dashboard | `/admin/board` |
 | Cluster overview | `/admin/status` |
+| Cluster health, storage, and idle GPUs | `/admin/status?tab=doctor`, `?tab=storage`, `?tab=idle` |
+| Audit trail | `/admin/status?tab=audit` |
 | Rack power | `/admin/racks` |
 
 ### Resources and billing
@@ -48,6 +50,7 @@ The console follows the browser: phones and narrow windows get a mobile layout w
 | Node management | `/admin/nodes` |
 | Process audit | `/admin/usage` |
 | Points management | `/admin/points` |
+| Monthly billing | `/admin/points?tab=billing` |
 
 ### Accounts and access
 
@@ -59,6 +62,7 @@ The console follows the browser: phones and narrow windows get a mobile layout w
 | Registration and profile review | `/admin/requests` |
 | Power users | `/admin/power-users` |
 | SSH lists (allow / deny / exempt) | `/admin/whitelist` |
+| SSH guard dry run | `/admin/whitelist?mode=preview` |
 
 ### System and continuity
 
@@ -92,6 +96,22 @@ Disk capacity alerts are latched per node and mount point. A mount raises one cr
 
 The rack power page records racks (capacity in watts and slot count) and places nodes into slots with an allocated power budget. Racks start empty; administrators maintain them on the page. For each rack it shows allocated power against capacity, live GPU power draw and GPU power limits reported by the agents, and an estimate of whole-node power. It flags nodes that are placed but not reporting, and nodes whose allocated budget is below the sum of their GPU power limits, with a suggested budget of the GPU limits plus a 500 W host reserve.
 
+## Cluster health
+
+Cluster overview has three more tabs for super administrators. They list facts and draw no conclusions.
+
+- **Health** shows one row per node: report age, agent, kernel, and NVIDIA driver versions, GPUs reported against GPUs expected, uncorrectable ECC errors, maximum temperature, GPUs whose PCIe link runs narrower than its maximum, the Xid count, time sync source and offset, NFS mounts and their latency, D-state processes, the report backlog, and root and fullest mount usage. The expected GPU count is the most GPUs the node has reported, or the value pinned in `gpu_expected_counts`; after a GPU is removed for good, **Use current** sets it to the GPUs reported now. A lower PCIe link generation on an idle GPU is normal power saving and is not counted.
+- **Storage** lists every local mount on every node, fullest first, and per-user disk usage: home directory size and quota usage, merged under the bound platform account. The two columns are measured differently and are not added together.
+- **Idle GPUs** lists processes that hold at least `gpu_idle_min_memory_mb` of memory on a GPU whose utilisation stays at or below `gpu_idle_max_util_percent`. After `gpu_idle_minutes` the bound platform user is reminded (`user.gpu.idle_reminder`, once per process every 12 hours); after twice that, administrators are notified (`gpu.idle.escalated`, once every 24 hours). The timer resets as soon as the GPU gets busy, the memory is released, or the process exits. The platform never ends these processes.
+
+The same reports drive two alerts. `gpu.hardware.alert` fires when a node reports fewer GPUs than expected, an uncorrectable ECC error, or a GPU at or above `gpu_alert_temperature_c` for `gpu_alert_consecutive_reports` reports in a row; ECC and temperature alerts name the processes on the affected GPU. `disk.usage.alert` fires when a local mount reaches `disk_usage_warn_percent` or `disk_usage_critical_percent`, once per level, mount point, and day. Subscribe to them on the notifications page (`/admin/notifications`); [Configuration](configuration.md#cluster-health-and-budget-alerts) lists the thresholds. An HA standby sends none of them.
+
+## Audit trail
+
+Cluster overview → **Audit** (super administrators) records every change an administrator or power user makes in the console or through the API — Setup, points and recharges, SSH lists and the SSH guard, node actions and limits, account mapping and provisioning, notification channels, HA, platform users and roles — and the CSV exports of users, usage, monthly billing, and the audit trail itself. Successful, failed, and permission-denied requests are all recorded with the operator and role, action, target, result, summary, and client IP; the detail view shows the request and result and, for some actions, the state before the change.
+
+Passwords, tokens, private keys, and extraction codes are replaced with `[redacted]` before they are stored, and webhook addresses keep only their host. Recording is best-effort: a failed audit write never fails the operation. The list shows the newest 500 matching entries, and a CSV export holds up to 20,000.
+
 ## Process audit
 
 The process audit page shows one row per platform user and local account for the applied time range: nodes, sample and process counts, peak CPU and memory, cost, and kills, all sortable. Expanding a row loads that account's samples and kill records for the same range, so the detail always matches the row. The page lists facts; it does not label anyone as risky.
@@ -114,6 +134,8 @@ The monthly reset sets general points to the month's grant, caps carryover at th
 
 Every points operation is recorded with timestamp, operation, target, delta, and points type.
 
+**Monthly billing** (Points management → **Monthly Bill**, super administrators) lists, for a calendar month in Beijing time, each account's GPU process hours, points used, monthly grant and the share of it used, extra points granted, current balance, node-exclusive balance, and most-used node type, and exports them as CSV. Usage comes from the daily usage summaries, which are kept forever; extra points are the month's positive points records other than the monthly reset and carryover; the monthly grant follows the current configuration. When a regular user's points used reach `budget_alert_ratio` (default 0.8) of the monthly grant, the user's own channels subscribed to `user.points.budget_alert` get one reminder that month.
+
 **Low-balance email.** Mail settings holds a points warning threshold; until one is saved, the controller's `warning_threshold` applies, and `0` disables the alert. When a user's available points (general plus carryover plus top-up, excluding node-exclusive points) cross from above the threshold to at or below it — through billing or a manual adjustment — one email is queued and delivered by the scheduler with retries. The alert re-arms once the balance rises above the threshold again. An alert for a user with no email address or no platform account is marked skipped instead of retried, and so is one that still fails after 12 attempts. A controller configured as an HA standby does not send these emails.
 
 ## Accounts and access
@@ -133,6 +155,8 @@ Account creation and UID/GID alignment actions are persisted, retried under a le
 While provisioning, a recommendation panel ranks online nodes by current SSH and GPU load, free disk, accounts already assigned, users with the same advisor, and similarity between the applicant's request and those of existing users on the node. It is advisory; the administrator still chooses the node. To keep specific nodes out of the ranking, list their IDs in `PROVISION_BLOCKED_NODE_IDS` in `web/src/views/pages/AdminAccountProvision.vue`.
 
 **SSH lists.** Allow, deny, and exemption lists in one place, with a reason and source recorded per entry. When adding an entry, the account suggestions come from the selected node's own OS accounts.
+
+**SSH guard dry run** (SSH lists → **Dry Run**, super administrators, read-only) shows what enforcing the SSH guard would do on every node: the accounts that would be disconnected now, and the accounts active in the last N days that would be refused at their next login, each with the reason — not in the allow list, in the deny list, or not an exclusive user of an exclusive node. The node table adds the allow, deny, and exempt list sizes, the agent `401`s of the past hour, and the node's last successful policy download, both kept in controller memory and reset on restart, so you can tell whether a node actually receives its policy. Check it before turning the guard on or changing the lists.
 
 ## Security events
 
@@ -164,6 +188,8 @@ Values below are the constants in `controller/api.go`. Verify them again if you 
 | `ssh_bruteforce` | Agent brute-force signal active | `critical` | 30 min |
 | `abnormal_port_scan` | Agent port-scan signal active | `critical` | 30 min |
 | `disk_full_risk` | `/`, `/home`, or `/mnt` at ≥ 98% used or ≤ 1 GB free | `critical` | 10 min |
+
+A `high_cpu_load` event names only the users carrying the load — those using at least one core and either 10% of the node or 15% of the current load, or, when the load is spread thin, the heaviest users covering half of it — and stores their top processes, so idle shells on a busy node are not listed.
 
 Cooldown suppresses repeat writes of the same event type on the same node, so a persistent condition does not flood the log. Agent-signal events additionally hold for 10 minutes before being treated as cleared.
 

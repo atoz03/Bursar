@@ -6,6 +6,23 @@ Notable changes are recorded here. Releases follow [Semantic Versioning](https:/
 
 ## [Unreleased]
 
+### Added
+
+- **Cluster health** — Cluster overview gains **Health**, **Storage**, and **Idle GPUs** tabs for super administrators. The agent reports a cached health snapshot (time sync, NFS reachability, D-state processes, report backlog, kernel and driver versions, Xid count, local mounts; `HEALTH_REFRESH_SECONDS`) and per-GPU ECC and PCIe link fields. The controller keeps the snapshot and each node's expected GPU count (migration `0096`) and serves `/api/admin/cluster/doctor`, `/api/admin/storage/overview`, and `/api/admin/gpu/idle-processes`.
+- **Health notifications** — `gpu.hardware.alert` (fewer GPUs than expected, uncorrectable ECC errors, over-temperature), `disk.usage.alert` (warning and critical mount usage), `gpu.idle.escalated`, and the user-facing `user.gpu.idle_reminder`, which reminds the owner of a process holding memory on an idle GPU and never ends it. Thresholds are the new `gpu_alert_*`, `gpu_expected_counts`, `disk_usage_*`, and `gpu_idle_*` settings.
+- **Audit trail** — changes made by administrators and power users, including Setup, recharges, and CSV exports, are recorded in `admin_audit_logs` (migration `0097`) with secrets redacted, whether they succeed, fail, or are denied. Cluster overview → **Audit** filters and exports them (`GET /api/admin/audit-logs`).
+- **SSH guard dry run** — SSH lists → **Dry Run** shows, per node, who would be disconnected now or refused at next login if the SSH guard were enforced, with recent agent `401`s and policy downloads (`GET /api/admin/ssh-guard/dry-run`).
+- **Monthly billing** — Points management → **Monthly Bill** lists each account's GPU process hours, points used and granted, and balances for a month, with CSV export (`GET /api/admin/billing/monthly-report`), plus a once-a-month `user.points.budget_alert` when points used reach `budget_alert_ratio` (default `0.8`) of the monthly grant.
+- **SSH config export** — **My Nodes** exports `~/.ssh/config` entries built from the shared SSH host and each node's port; `/api/user/nodes/live` now returns `ssh_port`.
+
+### Changed
+
+- **Copy SSH** on **My Nodes** adds `-p <port>` when a node's port is not 22.
+
+### Fixed
+
+- `high_cpu_load` security events name only the users that actually carry the load and store their top processes, instead of the ten busiest users on the node; GPU ECC and over-temperature alerts name only the processes on the affected GPU.
+
 ## [0.1.1] - 2026-12-14
 
 ### Fixed
