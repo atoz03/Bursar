@@ -24,8 +24,6 @@ type fakeBillingBackend struct {
 	loadErr     error
 	loads       [][2]time.Time
 	alerted     map[string]map[string]bool // month -> username
-	subscribed  map[string]bool
-	subErr      map[string]error
 	records     []budgetAlertRecord
 	recordErr   error
 	recordCalls int
@@ -46,13 +44,6 @@ func (f *fakeBillingBackend) ListBudgetAlertUsers(_ context.Context, monthKey st
 		out[u] = true
 	}
 	return out, nil
-}
-
-func (f *fakeBillingBackend) HasBudgetAlertSubscription(_ context.Context, username string) (bool, error) {
-	if err := f.subErr[username]; err != nil {
-		return false, err
-	}
-	return f.subscribed[username], nil
 }
 
 func (f *fakeBillingBackend) RecordBudgetAlert(_ context.Context, rec budgetAlertRecord) (bool, error) {
@@ -276,7 +267,7 @@ func TestBudgetAlertEventDefinitionAndContent(t *testing.T) {
 	if ev.TargetUsername != "alice" || ev.DedupeKey != "points_budget:alice:2026-12" || ev.LinkPath != "/user/balance" || ev.EventType != NotifyEventUserPointsBudgetAlert {
 		t.Fatalf("event routing: %+v", ev)
 	}
-	if !strings.Contains(ev.Title, "160.00") || !strings.Contains(ev.Title, "80%") || !strings.Contains(ev.Body, "200.00") || !strings.Contains(ev.Body, "1200.50") {
+	if ev.Title != "月度预算预警：2026-12 已达 80% 预警（160/200 分）" || !strings.Contains(ev.Body, "当前余额 1200.50 分") || !strings.Contains(ev.Body, "本月不再重复提醒") {
 		t.Fatalf("event text: %q / %q", ev.Title, ev.Body)
 	}
 }
@@ -299,19 +290,16 @@ func newBillingTestServer(t *testing.T, cfg Config, backend *fakeBillingBackend)
 }
 
 func TestCheckPointsBudgetAlerts(t *testing.T) {
-	backend := &fakeBillingBackend{
-		data:       billingFixture(),
-		subscribed: map[string]bool{"alice": true, "bob": true},
-	}
+	backend := &fakeBillingBackend{data: billingFixture()}
 	backend.data.Usage = append(backend.data.Usage, billingUsageRow{Username: "carol", NodeID: "60002", Cost: 299}) // 299/300 ≥ 80%
 	s, sent := newBillingTestServer(t, Config{}, backend)
 
 	n, err := s.checkPointsBudgetAlerts(context.Background())
-	if err != nil || n != 1 {
+	if err != nil || n != 2 {
 		t.Fatalf("first run: n=%d err=%v", n, err)
 	}
-	// alice 达到 80% 且已订阅；carol 达到但没有订阅通道（不记录，订阅后下一轮仍会提醒）；bob 未达到。
-	if len(*sent) != 1 || (*sent)[0].TargetUsername != "alice" || len(backend.records) != 1 {
+	// alice 与 carol 达到 80%，不论有没有绑定通道都提醒；bob 未达到。
+	if len(*sent) != 2 || (*sent)[0].TargetUsername != "alice" || (*sent)[1].TargetUsername != "carol" || len(backend.records) != 2 {
 		t.Fatalf("sent=%+v records=%+v", *sent, backend.records)
 	}
 	rec := backend.records[0]
@@ -323,18 +311,13 @@ func TestCheckPointsBudgetAlerts(t *testing.T) {
 		t.Fatalf("checks the current Beijing month: %v %v", from, to)
 	}
 
-	if n, err := s.checkPointsBudgetAlerts(context.Background()); err != nil || n != 0 || len(*sent) != 1 {
+	if n, err := s.checkPointsBudgetAlerts(context.Background()); err != nil || n != 0 || len(*sent) != 2 {
 		t.Fatalf("second run must not repeat: n=%d err=%v sent=%d", n, err, len(*sent))
-	}
-
-	backend.subscribed["carol"] = true
-	if n, _ := s.checkPointsBudgetAlerts(context.Background()); n != 1 || (*sent)[len(*sent)-1].TargetUsername != "carol" {
-		t.Fatalf("carol after subscribing: n=%d sent=%+v", n, *sent)
 	}
 }
 
 func TestCheckPointsBudgetAlertsSkipsStandbyDisabledAndErrors(t *testing.T) {
-	backend := &fakeBillingBackend{data: billingFixture(), subscribed: map[string]bool{"alice": true}}
+	backend := &fakeBillingBackend{data: billingFixture()}
 	standby, sent := newBillingTestServer(t, Config{HAEnabled: true, HARole: "standby"}, backend)
 	if n, err := standby.checkPointsBudgetAlerts(context.Background()); n != 0 || err != nil || len(*sent) != 0 || len(backend.loads) != 0 {
 		t.Fatalf("standby must not check or send: n=%d err=%v sent=%v loads=%d", n, err, *sent, len(backend.loads))
@@ -345,7 +328,7 @@ func TestCheckPointsBudgetAlertsSkipsStandbyDisabledAndErrors(t *testing.T) {
 		t.Fatal("disabled ratio must not send")
 	}
 
-	failing := &fakeBillingBackend{data: billingFixture(), subscribed: map[string]bool{"alice": true}, recordErr: errors.New("db down")}
+	failing := &fakeBillingBackend{data: billingFixture(), recordErr: errors.New("db down")}
 	s, sent := newBillingTestServer(t, Config{}, failing)
 	if n, err := s.checkPointsBudgetAlerts(context.Background()); err != nil || n != 0 || len(*sent) != 1 {
 		t.Fatalf("record failure: n=%d err=%v sent=%d", n, err, len(*sent))
@@ -356,12 +339,7 @@ func TestCheckPointsBudgetAlertsSkipsStandbyDisabledAndErrors(t *testing.T) {
 		t.Fatalf("retry after record failure: n=%d sent=%+v", n, *sent)
 	}
 
-	subFail := &fakeBillingBackend{data: billingFixture(), subErr: map[string]error{"alice": errors.New("boom")}}
-	s, sent = newBillingTestServer(t, Config{}, subFail)
-	if n, err := s.checkPointsBudgetAlerts(context.Background()); err != nil || n != 0 || len(*sent) != 0 {
-		t.Fatalf("subscription lookup failure must skip the user: n=%d err=%v", n, err)
-	}
-	notifyFail := &fakeBillingBackend{data: billingFixture(), subscribed: map[string]bool{"alice": true}}
+	notifyFail := &fakeBillingBackend{data: billingFixture()}
 	s, _ = newBillingTestServer(t, Config{}, notifyFail)
 	s.budgetAlertNotify = func(AdminNotificationEvent) (int, error) { return 0, errors.New("queue down") }
 	if n, _ := s.checkPointsBudgetAlerts(context.Background()); n != 0 || notifyFail.recordCalls != 0 {

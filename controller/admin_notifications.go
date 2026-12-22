@@ -15,8 +15,10 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -60,6 +62,13 @@ const (
 	notifyChannelTypeTelegram = "telegram"
 	notifyChannelTypeBark     = "bark"
 	notifyChannelTypeWebhook  = "webhook"
+	// 国内 IM 与 ntfy（notification_im_channels.go）。
+	notifyChannelTypeWeCom      = "wecom"
+	notifyChannelTypeFeishu     = "feishu"
+	notifyChannelTypeDingTalk   = "dingtalk"
+	notifyChannelTypePushPlus   = "pushplus"
+	notifyChannelTypeServerChan = "serverchan"
+	notifyChannelTypeNtfy       = "ntfy"
 
 	notifyScopeGlobal   = "global"
 	notifyScopePersonal = "personal"
@@ -69,12 +78,12 @@ const (
 	NotifyPriorityHigh     = "high"
 	NotifyPriorityCritical = "critical"
 
-	notifyMaxAttempts           = 5
-	maxPersonalChannelsForUser  = 3
-	userTestNotifyCooldown      = 15 * time.Second
-	defaultUserPointsLowThresh  = 100.0
-	defaultQuietStartHour       = 23
-	defaultQuietEndHour         = 8
+	notifyMaxAttempts          = 5
+	maxPersonalChannelsForUser = 3
+	userTestNotifyCooldown     = 15 * time.Second
+	defaultUserPointsLowThresh = 100.0
+	defaultQuietStartHour      = 23
+	defaultQuietEndHour        = 8
 )
 
 type AdminNotificationEventDef struct {
@@ -409,10 +418,20 @@ type AdminNotificationChannelConfig struct {
 	Sound     string `json:"sound,omitempty"`
 	Level     string `json:"level,omitempty"`
 
-	// Generic Webhook
+	// Generic Webhook；Secret 同时是飞书、钉钉机器人的加签密钥
 	URL     string            `json:"url,omitempty"`
 	Secret  string            `json:"secret,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
+
+	// 企业微信 / 飞书 / 钉钉群机器人。地址自带访问密钥，按密钥处理：读取时只返回掩码。
+	WebhookURL string `json:"webhook_url,omitempty"`
+
+	// PushPlus、ntfy（ntfy 的服务器地址用 ServerURL）
+	Token string `json:"token,omitempty"`
+	Topic string `json:"topic,omitempty"`
+
+	// Server酱 Turbo
+	SendKey string `json:"send_key,omitempty"`
 }
 
 type AdminNotificationChannelConfigView struct {
@@ -436,6 +455,19 @@ type AdminNotificationChannelConfigView struct {
 	HasSecret  bool              `json:"has_secret,omitempty"`
 	SecretMask string            `json:"secret_mask,omitempty"`
 	Headers    map[string]string `json:"headers,omitempty"`
+
+	// 企业微信 / 飞书 / 钉钉群机器人
+	HasWebhookURL  bool   `json:"has_webhook_url,omitempty"`
+	WebhookURLMask string `json:"webhook_url_mask,omitempty"`
+
+	// PushPlus、ntfy
+	HasToken  bool   `json:"has_token,omitempty"`
+	TokenMask string `json:"token_mask,omitempty"`
+	Topic     string `json:"topic,omitempty"`
+
+	// Server酱 Turbo
+	HasSendKey  bool   `json:"has_send_key,omitempty"`
+	SendKeyMask string `json:"send_key_mask,omitempty"`
 }
 
 type AdminNotificationChannel struct {
@@ -495,10 +527,30 @@ type AdminNotificationDelivery struct {
 }
 
 type UserNotificationPreferences struct {
-	Username           string    `json:"username"`
-	PointsLowThreshold float64   `json:"points_low_threshold"`
-	PointsLowArmed     bool      `json:"points_low_armed"`
-	UpdatedAt          time.Time `json:"updated_at"`
+	Username                 string    `json:"username"`
+	PointsLowThreshold       float64   `json:"points_low_threshold"`
+	PointsLowArmed           bool      `json:"points_low_armed"`
+	EmailFallbackEnabled     bool      `json:"email_fallback_enabled"`
+	EmailFallbackMinPriority string    `json:"email_fallback_min_priority"` // critical / high / normal / off
+	UpdatedAt                time.Time `json:"updated_at"`
+	// 常用通知邮箱，见 notification_email.go；VerifiedAt 为空表示没有绑定。
+	NotificationEmail           string     `json:"notification_email"`
+	NotificationEmailVerifiedAt *time.Time `json:"notification_email_verified_at"`
+}
+
+// verifiedNotificationEmail 返回已验证的常用通知邮箱，没有绑定时为空。
+func (p UserNotificationPreferences) verifiedNotificationEmail() string {
+	if p.NotificationEmailVerifiedAt == nil {
+		return ""
+	}
+	return p.NotificationEmail
+}
+
+// UserNotificationPreferencesUpdate 只修改非空字段，其余保持不变。
+type UserNotificationPreferencesUpdate struct {
+	PointsLowThreshold       *float64 `json:"points_low_threshold"`
+	EmailFallbackEnabled     *bool    `json:"email_fallback_enabled"`
+	EmailFallbackMinPriority *string  `json:"email_fallback_min_priority"`
 }
 
 type AdminNotificationEvent struct {
@@ -511,6 +563,11 @@ type AdminNotificationEvent struct {
 	Data           map[string]any
 	// Priority 为空时使用事件默认优先级；非空时作为基础优先级（通道自定义优先级仍然优先）。
 	Priority string
+	// CoalesceKey 非空时代替 DedupeKey 作为收件箱去重键：同一键只产生一条个人消息、一次浏览器推送和一封邮件。
+	// 外部通道不看它，仍按 DedupeKey 逐条投递。
+	CoalesceKey string
+	// EmailSent 表示业务已经为同一件事单独发过邮件，不再走邮件兜底。
+	EmailSent bool
 }
 
 func maskSecretValue(raw string) string {
@@ -558,6 +615,8 @@ func (ch AdminNotificationChannel) ToView() AdminNotificationChannelView {
 				cfgView.Headers[k] = maskHeaderValue(k, v)
 			}
 		}
+	default:
+		cfgView = imChannelConfigView(ch.ChannelType, ch.Config)
 	}
 	events := ch.SubscribedEvents
 	if events == nil {
@@ -594,13 +653,26 @@ func allowPrivateWebhookURLForRole(role string) bool {
 	return v == "1" || v == "true" || v == "yes"
 }
 
+// isPrivateOrLocalIP 报告 ip 是否不属于公网：本机、内网、Tailscale 等共享网段、组播，以及文档示例、基准测试等保留网段。
+// IPv6 只放行全球单播，其余网段以后有了新用途也不会漏掉。
 func isPrivateOrLocalIP(ip net.IP) bool {
-	if ip == nil {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
 		return true
 	}
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+	addr = addr.Unmap() // ::ffff:10.0.0.8 按 10.0.0.8 判断
+	if nat64Prefix.Contains(addr) {
+		raw := addr.As16()
+		addr = netip.AddrFrom4([4]byte(raw[12:])) // 64:ff9b::a00:8 经 NAT64 网关到达的也是 10.0.0.8
+	}
+	if addr.Is6() && !ipv6GlobalUnicast.Contains(addr) {
+		return true
+	}
+	return slices.ContainsFunc(blockedOutboundPrefixes, func(p netip.Prefix) bool { return p.Contains(addr) })
 }
 
+// validateExternalEndpointURL 检查用户填写的地址，返回去掉末尾斜杠的结果。allowPrivate 为 false 时不能指向本机、内网与保留网段；
+// resolveDNS 为 true 时还要解析域名，解析不了的同样拒绝。
 func validateExternalEndpointURL(raw string, label string, resolveDNS bool, allowPrivate bool) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -619,24 +691,16 @@ func validateExternalEndpointURL(raw string, label string, resolveDNS bool, allo
 		return "", fmt.Errorf("%s缺少主机名", label)
 	}
 	if !allowPrivate {
-		lowerHost := strings.ToLower(host)
-		if lowerHost == "localhost" || strings.HasSuffix(lowerHost, ".local") || strings.HasSuffix(lowerHost, ".internal") {
+		if isLocalOutboundHostname(host) {
 			return "", fmt.Errorf("%s不允许指向本机或内网域名", label)
 		}
-		if ip := net.ParseIP(host); ip != nil {
-			if isPrivateOrLocalIP(ip) {
+		if addr, parseErr := netip.ParseAddr(host); parseErr == nil {
+			if isPrivateOrLocalIP(addr.AsSlice()) {
 				return "", fmt.Errorf("%s不允许指向本机或内网 IP", label)
 			}
 		} else if resolveDNS {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			addrs, lookupErr := net.DefaultResolver.LookupIPAddr(ctx, host)
-			if lookupErr == nil {
-				for _, addr := range addrs {
-					if isPrivateOrLocalIP(addr.IP) {
-						return "", fmt.Errorf("%s解析到了内网或本机 IP，已拦截", label)
-					}
-				}
+			if _, err := publicOutbound.resolve(context.Background(), host); err != nil {
+				return "", fmt.Errorf("%s%w", label, err)
 			}
 		}
 	}
@@ -750,7 +814,7 @@ func normalizeAndValidateChannelConfig(
 		return out, nil
 
 	default:
-		return out, errors.New("不支持的通知通道类型，仅支持 telegram / bark / webhook")
+		return normalizeIMChannelConfig(channelType, incoming, existing, allowPrivate)
 	}
 }
 
@@ -1069,59 +1133,87 @@ WHERE 1=1`
 	return out, rows.Err()
 }
 
+const userNotificationPreferenceCols = `username, points_low_threshold, points_low_armed, email_fallback_enabled, email_fallback_min_priority, updated_at,
+  notification_email, notification_email_verified_at`
+
+func scanUserNotificationPreferences(row *sql.Row, out *UserNotificationPreferences) error {
+	var verifiedAt sql.NullTime
+	err := row.Scan(
+		&out.Username,
+		&out.PointsLowThreshold,
+		&out.PointsLowArmed,
+		&out.EmailFallbackEnabled,
+		&out.EmailFallbackMinPriority,
+		&out.UpdatedAt,
+		&out.NotificationEmail,
+		&verifiedAt,
+	)
+	out.NotificationEmailVerifiedAt = beijingTimePtr(verifiedAt)
+	return err
+}
+
 func (s *Store) GetUserNotificationPreferences(ctx context.Context, username string) (UserNotificationPreferences, error) {
 	username = strings.TrimSpace(username)
 	out := UserNotificationPreferences{
-		Username:           username,
-		PointsLowThreshold: defaultUserPointsLowThresh,
-		PointsLowArmed:     true,
+		Username:                 username,
+		PointsLowThreshold:       defaultUserPointsLowThresh,
+		PointsLowArmed:           true,
+		EmailFallbackEnabled:     true,
+		EmailFallbackMinPriority: defaultEmailFallbackMinPriority,
 	}
 	if username == "" {
 		return out, errors.New("username 不能为空")
 	}
-	err := s.db.QueryRowContext(ctx, `
-SELECT username, points_low_threshold, points_low_armed, updated_at
+	err := scanUserNotificationPreferences(s.db.QueryRowContext(ctx, `
+SELECT `+userNotificationPreferenceCols+`
 FROM user_notification_preferences
-WHERE username = $1`, username).Scan(
-		&out.Username,
-		&out.PointsLowThreshold,
-		&out.PointsLowArmed,
-		&out.UpdatedAt,
-	)
+WHERE username = $1`, username), &out)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, nil
 	}
 	return out, err
 }
 
-func (s *Store) UpsertUserNotificationPreferences(ctx context.Context, username string, threshold float64) (UserNotificationPreferences, error) {
+// UpsertUserNotificationPreferences 保存给出的字段。只有提交了积分预警阈值时才重新布防：
+// 单独修改邮件兜底不应让已经提醒过的低余额预警再触发一次。
+func (s *Store) UpsertUserNotificationPreferences(ctx context.Context, username string, in UserNotificationPreferencesUpdate) (UserNotificationPreferences, error) {
+	var out UserNotificationPreferences
 	username = strings.TrimSpace(username)
 	if username == "" {
-		return UserNotificationPreferences{}, errors.New("username 不能为空")
+		return out, errors.New("username 不能为空")
 	}
-	if math.IsNaN(threshold) || math.IsInf(threshold, 0) || threshold < 0 || threshold > 1000000 {
-		return UserNotificationPreferences{}, errors.New("积分预警阈值须在 0~1000000 之间")
+	if in.PointsLowThreshold != nil {
+		if v := *in.PointsLowThreshold; math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1000000 {
+			return out, errors.New("积分预警阈值须在 0~1000000 之间")
+		}
 	}
-	var out UserNotificationPreferences
-	err := s.db.QueryRowContext(ctx, `
-INSERT INTO user_notification_preferences(username, points_low_threshold, points_low_armed, updated_at)
-VALUES ($1, $2, TRUE, NOW())
+	if in.EmailFallbackMinPriority != nil {
+		v := strings.ToLower(strings.TrimSpace(*in.EmailFallbackMinPriority))
+		if !isValidEmailFallbackMinPriority(v) {
+			return out, errors.New("邮件兜底的最低优先级仅支持 critical / high / normal / off")
+		}
+		in.EmailFallbackMinPriority = &v
+	}
+	err := scanUserNotificationPreferences(s.db.QueryRowContext(ctx, `
+INSERT INTO user_notification_preferences AS p (
+  username, points_low_threshold, points_low_armed, email_fallback_enabled, email_fallback_min_priority, updated_at
+)
+VALUES ($1, COALESCE($2::double precision, $5), TRUE, COALESCE($3::boolean, TRUE), COALESCE($4::text, $6), NOW())
 ON CONFLICT (username) DO UPDATE
-SET points_low_threshold = EXCLUDED.points_low_threshold,
-    points_low_armed = TRUE,
+SET points_low_threshold = COALESCE($2::double precision, p.points_low_threshold),
+    points_low_armed = p.points_low_armed OR $2::double precision IS NOT NULL,
+    email_fallback_enabled = COALESCE($3::boolean, p.email_fallback_enabled),
+    email_fallback_min_priority = COALESCE($4::text, p.email_fallback_min_priority),
     updated_at = NOW()
-RETURNING username, points_low_threshold, points_low_armed, updated_at`,
-		username, threshold).Scan(
-		&out.Username,
-		&out.PointsLowThreshold,
-		&out.PointsLowArmed,
-		&out.UpdatedAt,
-	)
+RETURNING `+userNotificationPreferenceCols,
+		username, in.PointsLowThreshold, in.EmailFallbackEnabled, in.EmailFallbackMinPriority,
+		defaultUserPointsLowThresh, defaultEmailFallbackMinPriority), &out)
 	return out, err
 }
 
 // queueUserPointsLowBalanceNotificationTx 在用户积分扣减/变更事务中检查用户自定义低余额预警阈值，
 // 仅在余额从阈值以上跌破到阈值及以下时入队一次，余额恢复高于阈值后重新布防。
+// 每次扣费都会调用：布防状态不变时只有一次主键查询。需要写入时放在保存点里，通知失败不影响扣费。
 func (s *Store) queueUserPointsLowBalanceNotificationTx(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -1133,29 +1225,45 @@ func (s *Store) queueUserPointsLowBalanceNotificationTx(
 	if username == "" {
 		return nil
 	}
-	// 先检查该用户是否至少有一条启用了 user.points.low_balance 的个人通道，避免给未配置通道的用户白写状态行。
-	var hasChannel bool
+	threshold, armed := defaultUserPointsLowThresh, true
 	if err := tx.QueryRowContext(ctx, `
-SELECT EXISTS(
-  SELECT 1
-  FROM admin_notification_channels
-  WHERE enabled = TRUE
-    AND scope = 'personal'
-    AND owner_username = $1
-    AND $2 = ANY(subscribed_events)
-)`, username, NotifyEventUserPointsLowBalance).Scan(&hasChannel); err != nil {
+SELECT points_low_threshold, points_low_armed
+FROM user_notification_preferences
+WHERE username = $1`, username).Scan(&threshold, &armed); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if !hasChannel {
+	next, fire := advancePointsBalanceEmailAlertState(pointsBalanceEmailAlertState{Armed: armed}, prevBalance, nextBalance, threshold)
+	if next.Armed == armed && !fire {
 		return nil
 	}
 
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO user_notification_preferences(username, points_low_threshold, points_low_armed, updated_at)
-VALUES ($1, $2, TRUE, NOW())
-ON CONFLICT (username) DO NOTHING`, username, defaultUserPointsLowThresh); err != nil {
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT user_points_low_balance`); err != nil {
 		return err
 	}
+	queued, err := s.applyUserPointsLowBalanceTx(ctx, tx, username, prevBalance, nextBalance)
+	if err != nil {
+		_, rollbackErr := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT user_points_low_balance`)
+		return errors.Join(err, rollbackErr)
+	}
+	if _, err := tx.ExecContext(ctx, `RELEASE SAVEPOINT user_points_low_balance`); err != nil {
+		return err
+	}
+	// 此时事务还没提交，被唤醒的那次轮询通常读不到这些行；但唤醒会把轮询间隔重置为最短一档，提交后即可取到。
+	if queued {
+		s.signalNotificationQueued()
+	}
+	return nil
+}
+
+// applyUserPointsLowBalanceTx 锁住偏好行、更新布防状态，并在跌破阈值时写入个人通知。返回是否有新的投递排队。
+func (s *Store) applyUserPointsLowBalanceTx(ctx context.Context, tx *sql.Tx, username string, prevBalance float64, nextBalance float64) (bool, error) {
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO user_notification_preferences(username, points_low_threshold)
+VALUES ($1, $2)
+ON CONFLICT (username) DO NOTHING`, username, defaultUserPointsLowThresh); err != nil {
+		return false, err
+	}
+	// 加锁后重新判断：用户可能同时在修改阈值。
 	var threshold float64
 	var armed bool
 	if err := tx.QueryRowContext(ctx, `
@@ -1163,188 +1271,130 @@ SELECT points_low_threshold, points_low_armed
 FROM user_notification_preferences
 WHERE username = $1
 FOR UPDATE`, username).Scan(&threshold, &armed); err != nil {
-		return err
+		return false, err
 	}
-	nextState, shouldQueue := advancePointsBalanceEmailAlertState(
-		pointsBalanceEmailAlertState{Armed: armed},
-		prevBalance,
-		nextBalance,
-		threshold,
-	)
-	if nextState.Armed != armed {
+	next, fire := advancePointsBalanceEmailAlertState(pointsBalanceEmailAlertState{Armed: armed}, prevBalance, nextBalance, threshold)
+	if next.Armed != armed {
 		if _, err := tx.ExecContext(ctx, `
 UPDATE user_notification_preferences
 SET points_low_armed = $2, updated_at = NOW()
-WHERE username = $1`, username, nextState.Armed); err != nil {
-			return err
+WHERE username = $1`, username, next.Armed); err != nil {
+			return false, err
 		}
 	}
-	if !shouldQueue {
-		return nil
+	if !fire {
+		return false, nil
 	}
-
-	// 直接在事务内为该用户订阅了低余额预警的个人通道入队，保证与余额扣减一致。
-	rows, err := tx.QueryContext(ctx, `
-SELECT `+notificationChannelSelectCols+`
-FROM admin_notification_channels
-WHERE enabled = TRUE
-  AND scope = 'personal'
-  AND owner_username = $1
-  AND $2 = ANY(subscribed_events)`, username, NotifyEventUserPointsLowBalance)
+	mailed, err := pointsBalanceEmailQueuedRecently(ctx, tx, username)
 	if err != nil {
-		return err
+		return false, err
 	}
-	channels := make([]AdminNotificationChannel, 0)
-	for rows.Next() {
-		ch, scanErr := scanAdminNotificationChannel(rows)
-		if scanErr != nil {
-			rows.Close()
-			return scanErr
-		}
-		channels = append(channels, ch)
-	}
-	rows.Close()
-
-	now := time.Now()
-	title := fmt.Sprintf("[积分不足预警] 当前余额 %.2f（阈值 %.2f）", nextBalance, threshold)
-	body := fmt.Sprintf(
-		"账号：%s\n当前可用余额（通用+结转）：%.2f\n你的预警阈值：%.2f\n请及时申请积分或留意运行中的任务，避免欠费被系统拦截。",
-		username, nextBalance, threshold,
-	)
-	for _, ch := range channels {
-		effPrio := resolveEffectivePriority(ch, NotifyEventUserPointsLowBalance, now)
-		payloadBytes, _ := json.Marshal(map[string]any{
-			"event_type": NotifyEventUserPointsLowBalance,
-			"priority":   effPrio,
-			"title":      title,
-			"body":       body,
-			"link_path":  "/user/balance",
-			"timestamp":  now.Format(time.RFC3339),
-			"data": map[string]any{
-				"username":  username,
-				"balance":   round4(nextBalance),
-				"threshold": round4(threshold),
-			},
-		})
-		if _, err := tx.ExecContext(ctx, `
-INSERT INTO admin_notification_deliveries(
-  channel_id, event_type, dedupe_key, priority, title, body, payload_json, status, attempts, next_retry_at
-)
-VALUES ($1, $2, '', $3, $4, $5, $6::jsonb, 'pending', 0, NOW())`,
-			ch.ChannelID, NotifyEventUserPointsLowBalance, effPrio, title, body, string(payloadBytes)); err != nil {
-			return err
-		}
-	}
-	// 此时事务还没提交，被唤醒的那次轮询通常读不到这些行；但唤醒会把轮询间隔重置为最短一档，提交后即可取到。
-	if len(channels) > 0 && s.notificationQueued != nil {
-		s.notificationQueued()
-	}
-	return nil
+	res, err := s.queuePersonalNotificationTx(ctx, tx, normalizeNotificationEvent(AdminNotificationEvent{
+		EventType:      NotifyEventUserPointsLowBalance,
+		TargetUsername: username,
+		Title:          fmt.Sprintf("积分不足预警：当前余额 %.2f 分（阈值 %.0f）", nextBalance, threshold),
+		Body:           "请尽快到网页「我的积分」自助申请积分，或留意在跑任务，避免欠费触发进程拦截。",
+		LinkPath:       "/user/balance",
+		Data: map[string]any{
+			"username":  username,
+			"balance":   round4(nextBalance),
+			"threshold": round4(threshold),
+		},
+		EmailSent: mailed,
+	}), time.Now())
+	return res.Channels+res.Builtin > 0, err
 }
 
+func queryNotificationChannels(ctx context.Context, q notificationQueryer, tail string, args ...any) ([]AdminNotificationChannel, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+notificationChannelSelectCols+` FROM admin_notification_channels `+tail, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]AdminNotificationChannel, 0)
+	for rows.Next() {
+		ch, err := scanAdminNotificationChannel(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ch)
+	}
+	return out, rows.Err()
+}
+
+// insertChannelDelivery 为一个通道排队一次投递；该通道已投递过同一去重键时返回 false。
+// notificationID 是对应的个人消息，没有时传 0。
+func insertChannelDelivery(ctx context.Context, q notificationExecer, ch AdminNotificationChannel, ev AdminNotificationEvent, notificationID int64, now time.Time) (bool, error) {
+	priority := resolveEffectivePriorityWithBase(ch, ev.EventType, ev.Priority, now)
+	payload := map[string]any{
+		"event_type": ev.EventType,
+		"priority":   priority,
+		"title":      ev.Title,
+		"body":       ev.Body,
+		"link_path":  ev.LinkPath,
+		"timestamp":  now.Format(time.RFC3339),
+	}
+	if len(ev.Data) > 0 {
+		payload["data"] = ev.Data
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return false, err
+	}
+	res, err := q.ExecContext(ctx, `
+INSERT INTO admin_notification_deliveries(
+  channel_id, event_type, dedupe_key, priority, title, body, payload_json, status, attempts, next_retry_at, user_notification_id
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, 'pending', 0, NOW(), $8)
+ON CONFLICT (channel_id, dedupe_key) WHERE dedupe_key <> '' DO NOTHING`,
+		ch.ChannelID, ev.EventType, ev.DedupeKey, priority, ev.Title, ev.Body, string(raw),
+		sql.NullInt64{Int64: notificationID, Valid: notificationID > 0})
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// EnqueueAdminNotification 把一个通知事件分发给订阅了它的通道，返回新排队的外部通道投递数。
+// 指定了 TargetUsername 的个人事件一律写进该用户的收件箱（见 user_notifications.go），返回 0 不代表没有写入。
 func (s *Store) EnqueueAdminNotification(ctx context.Context, ev AdminNotificationEvent) (int, error) {
 	if s == nil || s.db == nil {
 		return 0, nil
 	}
-	ev.EventType = strings.TrimSpace(ev.EventType)
+	ev = normalizeNotificationEvent(ev)
 	def, ok := findNotificationEventDef(ev.EventType)
 	if !ok {
 		return 0, nil
 	}
-	ev.Title = strings.TrimSpace(ev.Title)
-	ev.Body = strings.TrimSpace(ev.Body)
-	if ev.Title == "" {
-		ev.Title = "Bursar 平台通知"
+	if def.Category == "user" && ev.TargetUsername != "" {
+		return s.enqueuePersonalNotification(ctx, ev)
 	}
-
-	targetUser := strings.TrimSpace(ev.TargetUsername)
-	var rows *sql.Rows
-	var err error
-	if targetUser != "" {
-		rows, err = s.db.QueryContext(ctx, `
-SELECT `+notificationChannelSelectCols+`
-FROM admin_notification_channels
-WHERE enabled = TRUE
-  AND scope = 'personal'
-  AND owner_username = $2
-  AND $1 = ANY(subscribed_events)`, ev.EventType, targetUser)
-	} else {
-		// 非广播型用户事件必须指定 TargetUsername，防止误广播。
-		if def.Category == "user" && ev.EventType != NotifyEventUserAnnouncementPublished {
-			return 0, nil
-		}
-		rows, err = s.db.QueryContext(ctx, `
-SELECT `+notificationChannelSelectCols+`
-FROM admin_notification_channels
-WHERE enabled = TRUE AND $1 = ANY(subscribed_events)`, ev.EventType)
+	// 非广播型用户事件必须指定 TargetUsername，防止误广播。
+	if def.Category == "user" && ev.EventType != NotifyEventUserAnnouncementPublished {
+		return 0, nil
 	}
+	tail, args := `WHERE enabled = TRUE AND $1 = ANY(subscribed_events)`, []any{ev.EventType}
+	if ev.TargetUsername != "" {
+		tail += ` AND scope = 'personal' AND owner_username = $2`
+		args = append(args, ev.TargetUsername)
+	}
+	channels, err := queryNotificationChannels(ctx, s.db, tail, args...)
 	if err != nil {
 		return 0, err
 	}
-	channels := make([]AdminNotificationChannel, 0)
-	for rows.Next() {
-		ch, scanErr := scanAdminNotificationChannel(rows)
-		if scanErr != nil {
-			rows.Close()
-			return 0, scanErr
-		}
-		channels = append(channels, ch)
-	}
-	rows.Close()
-	if len(channels) == 0 {
-		return 0, nil
-	}
-
 	now := time.Now()
 	enqueued := 0
 	for _, ch := range channels {
 		if !s.channelOwnerStillAuthorized(ctx, ch, ev.EventType) {
 			continue
 		}
-		effPrio := resolveEffectivePriorityWithBase(ch, ev.EventType, ev.Priority, now)
-		payloadMap := map[string]any{
-			"event_type": ev.EventType,
-			"priority":   effPrio,
-			"title":      ev.Title,
-			"body":       ev.Body,
-			"link_path":  ev.LinkPath,
-			"timestamp":  now.Format(time.RFC3339),
-		}
-		if len(ev.Data) > 0 {
-			payloadMap["data"] = ev.Data
-		}
-		payloadBytes, _ := json.Marshal(payloadMap)
-
-		dedupeKey := strings.TrimSpace(ev.DedupeKey)
-		if len(dedupeKey) > 160 {
-			dedupeKey = dedupeKey[:160]
-		}
-		title := ev.Title
-		if len(title) > 240 {
-			title = title[:240]
-		}
-		var res sql.Result
-		if dedupeKey != "" {
-			res, err = s.db.ExecContext(ctx, `
-INSERT INTO admin_notification_deliveries(
-  channel_id, event_type, dedupe_key, priority, title, body, payload_json, status, attempts, next_retry_at
-)
-VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, 'pending', 0, NOW())
-ON CONFLICT (channel_id, dedupe_key) WHERE dedupe_key <> '' DO NOTHING`,
-				ch.ChannelID, ev.EventType, dedupeKey, effPrio, title, ev.Body, string(payloadBytes))
-		} else {
-			res, err = s.db.ExecContext(ctx, `
-INSERT INTO admin_notification_deliveries(
-  channel_id, event_type, dedupe_key, priority, title, body, payload_json, status, attempts, next_retry_at
-)
-VALUES ($1, $2, '', $3, $4, $5, $6::jsonb, 'pending', 0, NOW())`,
-				ch.ChannelID, ev.EventType, effPrio, title, ev.Body, string(payloadBytes))
-		}
+		queued, err := insertChannelDelivery(ctx, s.db, ch, ev, 0, now)
 		if err != nil {
 			log.Printf("notification enqueue failed: channel=%d event=%s err=%v", ch.ChannelID, ev.EventType, err)
 			continue
 		}
-		if n, _ := res.RowsAffected(); n > 0 {
+		if queued {
 			enqueued++
 		}
 	}
@@ -1443,7 +1493,7 @@ func sendBarkNotification(ctx context.Context, client *http.Client, cfg AdminNot
 	endpoint := cleanedBase + "/push"
 	group := strings.TrimSpace(cfg.Group)
 	if group == "" {
-		group = "AIOT-OPS"
+		group = "Bursar"
 	}
 	payload := map[string]any{
 		"device_key": strings.TrimSpace(cfg.DeviceKey),
@@ -1541,20 +1591,51 @@ func dispatchAdminNotificationChannel(
 	body string,
 	rawPayload []byte,
 ) (int, error) {
-	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
-	}
 	allowPrivate := allowPrivateWebhookURLForRole(ch.OwnerRole)
+	client = guardedNotificationClient(client, allowPrivate)
+	var status int
+	var err error
 	switch ch.ChannelType {
 	case notifyChannelTypeTelegram:
-		return sendTelegramNotification(ctx, client, ch.Config, priority, title, body, allowPrivate)
+		status, err = sendTelegramNotification(ctx, client, ch.Config, priority, title, body, allowPrivate)
 	case notifyChannelTypeBark:
-		return sendBarkNotification(ctx, client, ch.Config, priority, title, body, allowPrivate)
+		status, err = sendBarkNotification(ctx, client, ch.Config, priority, title, body, allowPrivate)
 	case notifyChannelTypeWebhook:
-		return sendWebhookNotification(ctx, client, ch.Config, eventType, priority, title, body, rawPayload, allowPrivate)
+		status, err = sendWebhookNotification(ctx, client, ch.Config, eventType, priority, title, body, rawPayload, allowPrivate)
 	default:
-		return 0, fmt.Errorf("unsupported channel type: %s", ch.ChannelType)
+		status, err = sendIMNotification(ctx, client, ch.ChannelType, ch.Config, priority, title, body, allowPrivate, time.Now())
 	}
+	return status, redactNotificationSendError(err)
+}
+
+// guardedNotificationClient 返回只能访问公网的客户端：连接时校验 IP（见 outboundGuard），并校验重定向目标，
+// 否则外部服务可以用重定向把请求引到内网。已经指定 Transport 的不替换，只有单元测试会这样做；生产环境留空。
+func guardedNotificationClient(client *http.Client, allowPrivate bool) *http.Client {
+	guarded := http.Client{Timeout: 10 * time.Second}
+	if client != nil {
+		guarded = *client
+	}
+	if guarded.Transport == nil && !allowPrivate {
+		guarded.Transport = publicOutboundTransport
+	}
+	guarded.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 {
+			return errors.New("重定向次数过多")
+		}
+		_, err := validateExternalEndpointURL(req.URL.String(), "重定向地址", true, allowPrivate)
+		return err
+	}
+	return &guarded
+}
+
+// redactNotificationSendError 去掉网络错误里的请求地址：Telegram、Server酱与各群机器人的密钥就在地址里，
+// 而错误会写进投递记录并显示在页面上。
+func redactNotificationSendError(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return fmt.Errorf("请求失败：%w", urlErr.Err)
+	}
+	return err
 }
 
 func (s *Server) notifyAdminsAsync(ev AdminNotificationEvent) {
@@ -1601,13 +1682,16 @@ func (s *Server) notifyNodeSecurityEvent(nodeID, reportID, eventType, severity, 
 	})
 }
 
+// wakeAdminNotificationWorker 唤醒外部通道、浏览器推送与邮件兜底三个投递循环；不需要的循环空查一次即回到等待。
 func (s *Server) wakeAdminNotificationWorker() {
-	if s == nil || s.notifyWakeCh == nil {
+	if s == nil {
 		return
 	}
-	select {
-	case s.notifyWakeCh <- struct{}{}:
-	default:
+	for _, ch := range []chan struct{}{s.notifyWakeCh, s.webPushWakeCh, s.emailFallbackWakeCh} {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -1628,9 +1712,10 @@ func (s *Server) processPendingAdminNotifications(ctx context.Context, limit int
 		body        string
 		payloadJSON []byte
 		attempts    int
+		userMessage int64 // 对应的个人消息，没有时为 0
 	}
 	rows, err := s.store.db.QueryContext(ctx, `
-SELECT delivery_id, channel_id, event_type, priority, title, body, payload_json, attempts
+SELECT delivery_id, channel_id, event_type, priority, title, body, payload_json, attempts, COALESCE(user_notification_id, 0)
 FROM admin_notification_deliveries
 WHERE status = 'pending' AND next_retry_at <= NOW()
 ORDER BY CASE priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END, delivery_id ASC
@@ -1642,7 +1727,7 @@ LIMIT $1`, limit)
 	items := make([]pendingItem, 0)
 	for rows.Next() {
 		var it pendingItem
-		if scanErr := rows.Scan(&it.deliveryID, &it.channelID, &it.eventType, &it.priority, &it.title, &it.body, &it.payloadJSON, &it.attempts); scanErr != nil {
+		if scanErr := rows.Scan(&it.deliveryID, &it.channelID, &it.eventType, &it.priority, &it.title, &it.body, &it.payloadJSON, &it.attempts, &it.userMessage); scanErr != nil {
 			rows.Close()
 			return 0
 		}
@@ -1655,6 +1740,12 @@ LIMIT $1`, limit)
 		httpClient = &http.Client{Timeout: 10 * time.Second}
 	}
 
+	// finish 写入不再重试的终态；对应的个人消息因此没有送达时，按用户设置补发邮件。
+	finish := func(it pendingItem, status string, attempts int, httpStatus int, errText string) {
+		if err := s.store.finishChannelDelivery(ctx, it.deliveryID, it.userMessage, status, attempts, httpStatus, errText); err != nil {
+			log.Printf("更新通知投递状态失败: delivery=%d status=%s err=%v", it.deliveryID, status, err)
+		}
+	}
 	for _, it := range items {
 		ch, chErr := s.store.GetAdminNotificationChannelByID(ctx, it.channelID)
 		if chErr != nil || !ch.Enabled || !s.store.channelOwnerStillAuthorized(ctx, ch, it.eventType) {
@@ -1662,10 +1753,7 @@ LIMIT $1`, limit)
 			if chErr != nil {
 				reason = "通道不存在，跳过发送"
 			}
-			_, _ = s.store.db.ExecContext(ctx, `
-UPDATE admin_notification_deliveries
-SET status = 'skipped', last_error = $2, updated_at = NOW()
-WHERE delivery_id = $1`, it.deliveryID, reason)
+			finish(it, "skipped", it.attempts, 0, reason)
 			continue
 		}
 
@@ -1682,15 +1770,9 @@ WHERE delivery_id = $1`, it.deliveryID, nextAttempts, httpStatus)
 			continue
 		}
 
-		errText := strings.TrimSpace(sendErr.Error())
-		if len(errText) > 500 {
-			errText = errText[:500]
-		}
+		errText := clipDeliveryError(sendErr)
 		if nextAttempts >= notifyMaxAttempts {
-			_, _ = s.store.db.ExecContext(ctx, `
-UPDATE admin_notification_deliveries
-SET status = 'failed', attempts = $2, http_status = $3, last_error = $4, updated_at = NOW()
-WHERE delivery_id = $1`, it.deliveryID, nextAttempts, httpStatus, errText)
+			finish(it, "failed", nextAttempts, httpStatus, errText)
 		} else {
 			delay := notifyRetryDelay(nextAttempts)
 			_, _ = s.store.db.ExecContext(ctx, `
@@ -1700,6 +1782,31 @@ WHERE delivery_id = $1`, it.deliveryID, nextAttempts, httpStatus, errText, int(d
 		}
 	}
 	return len(items)
+}
+
+// clipDeliveryError 返回可写库的错误文本。按字符截断：对方返回的中文被按字节切断后写库会失败，
+// 投递状态更新不了就会一直重发。
+func clipDeliveryError(err error) string {
+	return clipWorkspaceText(strings.ToValidUTF8(err.Error(), ""), 500)
+}
+
+// finishChannelDelivery 写入外部通道投递的终态（failed / skipped）。
+func (s *Store) finishChannelDelivery(ctx context.Context, deliveryID int64, notificationID int64, status string, attempts int, httpStatus int, errText string) error {
+	update := func(q notificationExecer) error {
+		_, err := q.ExecContext(ctx, `
+UPDATE admin_notification_deliveries
+SET status = $2, attempts = $3, http_status = $4, last_error = $5, updated_at = NOW()
+WHERE delivery_id = $1`, deliveryID, status, attempts, httpStatus, errText)
+		return err
+	}
+	if notificationID <= 0 {
+		return update(s.db)
+	}
+	if err := s.finishRealtimeDelivery(ctx, notificationID, time.Now(), func(tx *sql.Tx) error { return update(tx) }); err != nil {
+		// 补排邮件失败不能影响投递状态，否则这条通知会一直重发。
+		return errors.Join(err, update(s.db))
+	}
+	return nil
 }
 
 // notifyPollIntervals 是通知投递的轮询间隔：取到通知或被唤醒后用第一档，之后每次空轮询放慢一档。
@@ -1744,8 +1851,13 @@ WHERE status = 'pending'`).Scan(&seconds); err != nil || !seconds.Valid {
 	return time.Duration(seconds.Float64 * float64(time.Second))
 }
 
-// runAdminNotificationWorker 循环调用 poll 直到 ctx 结束；poll 返回取出的条数与最早一条待重试通知的到期时间。
+// runAdminNotificationWorker 是外部通道的投递循环。
 func (s *Server) runAdminNotificationWorker(ctx context.Context, poll func(context.Context) (int, time.Duration)) {
+	runNotificationPollLoop(ctx, s.notifyWakeCh, poll)
+}
+
+// runNotificationPollLoop 循环调用 poll 直到 ctx 结束；poll 返回取出的条数与最早一条待重试通知的到期时间。
+func runNotificationPollLoop(ctx context.Context, wake <-chan struct{}, poll func(context.Context) (int, time.Duration)) {
 	var backoff notifyPollBackoff
 	timer := time.NewTimer(notifyPollIntervals[0])
 	defer timer.Stop()
@@ -1755,7 +1867,7 @@ func (s *Server) runAdminNotificationWorker(ctx context.Context, poll func(conte
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-		case <-s.notifyWakeCh:
+		case <-wake:
 			woken = true
 		}
 		processed, dueIn := poll(ctx)
@@ -1814,20 +1926,27 @@ var (
 	notifyTestLastSentAt = map[string]time.Time{}
 )
 
-func checkUserTestCooldown(role, username string) error {
-	if strings.TrimSpace(role) == "admin" {
-		return nil
-	}
-	key := strings.TrimSpace(role) + ":" + strings.TrimSpace(username)
+// takeNotifyTestCooldown 占用 key 的一次测试发送机会；距上次不足 cooldown 时返回还要等待的时间。
+func takeNotifyTestCooldown(key string, cooldown time.Duration) time.Duration {
 	now := time.Now()
 	notifyTestCooldownMu.Lock()
 	defer notifyTestCooldownMu.Unlock()
 	if prev, ok := notifyTestLastSentAt[key]; ok {
-		if remain := userTestNotifyCooldown - now.Sub(prev); remain > 0 {
-			return fmt.Errorf("测试过于频繁，请 %d 秒后再试", int(math.Ceil(remain.Seconds())))
+		if remain := cooldown - now.Sub(prev); remain > 0 {
+			return remain
 		}
 	}
 	notifyTestLastSentAt[key] = now
+	return 0
+}
+
+func checkUserTestCooldown(role, username string) error {
+	if strings.TrimSpace(role) == "admin" {
+		return nil
+	}
+	if remain := takeNotifyTestCooldown(strings.TrimSpace(role)+":"+strings.TrimSpace(username), userTestNotifyCooldown); remain > 0 {
+		return fmt.Errorf("测试过于频繁，请 %d 秒后再试", int(math.Ceil(remain.Seconds())))
+	}
 	return nil
 }
 
@@ -1867,6 +1986,12 @@ func (s *Server) handleNotificationsMetaCommon(c *gin.Context, personalOnly bool
 			{"key": notifyChannelTypeTelegram, "label": "Telegram Bot"},
 			{"key": notifyChannelTypeBark, "label": "Bark (iOS)"},
 			{"key": notifyChannelTypeWebhook, "label": "通用 Webhook"},
+			{"key": notifyChannelTypeWeCom, "label": "企业微信群机器人"},
+			{"key": notifyChannelTypeFeishu, "label": "飞书群机器人"},
+			{"key": notifyChannelTypeDingTalk, "label": "钉钉群机器人"},
+			{"key": notifyChannelTypePushPlus, "label": "PushPlus（微信）"},
+			{"key": notifyChannelTypeServerChan, "label": "Server酱（微信）"},
+			{"key": notifyChannelTypeNtfy, "label": "ntfy"},
 		},
 	}
 	if role == "user" {
@@ -1875,6 +2000,10 @@ func (s *Server) handleNotificationsMetaCommon(c *gin.Context, personalOnly bool
 	if role == "user" || role == "power_user" {
 		if prefs, err := s.store.GetUserNotificationPreferences(c.Request.Context(), username); err == nil {
 			resp["preferences"] = prefs
+			if fallback, err := s.emailFallbackStatus(c.Request.Context(), prefs); err == nil {
+				resp["email_fallback"] = fallback
+				resp["notification_sender_email"] = fallback.SenderEmail
+			}
 		}
 	}
 	c.JSON(http.StatusOK, resp)
@@ -1887,24 +2016,41 @@ func (s *Server) handleUserNotificationPreferencesGet(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"preferences": prefs})
+	s.respondUserNotificationPreferences(c, prefs)
 }
 
+// handleUserNotificationPreferencesSet 只修改请求里给出的字段。
 func (s *Server) handleUserNotificationPreferencesSet(c *gin.Context) {
 	username := strings.TrimSpace(c.GetString("auth_user"))
-	var req struct {
-		PointsLowThreshold float64 `json:"points_low_threshold"`
-	}
+	var req UserNotificationPreferencesUpdate
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	prefs, err := s.store.UpsertUserNotificationPreferences(c.Request.Context(), username, req.PointsLowThreshold)
+	if req == (UserNotificationPreferencesUpdate{}) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "没有需要保存的设置"})
+		return
+	}
+	prefs, err := s.store.UpsertUserNotificationPreferences(c.Request.Context(), username, req)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"ok": true, "preferences": prefs})
+	s.respondUserNotificationPreferences(c, prefs)
+}
+
+func (s *Server) respondUserNotificationPreferences(c *gin.Context, prefs UserNotificationPreferences) {
+	fallback, err := s.emailFallbackStatus(c.Request.Context(), prefs)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"ok":                        true,
+		"preferences":               prefs,
+		"email_fallback":            fallback,
+		"notification_sender_email": fallback.SenderEmail,
+	})
 }
 
 func (s *Server) handleAdminNotificationChannelsList(c *gin.Context) {

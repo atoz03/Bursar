@@ -82,6 +82,10 @@ migration_dir: ""
 # Web 静态文件目录（为空时自动探测 ../web/dist；不存在则不启用）
 web_dir: ""
 
+# 平台网页的对外地址，例如 https://gpu.example.com。节点上的 SSH 登录提醒用它给出可点击的链接；
+# 留空时提醒照常显示，只是不带链接。主备控制器各自配置。
+public_base_url: ""
+
 # 容灾（主备控制器）配置
 ha_enabled: false
 ha_node: "controller-primary"
@@ -130,6 +134,6 @@ passkey_rp_display_name: ""
 # gpu_expected_counts:
 #   "node-01": 4
 
-# 月度预算预警：普通用户当月已用积分达到月度额度 × 该比例时，向其订阅了“月度预算预警”的个人通道提醒一次
+# 月度预算预警：普通用户当月已用积分达到月度额度 × 该比例时提醒一次：写入个人消息，并按其通道设置投递
 # （每账号每月一次，每 10 分钟检查，HA 备机不发送）。0 或负数关闭，上限 10。
 # budget_alert_ratio: 0.8

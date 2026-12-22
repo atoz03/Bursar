@@ -17,6 +17,7 @@ type AnnouncementReadStatus struct {
 	LatestCreatedAt        *time.Time `json:"latest_created_at,omitempty"`
 	LastSeenAnnouncementID int        `json:"last_seen_announcement_id"`
 	HasUnread              bool       `json:"has_unread"`
+	UnreadCount            int        `json:"unread_count"`
 }
 
 func normalizeAnnouncementAccountRole(role string) string {
@@ -66,6 +67,12 @@ WHERE role = $1 AND username = $2`, role, username).Scan(&seenID)
 	}
 	out.LastSeenAnnouncementID = seenID
 	out.HasUnread = latestID > 0 && latestID > seenID
+	if out.HasUnread {
+		if err := s.db.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM announcements WHERE announcement_id > $1`, seenID).Scan(&out.UnreadCount); err != nil {
+			return out, err
+		}
+	}
 	return out, nil
 }
 

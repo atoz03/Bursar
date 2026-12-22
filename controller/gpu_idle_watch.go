@@ -382,10 +382,13 @@ func gpuIdleNotificationEvent(n gpuIdleNotice, platformUser string) (AdminNotifi
 			EventType:      NotifyEventUserGPUIdleReminder,
 			TargetUsername: platformUser,
 			DedupeKey:      fmt.Sprintf("gpu_idle_reminder:%s:%d:%d", n.NodeID, n.PID, bucket),
-			Title:          fmt.Sprintf("[GPU 空转提醒] %s GPU %s 已空转 %d 分钟", n.NodeID, idleGPUIndices(n.GPUs), n.IdleMinutes),
-			Body:           details + "\n平台不会结束该进程；如不再需要，请释放显存，方便他人使用。",
-			LinkPath:       "/user/nodes",
-			Data:           data,
+			Title:          fmt.Sprintf("GPU 空转提醒：%s 卡 %s 已空转 %d 分钟", n.NodeID, idleGPUIndices(n.GPUs), n.IdleMinutes),
+			Body: fmt.Sprintf(
+				"PID %d（%s）占显存无计算。平台不杀进程，用完请释放显存；详情见网页「我的节点」。",
+				n.PID, truncateWithEllipsis(command, 48),
+			),
+			LinkPath: "/user/nodes",
+			Data:     data,
 		}, true
 	case gpuIdleNoticeEscalation:
 		bucket := n.At.Unix() / int64((24 * time.Hour).Seconds())

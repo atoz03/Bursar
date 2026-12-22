@@ -376,6 +376,7 @@
           />
         </el-form-item>
       </el-form>
+      <UnboundChannelTip @leave="pointsReqDialogVisible = false" />
       <template #footer>
         <el-button @click="pointsReqDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="pointsReqSubmitting" @click="submitPointsRequest">提交申请</el-button>
@@ -389,6 +390,7 @@ import { computed, reactive, ref } from "vue";
 import { ElMessage } from "element-plus";
 import TablePager from "../../components/TablePager.vue";
 import InfoTip from "../../components/InfoTip.vue";
+import UnboundChannelTip from "../../components/UnboundChannelTip.vue";
 import { useClientPager } from "../../lib/pager";
 import { ApiClient, type BalanceResp, type PointsOperationRecord, type PointsRequest } from "../../lib/api";
 import { settingsState } from "../../lib/settingsStore";

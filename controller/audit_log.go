@@ -561,10 +561,12 @@ var adminAuditRouteTable = []adminAuditRoute{
 
 	// 平台设置、公告与数据
 	{"POST", "/api/admin/setup", adminAuditSpec{Action: "settings.setup_save", TargetType: "settings", Omit: []string{"user_guideline"}}},
-	{"POST", "/api/admin/mail/settings", adminAuditSpec{Action: "mail.settings_set", TargetType: "settings", Summary: []string{"smtp_host", "smtp_port", "smtp_user", "from_email", "update_pass", "points_warning_email_threshold"}}},
+	{"POST", "/api/admin/mail/settings", adminAuditSpec{Action: "mail.settings_set", TargetType: "settings", Summary: []string{"smtp_host", "smtp_port", "smtp_user", "from_email", "update_pass", "points_warning_email_threshold", "backup_smtp_enabled", "backup_smtp_mode", "backup_smtp_host", "backup_smtp_port", "backup_smtp_user", "backup_from_email", "update_backup_pass"}}},
 	{"POST", "/api/admin/mail/send", adminAuditSpec{Action: "mail.send", TargetType: "user", Target: []string{"usernames"}, Summary: []string{"all_users", "usernames", "subject"}, Omit: []string{"body"}}},
 	{"POST", "/api/admin/guideline", adminAuditSpec{Action: "guideline.set", TargetType: "settings", Omit: []string{"content"}}},
 	{"POST", "/api/admin/announcements", adminAuditSpec{Action: "announcement.create", TargetType: "announcement", Summary: []string{"title", "pinned"}, Omit: []string{"content"}}},
+	{"PATCH", "/api/admin/announcements/:id", adminAuditSpec{Action: "announcement.update", TargetType: "announcement", Target: []string{"id"}, Summary: []string{"title", "pinned", "sort_order"}, Omit: []string{"content"}}},
+	{"POST", "/api/admin/announcements/reorder", adminAuditSpec{Action: "announcement.reorder", TargetType: "announcement", Summary: []string{"announcement_ids"}}},
 	{"DELETE", "/api/admin/announcements/:id", adminAuditSpec{Action: "announcement.delete", TargetType: "announcement", Target: []string{"id"}}},
 	{"POST", "/api/admin/usage/retention", adminAuditSpec{Action: "usage.retention_set", TargetType: "settings", Summary: []string{"retention_days"}}},
 	{"POST", "/api/admin/usage/delete-range", adminAuditSpec{Action: "usage.delete_range", TargetType: "usage", Summary: []string{"from", "to", "billing_username", "local_username", "unregistered_only", "confirm"}}},

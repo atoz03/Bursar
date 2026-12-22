@@ -1,0 +1,27 @@
+/* Shared by the two cards of the personal notification page: the notification email and
+   browser push. They stand side by side, so header, rows and footer line up. */
+.reach-card { display: flex; flex-direction: column; }
+.reach-card :deep(.el-card__header) { padding: 12px 18px; }
+.reach-card :deep(.el-card__body) { display: flex; flex: 1 1 auto; flex-direction: column; padding: 6px 18px 12px; }
+
+.reach-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 24px; }
+.reach-head strong { display: inline-flex; align-items: center; min-width: 0; font-size: 15px; }
+.reach-head strong > .el-icon { margin-right: 8px; color: #3b82f6; font-size: 16px; }
+.reach-head .el-tag { flex: none; }
+
+.reach-row { display: flex; align-items: center; gap: 12px; min-height: 58px; padding: 9px 0; }
+.reach-row + .reach-row { border-top: 1px solid rgba(203, 213, 225, .5); }
+.reach-name { display: flex; flex: 1 1 auto; flex-direction: column; gap: 2px; min-width: 0; }
+.reach-name strong { overflow: hidden; color: #0f172a; font-size: 14px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+.reach-name > span { color: #64748b; font-size: 12.5px; font-variant-numeric: tabular-nums; line-height: 1.45; }
+.reach-name .el-tag { margin-left: 6px; vertical-align: 1px; }
+.reach-name > .reach-warn, .reach-warn { color: #b45309; }
+.reach-actions { display: flex; flex: none; align-items: center; gap: 8px; }
+.reach-actions .el-button + .el-button { margin-left: 0; }
+
+.reach-foot { display: flex; align-items: center; gap: 8px; min-height: 45px; margin-top: auto; padding-top: 12px; border-top: 1px solid rgba(203, 213, 225, .5); color: #64748b; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.reach-foot > span { flex: none; }
+.reach-foot > .reach-warn { flex: 0 1 auto; }
+.reach-foot > .el-button { flex: none; margin-left: auto; }
+/* The theme paints disabled primary buttons like enabled ones. */
+.reach-card :deep(.el-button--primary.is-disabled) { opacity: .5; }

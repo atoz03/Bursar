@@ -74,6 +74,8 @@ type NodeAgent struct {
 	gpuHealthCachedAt     time.Time
 	gpuHealthRetryAfter   time.Time
 	statfs                statfsGuard
+
+	sshNotices sshNoticeConfig
 }
 
 func main() {
@@ -175,6 +177,8 @@ func main() {
 		}
 	}
 
+	agent.sshNotices = sshNoticeConfigFromEnv(os.Getenv)
+
 	if agent.nodeID == "" {
 		hn, _ := os.Hostname()
 		agent.nodeID = hn
@@ -204,6 +208,11 @@ func main() {
 }
 
 func (a *NodeAgent) Run(ctx context.Context) {
+	// SSH 登录提醒单独运行：一轮上报可能超过一分钟，不应推迟提醒。退出前等它清理完横幅。
+	var notices sync.WaitGroup
+	notices.Go(func() { a.runSSHNotices(ctx) })
+	defer notices.Wait()
+
 	reportTicker := time.NewTicker(a.interval)
 	actionTicker := time.NewTicker(a.actionPoll)
 	defer reportTicker.Stop()

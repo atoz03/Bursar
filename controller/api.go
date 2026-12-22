@@ -37,6 +37,11 @@ type Server struct {
 	notifyHTTPClient    *http.Client
 	notifyWakeCh        chan struct{}
 
+	// 个人消息的内置投递（web_push.go、notification_email_fallback.go、notification_email.go）；notificationMailer 为空时用 sendNotificationMail。
+	webPushWakeCh       chan struct{}
+	emailFallbackWakeCh chan struct{}
+	notificationMailer  func(settings MailSettings, to string, subject string, body string) error
+
 	nodeActionsMu      sync.Mutex
 	nodeActions        map[string][]Action
 	pointsResetMu      sync.Mutex
@@ -102,6 +107,10 @@ type Server struct {
 	capacityStore capacityTrendBackend
 	capacityClock func() time.Time
 
+	// 节点上的 SSH 登录提醒（agent_ssh_notices.go）：为空时使用 store 与 time.Now。
+	sshNoticeStore sshNoticeBackend
+	sshNoticeClock func() time.Time
+
 	// 轮询接口共用的全集群只读快照（read_cache.go），零值可直接使用。
 	readCache readCache
 }
@@ -140,16 +149,18 @@ func NewServer(cfg Config, store *Store) *Server {
 		notifyHTTPClient: &http.Client{
 			Timeout: 10 * time.Second,
 		},
-		notifyWakeCh:       make(chan struct{}, 1),
-		nodeActions:        make(map[string][]Action),
-		cpuQuotaState:      make(map[string]float64),
-		memoryLimitState:   make(map[string]float64),
-		gpuAccessState:     make(map[string]bool),
-		gpuVisibilityState: make(map[string]string),
-		agentSessionState:  make(map[string]string),
-		agentAuthLog:       newAgentAuthFailureLogger(agentAuthFailureLogWindow),
-		securitySignalSeen: make(map[string]securitySignalState),
-		passkeyCeremonies:  newPasskeyCeremonyStore(passkeyCeremonyTTL, passkeyCeremonyMaxPending),
+		notifyWakeCh:        make(chan struct{}, 1),
+		webPushWakeCh:       make(chan struct{}, 1),
+		emailFallbackWakeCh: make(chan struct{}, 1),
+		nodeActions:         make(map[string][]Action),
+		cpuQuotaState:       make(map[string]float64),
+		memoryLimitState:    make(map[string]float64),
+		gpuAccessState:      make(map[string]bool),
+		gpuVisibilityState:  make(map[string]string),
+		agentSessionState:   make(map[string]string),
+		agentAuthLog:        newAgentAuthFailureLogger(agentAuthFailureLogWindow),
+		securitySignalSeen:  make(map[string]securitySignalState),
+		passkeyCeremonies:   newPasskeyCeremonyStore(passkeyCeremonyTTL, passkeyCeremonyMaxPending),
 	}
 	if store != nil {
 		store.notificationQueued = s.wakeAdminNotificationWorker
@@ -227,21 +238,31 @@ func (s *Server) recordProcessKillAction(nodeID string, action Action) {
 		log.Printf("[warn] 记录进程终止日志失败：node=%s local=%s action=%s err=%v", nodeID, localUsername, action.Type, err)
 	}
 	if billingUsername != "" {
+		// 维护性清理不算紧急：不弹横幅，默认也不发邮件；控制器每次重启都可能重新下发，收件箱里按天合并。
+		// 其余情况只合并 10 分钟内的重复下发。
+		priority, window := "", 10*time.Minute
+		if action.Maintenance {
+			priority, window = NotifyPriorityNormal, 24*time.Hour
+		}
+		body := fmt.Sprintf("节点：%s\n本地账号：%s\n动作：%s\n原因：%s", nodeID, localUsername, action.Type, action.Reason)
+		if len(action.PIDs) > 0 { // 清理全部进程时没有 PID 列表
+			body += fmt.Sprintf("\nPID 数量：%d", len(action.PIDs))
+		}
 		s.notifyAdminsAsync(AdminNotificationEvent{
 			EventType:      NotifyEventUserProcessKilled,
 			TargetUsername: billingUsername,
+			Priority:       priority,
+			CoalesceKey:    fmt.Sprintf("process_killed:%s:%s:%s:%d", nodeID, localUsername, action.Type, time.Now().Unix()/int64(window.Seconds())),
 			Title:          fmt.Sprintf("[进程终止告警] 节点 %s 终止了你的进程", nodeID),
-			Body: fmt.Sprintf(
-				"节点：%s\n本地账号：%s\n动作：%s\n原因：%s\nPID 数量：%d",
-				nodeID, localUsername, action.Type, action.Reason, len(action.PIDs),
-			),
-			LinkPath: "/user/balance",
+			Body:           body,
+			LinkPath:       "/user/balance",
 			Data: map[string]any{
 				"node_id":        nodeID,
 				"local_username": localUsername,
 				"action_type":    action.Type,
 				"reason":         action.Reason,
 				"pid_count":      len(action.PIDs),
+				"maintenance":    action.Maintenance,
 			},
 		})
 	}
@@ -433,6 +454,7 @@ func (s *Server) queueNodeIdentitySyncWithDelay(ctx context.Context, nodeID, loc
 		Username:     localUsername,
 		DelaySeconds: delaySeconds,
 		Reason:       reason + "；对齐 UID/GID 前先清理该账号进程",
+		Maintenance:  true,
 	})
 	s.enqueueNodeAction(nodeID, Action{
 		Type:     "kick_ssh_user",
@@ -1394,6 +1416,10 @@ func (s *Server) RouterWeb() *gin.Engine {
 	user.DELETE("/notifications/channels/:id", s.handleUserNotificationChannelDelete)
 	user.POST("/notifications/channels/:id/test", s.handleUserNotificationChannelTest)
 	user.GET("/notifications/deliveries", s.handleUserNotificationDeliveriesList)
+	// 个人消息收件箱、浏览器推送与常用通知邮箱（见 user_notifications.go、web_push.go、notification_email.go）。
+	s.registerUserInboxRoutes(user)
+	s.registerWebPushRoutes(user)
+	s.registerNotificationEmailRoutes(user)
 	user.GET("/me/points-increments", s.handleUserMyPointsIncrements)
 	user.GET("/me/usage", s.handleUserMyUsage)
 	user.PUT("/me/profile", s.handleUserMyProfileUpdate)
@@ -1471,6 +1497,8 @@ func (s *Server) RouterWeb() *gin.Engine {
 	admin.POST("/profile-change-requests/:id/approve", s.requireReviewPermission(), s.handleAdminProfileChangeApprove)
 	admin.POST("/profile-change-requests/:id/reject", s.requireReviewPermission(), s.handleAdminProfileChangeReject)
 	admin.POST("/announcements", s.requireSuperAdmin(), s.handleAnnouncementCreate)
+	admin.POST("/announcements/reorder", s.requireSuperAdmin(), s.handleAnnouncementsReorder)
+	admin.PATCH("/announcements/:id", s.requireSuperAdmin(), s.handleAnnouncementUpdate)
 	admin.DELETE("/announcements/:id", s.requireSuperAdmin(), s.handleAnnouncementDelete)
 	admin.GET("/notifications/meta", s.requireNotificationAccess(), s.handleAdminNotificationsMeta)
 	admin.GET("/notifications/channels", s.requireNotificationAccess(), s.handleAdminNotificationChannelsList)
@@ -1662,6 +1690,7 @@ func (s *Server) registerInternalAPIRoutes(api *gin.RouterGroup) {
 	nodeInternal.POST("/metrics", s.handleMetrics)
 	nodeInternal.GET("/node/actions", s.handleNodeActions)
 	nodeInternal.POST("/node/actions/:id/result", s.handleNodeActionResult)
+	nodeInternal.GET("/agent/ssh-notices", s.handleAgentSSHNotices)
 	nodeInternal.GET("/registry/resolve", s.handleRegistryResolve)
 	nodeInternal.GET("/registry/nodes/:node_id/guard-state", s.handleRegistryNodeGuardState)
 	nodeInternal.GET("/registry/nodes/:node_id/users.txt", s.handleRegistryNodeUsersTxt)
@@ -10400,6 +10429,7 @@ func (s *Server) handleAdminUsageExportCSV(c *gin.Context) {
 
 type adminMailTestReq struct {
 	Username string `json:"username"`
+	Channel  string `json:"channel"` // primary（默认）/ backup / auto，见 mailTestChannels
 }
 
 type adminMailSendReq struct {
@@ -10427,6 +10457,15 @@ func (s *Server) handleAdminMailTest(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "username 不能为空"})
 		return
 	}
+	channel := strings.TrimSpace(req.Channel)
+	if channel == "" {
+		channel = mailTestChannelPrimary
+	}
+	label, ok := mailTestChannels[channel]
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "channel 只能是 primary、backup 或 auto"})
+		return
+	}
 	email, err := s.store.GetUserEmailByUsername(c.Request.Context(), username)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -10443,12 +10482,12 @@ func (s *Server) handleAdminMailTest(c *gin.Context) {
 	}
 	platformName := s.platformName(c.Request.Context())
 	subject := platformName + " 邮件配置测试"
-	body := fmt.Sprintf("你好 %s，\n\n这是一封测试邮件，表示管理员已成功配置 SMTP。\n时间：%s\n\n%s 团队", username, formatRFC3339InBeijing(time.Now()), platformName)
-	if err := sendResetPasswordMail(settings, email, subject, body); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "发送失败: " + err.Error()})
+	body := fmt.Sprintf("你好 %s，\n\n这是一封测试邮件，表示管理员已成功配置 %s。\n时间：%s\n\n%s 团队", username, label, formatRFC3339InBeijing(time.Now()), platformName)
+	if err := sendTestMail(settings, channel, email, subject, body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": label + " 发送失败: " + err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"ok": true, "email": email})
+	c.JSON(http.StatusOK, gin.H{"ok": true, "email": email, "channel": channel})
 }
 
 func (s *Server) handleAdminMailSend(c *gin.Context) {
@@ -11785,6 +11824,13 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 	// 掉卡/ECC/过热、磁盘容量与 GPU 空转只看实时上报的当前状态，且只在本次上报首次入库时评估一次。
 	s.observeClusterGovernance(data, gpuExpected, now)
 	s.observeGPUAvailability(data, now)
+	// 欠费清理直接随本次应答下发，不经 enqueueNodeAction，在这里记录并通知用户；再次入队会让节点执行两遍。
+	// popNodeActions 取出的动作入队时已经记录过，所以放在合并之前。
+	for _, action := range actions {
+		if isProcessKillActionType(action.Type) {
+			go s.recordProcessKillAction(data.NodeID, action)
+		}
+	}
 	actions = append(actions, s.popNodeActions(data.NodeID)...)
 	s.metr.observeReport(now, false, usageRecords, actions)
 	return actions, nil
@@ -12241,6 +12287,10 @@ func (s *Server) maybeServeWeb(r *gin.Engine) {
 		if reqPath != "" && !strings.Contains(reqPath, "..") {
 			fp := filepath.Join(webDir, filepath.FromSlash(reqPath))
 			if info, err := os.Stat(fp); err == nil && !info.IsDir() {
+				if reqPath == "sw.js" {
+					// 推送用的 Service Worker 文件名固定，不加这一条时浏览器可能按启发式规则长期使用旧版本。
+					c.Header("Cache-Control", "no-cache")
+				}
 				c.File(fp)
 				return
 			}

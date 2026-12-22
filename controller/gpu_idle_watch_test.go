@@ -212,17 +212,20 @@ func TestGPUIdleNotificationEvents(t *testing.T) {
 		t.Fatalf("reminder: %+v", ev)
 	}
 	bucket := at.Unix() / int64((12 * time.Hour).Seconds())
-	if ev.DedupeKey != "gpu_idle_reminder:60006:4242:"+itoa64(bucket) || !strings.Contains(ev.Body, "不会结束") || !strings.Contains(ev.Title, "GPU 2") {
+	if ev.DedupeKey != "gpu_idle_reminder:60006:4242:"+itoa64(bucket) || !strings.Contains(ev.Body, "PID 4242") || !strings.Contains(ev.Body, "平台不杀进程") || !strings.Contains(ev.Title, "60006 卡 2 已空转 120 分钟") {
 		t.Fatalf("reminder content: %+v", ev)
 	}
-	if strings.Count(ev.Body, "x") > 161 {
-		t.Fatal("command must be truncated in notifications")
+	if got := strings.Count(ev.Body, "x"); got != 48 {
+		t.Fatalf("command must be truncated to 48 characters in reminders, got %d", got)
 	}
 	n.Kind = gpuIdleNoticeEscalation
 	n.IdleMinutes = 240
 	esc, ok := gpuIdleNotificationEvent(n, "")
 	if !ok || esc.EventType != NotifyEventGPUIdleEscalated || esc.TargetUsername != "" || !strings.Contains(esc.Title, "PID 4242（alice）") {
 		t.Fatalf("escalation without platform user: %+v", esc)
+	}
+	if got := strings.Count(esc.Body, "x"); got != 160 {
+		t.Fatalf("command must be truncated to 160 characters in escalations, got %d", got)
 	}
 	esc, _ = gpuIdleNotificationEvent(n, "alice2024")
 	if !strings.Contains(esc.Title, "alice / alice2024") || esc.LinkPath != "/admin/status?tab=idle" {

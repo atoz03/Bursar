@@ -182,6 +182,8 @@ type Action struct {
 	GPUExclusiveAssignments []GPUExclusiveAssignment `json:"gpu_exclusive_assignments,omitempty"` // set_gpu_exclusive 使用
 	GPUIndices              []int                    `json:"gpu_indices,omitempty"`               // set_gpu_visibility 使用（仅允许该用户访问这些 GPU）
 	GPUDenyAll              bool                     `json:"gpu_deny_all,omitempty"`              // set_gpu_visibility 使用（完全不可见，优先于 gpu_indices）
+	// Maintenance 表示终止进程只是维护操作的一步（对齐 UID/GID、用户申请的解绑）。只影响通知级别，不下发给节点。
+	Maintenance bool `json:"-"`
 }
 
 type User struct {
@@ -810,6 +812,17 @@ type MailSettings struct {
 	FromEmail                   string  `json:"from_email"`
 	FromName                    string  `json:"from_name"`
 	PointsWarningEmailThreshold float64 `json:"points_warning_email_threshold"`
+
+	// 副 SMTP 发信器，何时使用见 mailer.go。BackupFromEmail、BackupFromName 允许留空，
+	// 发信时分别取 BackupSMTPUser 与 FromName。
+	BackupSMTPEnabled bool   `json:"backup_smtp_enabled"`
+	BackupSMTPMode    string `json:"backup_smtp_mode"`
+	BackupSMTPHost    string `json:"backup_smtp_host"`
+	BackupSMTPPort    int    `json:"backup_smtp_port"`
+	BackupSMTPUser    string `json:"backup_smtp_user"`
+	BackupSMTPPass    string `json:"backup_smtp_pass,omitempty"`
+	BackupFromEmail   string `json:"backup_from_email"`
+	BackupFromName    string `json:"backup_from_name"`
 }
 
 type PowerUser struct {
@@ -896,6 +909,7 @@ type Announcement struct {
 	Title                 string    `json:"title"`
 	Content               string    `json:"content"`
 	Pinned                bool      `json:"pinned"`
+	SortOrder             int       `json:"sort_order"`
 	AttachmentFilename    string    `json:"attachment_filename,omitempty"`
 	AttachmentContentType string    `json:"attachment_content_type,omitempty"`
 	AttachmentSizeBytes   int64     `json:"attachment_size_bytes,omitempty"`

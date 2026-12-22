@@ -166,10 +166,10 @@
             <button
               type="button"
               class="mobile-icon-btn"
-              :aria-label="t('公告与用户准则', 'Notices & Guidelines')"
-              @click="openNoticeDrawer('announcements')"
+              :aria-label="noticeLabel"
+              @click="openNoticeDrawer()"
             >
-              <el-badge :is-dot="userNoticeHasNew" type="danger">
+              <el-badge :value="noticeUnreadCount" :hidden="noticeUnreadCount === 0" :max="99" type="danger">
                 <el-icon :size="18"><Bell /></el-icon>
               </el-badge>
             </button>
@@ -247,17 +247,12 @@
             </el-autocomplete>
           </div>
           <div class="header-right">
-            <button
-              type="button"
-              class="notice-trigger"
-              :aria-label="t('公告与用户准则', 'Notices & Guidelines')"
-              @click="openNoticeDrawer('announcements')"
-            >
-              <el-badge :is-dot="userNoticeHasNew" type="danger" class="notice-badge">
+            <el-badge :value="noticeUnreadCount" :hidden="noticeUnreadCount === 0" :max="99" type="danger" class="notice-badge">
+              <button type="button" class="notice-trigger" :aria-label="noticeLabel" @click="openNoticeDrawer()">
                 <el-icon :size="16"><Bell /></el-icon>
-              </el-badge>
-              <span>{{ t("公告", "Notices") }}</span>
-            </button>
+                <span>{{ hasPersonalInbox ? t("消息", "Messages") : t("公告", "Notices") }}</span>
+              </button>
+            </el-badge>
             <el-button text @click="toggleUiLanguage">{{ uiLocaleState.language === "en" ? "中" : "EN" }}</el-button>
             <el-dropdown trigger="click" @command="onUserCommand">
               <button type="button" class="user-menu-trigger">
@@ -325,6 +320,36 @@
           :closable="false"
           style="margin-bottom: 12px"
         />
+        <section v-if="criticalMessage" class="critical-banner" role="alert">
+          <el-icon class="critical-icon" :size="20"><WarningFilled /></el-icon>
+          <div class="critical-copy">
+            <strong>{{ criticalMessage.title }}</strong>
+            <span>
+              {{ formatServerDateTime(criticalMessage.created_at) }}
+              <template v-if="criticalCount > 1"> · {{ t(`共 ${criticalCountText} 条未读紧急消息`, `${criticalCountText} unread critical messages`) }}</template>
+            </span>
+          </div>
+          <div class="critical-actions">
+            <el-button size="small" type="danger" @click="openNoticeDrawer('inbox')">{{ t("查看详情", "View Details") }}</el-button>
+            <el-button size="small" :loading="markingCritical" @click="markCriticalRead">{{ t("标为已读", "Mark as Read") }}</el-button>
+            <button type="button" class="banner-close" :aria-label="t('关闭提示', 'Close')" @click="closeCriticalBanner">
+              <el-icon :size="16"><Close /></el-icon>
+            </button>
+          </div>
+        </section>
+        <section v-if="showChannelHint" class="channel-hint" role="note">
+          <el-icon class="channel-hint-icon" :size="20"><BellFilled /></el-icon>
+          <div class="channel-hint-copy">
+            <strong>{{ channelHintTitle }}</strong>
+            <span>{{ t("绑定 QQ、163、Gmail 等常用邮箱（不限校内邮箱）或实时推送，不错过余额不足、进程被终止、约卡请求等提醒。", "Bind an email you check daily, such as QQ, 163, or Gmail (non-campus addresses are fine), or a real-time channel, so you do not miss low balance, stopped process, or GPU request alerts.") }}</span>
+          </div>
+          <div class="channel-hint-actions">
+            <el-button size="small" type="primary" @click="router.push('/user/notifications')">{{ t("去绑定", "Set Up") }}</el-button>
+            <button type="button" class="banner-close" :aria-label="t('7 天内不再提示', 'Hide for 7 days')" :title="t('7 天内不再提示', 'Hide for 7 days')" @click="snoozeChannelHint">
+              <el-icon :size="16"><Close /></el-icon>
+            </button>
+          </div>
+        </section>
         <router-view :key="activePath" />
       </el-main>
 
@@ -345,7 +370,7 @@
           <span class="mobile-tab-label">{{ tab.label }}</span>
         </button>
       </nav>
-      <NoticeDrawer v-model="noticeDrawerOpen" :initial-tab="noticeDrawerTab" />
+      <NoticeDrawer v-model="noticeDrawerOpen" :initial-tab="noticeDrawerTab" :unread-announcements="unreadAnnouncementCount" />
     </el-container>
   </el-container>
 </template>
@@ -357,13 +382,15 @@ import { persistSettings, settingsState } from "../lib/settingsStore";
 import { authState, logout } from "../lib/authStore";
 import { ElMessage } from "element-plus";
 import { ApiClient } from "../lib/api";
-import { toServerEpochMs } from "../lib/time";
+import { formatServerDateTime, toServerEpochMs } from "../lib/time";
 import { pickText, toggleUiLanguage, uiLocaleState } from "../lib/uiLocale";
 import { deviceState } from "../lib/device";
+import { dismissInboxBanner, hasPersonalInbox, inboxState, lacksNotificationBinding, markInboxRead, refreshInbox, type NoticeDrawerTab } from "../lib/inboxStore";
 import NoticeDrawer from "../components/NoticeDrawer.vue";
 import {
   ArrowDown,
   Bell,
+  BellFilled,
   Check,
   Checked,
   Close,
@@ -382,6 +409,7 @@ import {
   User,
   UserFilled,
   WalletFilled,
+  WarningFilled,
 } from "@element-plus/icons-vue";
 
 const route = useRoute();
@@ -407,10 +435,15 @@ const showApiBaseWarning = computed(() => {
 });
 const showControllerConfig = ref(false);
 const noticeDrawerOpen = ref(false);
-const noticeDrawerTab = ref<"announcements" | "guideline">("announcements");
+const noticeDrawerTab = ref<NoticeDrawerTab>("announcements");
 let lastAutoOpenedAnnouncementKey = "";
 let lastAutoOpenedAnnouncementId = 0;
-const userNoticeHasNew = ref(false);
+const unreadAnnouncementCount = ref(0);
+const noticeUnreadCount = computed(() => unreadAnnouncementCount.value + inboxState.unreadCount);
+const noticeLabel = computed(() => {
+  const title = hasPersonalInbox.value ? t("消息与公告", "Messages & Notices") : t("公告与用户准则", "Notices & Guidelines");
+  return noticeUnreadCount.value ? `${title} (${noticeUnreadCount.value})` : title;
+});
 const canAccessAdminNotifications = computed(() => {
   if (authState.role === "admin") return true;
   if (authState.role === "power_user") {
@@ -431,6 +464,9 @@ let userPointsTimer: ReturnType<typeof setInterval> | null = null;
 let userAccountProvisionTimer: ReturnType<typeof setInterval> | null = null;
 const navPollIntervalMs = computed(() => (deviceState.isMobileUA ? 120 * 1000 : 60 * 1000));
 const NAV_POLL_COOLDOWN_MS = 15 * 1000;
+const CHANNEL_HINT_SNOOZE_MS = 7 * 24 * 60 * 60 * 1000;
+// The inbox API returns at most this many messages for the banner.
+const CRITICAL_BANNER_LIMIT = 5;
 let lastReviewPollAt = 0;
 let lastNoticePollAt = 0;
 let lastPointsPollAt = 0;
@@ -573,6 +609,8 @@ const userSearchEntries = computed<FeatureSearchEntry[]>(() => [
   searchEntry(t("我的用量", "My Usage"), t("我的中心", "My Center"), "/user/usage", t("查询个人 CPU、GPU 使用与积分消耗", "Review your CPU/GPU usage and points consumed"), "使用记录 进程 cpu gpu yl usage"),
   searchEntry(t("节点账号", "Node Accounts"), t("我的中心", "My Center"), "/user/accounts", t("查看节点账号、申请开通和解密密钥", "Review node accounts, request provisioning, and decrypt SSH keys"), "ssh 开通 密钥 解密 账号 jd key"),
   searchEntry(t("SSH 公钥", "SSH Public Keys"), t("节点账号", "Node Accounts"), "/user/accounts?tab=keys", t("管理 SSH 公钥并同步到已绑定节点", "Manage SSH public keys and sync them to your bound nodes"), "ssh 公钥 同步 authorized_keys public key gy"),
+  searchEntry(t("个人消息", "Messages"), t("我的中心", "My Center"), "/user/notices?tab=inbox", t("查看审批结果、约卡回复、空卡提醒与进程终止等个人通知", "Read your own notifications: review results, GPU requests, free GPU alerts, and stopped processes"), "收件箱 站内信 未读 inbox message xx"),
+  searchEntry(t("消息通知", "Notifications"), t("我的中心", "My Center"), "/user/notifications", t("绑定常用通知邮箱、微信、企业微信、飞书、钉钉等通道，设置邮件兜底与浏览器通知", "Bind a notification email, connect WeChat, WeCom, Feishu, DingTalk, and other channels; set up email fallback and browser notifications"), "通道 常用通知邮箱 qq 163 gmail outlook 微信 企业微信 飞书 钉钉 telegram bark ntfy webhook pushplus server酱 邮件 浏览器 push tz"),
   searchEntry(t("公告与用户准则", "Notices & Guidelines"), t("我的中心", "My Center"), "/user/notices", t("查看平台公告、维护信息和使用规范", "Read platform notices, maintenance updates, and usage guidelines"), "通知 公告 准则 notice guideline"),
   searchEntry(t("个人资料", "Profile"), t("账号安全", "Account Security"), "/user/profile", t("查看和修改个人身份资料", "Review and update your profile"), "姓名 邮箱 学号 导师 profile grzl"),
   searchEntry(t("修改密码", "Change Password"), t("账号安全", "Account Security"), "/user/change-password", t("修改当前登录密码", "Change your current password"), "密码 安全 password mm"),
@@ -614,7 +652,7 @@ const adminSearchEntries: FeatureSearchEntry[] = [
   searchEntry("用户准则", "系统与容灾", "/admin/guideline", "编辑注册和资源使用规范", "规则 guideline zhunze yz"),
   searchEntry("管理员记事本", "系统与容灾", "/admin/notebook", "记录内部运维事项", "note notebook 记录 jsb"),
   searchEntry("邮件设置", "系统与容灾", "/admin/mail", "配置 SMTP 与通知邮件", "smtp mail 邮箱 发信 yj"),
-  searchEntry("消息通知", "系统与容灾", "/admin/notifications", "配置 Telegram / Bark / Webhook 实时通知", "telegram bark webhook bot 通知 机器人 tz"),
+  searchEntry("消息通知", "系统与容灾", "/admin/notifications", "配置企业微信、飞书、钉钉、Telegram 等实时通知通道", "telegram bark webhook ntfy pushplus server酱 企业微信 飞书 钉钉 bot 通知 机器人 tz"),
   searchEntry("界面演示", "系统与容灾", "/admin/demo", "使用 Mock 数据预览不同身份页面", "demo mock 预览 身份 ys"),
   searchEntry("管理员资料", "账号安全", "/admin/profile", "查看管理员资料和安全状态", "profile 2fa grzl"),
 ];
@@ -741,8 +779,10 @@ const mobileSearchResults = computed<FeatureSearchEntry[]>(() => {
     .map((row) => row.item);
 });
 
-function openNoticeDrawer(tab: "announcements" | "guideline" = "announcements") {
-  noticeDrawerTab.value = tab;
+// Without a tab, opens the one with something unread; personal messages come first.
+function openNoticeDrawer(tab?: NoticeDrawerTab) {
+  const personal = hasPersonalInbox.value && (inboxState.unreadCount > 0 || unreadAnnouncementCount.value === 0);
+  noticeDrawerTab.value = tab ?? (personal ? "inbox" : "announcements");
   noticeDrawerOpen.value = true;
 }
 
@@ -752,11 +792,64 @@ function onOpenNoticeDrawerEvent(event: Event) {
   openNoticeDrawer(tab);
 }
 
+// The banner shows unread critical messages one at a time, newest first.
+const criticalMessage = computed(() => inboxState.critical[0] ?? null);
+const criticalCount = computed(() => inboxState.critical.length);
+const criticalCountText = computed(() => (criticalCount.value >= CRITICAL_BANNER_LIMIT ? `${CRITICAL_BANNER_LIMIT}+` : String(criticalCount.value)));
+const markingCritical = ref(false);
+
+async function markCriticalRead() {
+  if (!criticalMessage.value) return;
+  markingCritical.value = true;
+  try {
+    await markInboxRead({ ids: [criticalMessage.value.id] });
+  } catch (e: any) {
+    ElMessage.error(e?.message ?? String(e));
+  } finally {
+    markingCritical.value = false;
+  }
+}
+
+async function closeCriticalBanner() {
+  try {
+    await dismissInboxBanner();
+  } catch (e: any) {
+    ElMessage.error(e?.message ?? String(e));
+  }
+}
+
+// Hint for accounts with neither a bound email nor a realtime channel. Closing it hides it for 7 days in this browser.
+const channelHintSnoozed = ref(false);
+const showChannelHint = computed(() => lacksNotificationBinding.value && !channelHintSnoozed.value && route.path !== "/user/notifications");
+const channelHintTitle = computed(() =>
+  inboxState.emailFallback === "off"
+    ? t("还没有绑定常用通知邮箱，通知只出现在个人消息里", "No notification email is bound, so notifications only appear in your messages here")
+    : t("还没有绑定常用通知邮箱，重要通知只发到注册邮箱", "No notification email is bound, so important notifications only go to your registered email"),
+);
+
+function channelHintKey(): string {
+  return `gpuops_channel_hint_closed_at_${String(authState.username || "").trim() || "anonymous"}`;
+}
+
+function loadChannelHintSnooze() {
+  const closedAt = Number(localStorage.getItem(channelHintKey()) || 0);
+  channelHintSnoozed.value = Date.now() - closedAt < CHANNEL_HINT_SNOOZE_MS;
+}
+
+function snoozeChannelHint() {
+  channelHintSnoozed.value = true;
+  try {
+    localStorage.setItem(channelHintKey(), String(Date.now()));
+  } catch {
+    // ignore
+  }
+}
+
 async function openSearchEntry(item: FeatureSearchEntry) {
   featureSearchText.value = "";
   mobileSearchOpen.value = false;
-  if (item.path === "/user/notices") {
-    openNoticeDrawer("announcements");
+  if (item.path.startsWith("/user/notices")) {
+    openNoticeDrawer(item.path.endsWith("tab=inbox") ? "inbox" : "announcements");
     if (isMobile.value) mobileMenuOpen.value = false;
     return;
   }
@@ -928,7 +1021,7 @@ function resetReviewTodoPolling(force = false) {
 
 async function loadUserNoticeState() {
   if (!canLoadUserNotice()) {
-    userNoticeHasNew.value = false;
+    unreadAnnouncementCount.value = 0;
     return;
   }
   const accountKey = `${authState.role}:${authState.username}`;
@@ -942,7 +1035,7 @@ async function loadUserNoticeState() {
       const status = await client.announcementStatus();
       const latestId = Number(status.latest_announcement_id || 0);
       const hasNew = !!status.has_unread && latestId > 0;
-      userNoticeHasNew.value = hasNew;
+      unreadAnnouncementCount.value = hasNew ? Number(status.unread_count || 1) : 0;
       if (
         hasNew &&
         latestId > lastAutoOpenedAnnouncementId &&
@@ -968,7 +1061,7 @@ async function loadUserNoticeState() {
       .at(-1) || "";
     const latestId = rows.reduce((acc, x) => Math.max(acc, Number(x.announcement_id || 0)), 0);
     if (!latest) {
-      userNoticeHasNew.value = false;
+      unreadAnnouncementCount.value = 0;
       return;
     }
     const seen = String(localStorage.getItem(userAnnouncementSeenKey()) || "").trim();
@@ -980,7 +1073,7 @@ async function loadUserNoticeState() {
       const seenTs = toServerEpochMs(seen);
       hasNew = Number.isNaN(latestTs) || Number.isNaN(seenTs) ? latest !== seen : latestTs > seenTs;
     }
-    userNoticeHasNew.value = hasNew;
+    unreadAnnouncementCount.value = hasNew ? 1 : 0;
     if (
       hasNew &&
       latestId > lastAutoOpenedAnnouncementId &&
@@ -997,6 +1090,14 @@ async function loadUserNoticeState() {
   }
 }
 
+// Everything behind the bell: unread announcements, unread personal messages and the banners.
+function loadBellState() {
+  void loadUserNoticeState();
+  refreshInbox().catch(() => {
+    // The next poll tries again.
+  });
+}
+
 function resetUserNoticePolling(force = false) {
   clearUserNoticeTimer();
   if (route.path.startsWith("/admin/demo")) return;
@@ -1004,13 +1105,13 @@ function resetUserNoticePolling(force = false) {
   const now = Date.now();
   if (force || now - lastNoticePollAt >= NAV_POLL_COOLDOWN_MS) {
     lastNoticePollAt = now;
-    loadUserNoticeState();
+    loadBellState();
   }
   if (!canLoadUserNotice()) return;
   userNoticeTimer = setInterval(() => {
     if (!isDocumentVisible()) return;
     lastNoticePollAt = Date.now();
-    loadUserNoticeState();
+    loadBellState();
   }, navPollIntervalMs.value);
 }
 
@@ -1120,6 +1221,7 @@ function onVisibilityChange() {
 watch(
   () => [authState.authenticated, authState.role, authState.canReviewRequests, settingsState.baseUrl, authState.csrfToken],
   () => {
+    loadChannelHintSnooze();
     resetReviewTodoPolling(true);
     resetUserNoticePolling(true);
     resetUserPointsPolling(true);
@@ -1555,7 +1657,6 @@ onBeforeUnmount(() => {
 }
 .notice-badge {
   display: inline-flex;
-  align-items: center;
 }
 .user-menu-trigger {
   min-width: 148px;
@@ -1613,6 +1714,99 @@ onBeforeUnmount(() => {
   padding: 22px;
   position: relative;
   z-index: 1;
+}
+.critical-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border: 1px solid #fca5a5;
+  border-left: 4px solid #dc2626;
+  border-radius: 12px;
+  color: #7f1d1d;
+  background: #fef2f2;
+  box-shadow: 0 8px 22px -12px rgba(220, 38, 38, .4);
+}
+.critical-icon {
+  flex: 0 0 auto;
+  color: #dc2626;
+}
+.critical-copy {
+  display: flex;
+  flex: 1 1 260px;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.45;
+}
+.critical-copy strong {
+  color: #991b1b;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.critical-copy span {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.critical-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.critical-actions .el-button + .el-button {
+  margin-left: 0;
+}
+.channel-hint {
+  display: flex;
+  align-items: center;
+  gap: 10px 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 11px 14px;
+  border: 1px solid #fcd34d;
+  border-left: 4px solid #f59e0b;
+  border-radius: 12px;
+  color: #78350f;
+  background: #fffbeb;
+}
+.channel-hint-icon {
+  flex: 0 0 auto;
+  color: #d97706;
+}
+.channel-hint-copy {
+  display: flex;
+  flex: 1 1 260px;
+  flex-direction: column;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.channel-hint-copy strong {
+  color: #92400e;
+  font-size: 14px;
+}
+.channel-hint-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.banner-close {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+.banner-close:hover {
+  background: rgba(15, 23, 42, .07);
 }
 .content-shell {
   min-width: 0;

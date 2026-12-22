@@ -171,13 +171,29 @@ func TestValidateExternalEndpointURLSSRFGuard(t *testing.T) {
 		"http://10.0.0.5/hook",
 		"http://192.168.1.10/hook",
 		"ftp://example.com/hook",
+		"http://100.64.0.7/hook",
+		"http://198.18.0.1/hook",
+		"http://[::ffff:10.0.0.5]/hook",
+		"http://[fe80::1%25eth0]/hook",
+		"http://LOCALHOST./hook",
+		"http://a.localhost/hook",
+		"http://store1.example.ts.net/hook",
+		"http://Store1.Example.TS.NET./hook",
+		"http://nas.local/hook",
+		"http://metadata.google.internal/hook",
 	} {
 		if _, err := validateExternalEndpointURL(bad, "Webhook URL", false, false); err == nil {
 			t.Fatalf("expected SSRF/scheme rejection for %s", bad)
 		}
 	}
-	if _, err := validateExternalEndpointURL("https://hooks.example.com/notify/", "Webhook URL", false, false); err != nil {
-		t.Fatalf("expected public https url to pass, got: %v", err)
+	for _, good := range []string{"https://hooks.example.com/notify/", "http://8.8.8.8/hook", "https://notts.net/hook", "https://internal.example.com/hook"} {
+		if got, err := validateExternalEndpointURL(good, "Webhook URL", false, false); err != nil || got != strings.TrimRight(good, "/") {
+			t.Fatalf("expected %s to pass, got: %q %v", good, got, err)
+		}
+	}
+	// 解析不了的域名同样拒绝；.invalid 永远不会有解析结果（RFC 6761）。
+	if _, err := validateExternalEndpointURL("https://hooks.example.invalid/notify", "Webhook URL", true, false); err == nil {
+		t.Fatal("expected unresolvable host to be rejected")
 	}
 }
 

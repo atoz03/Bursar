@@ -308,14 +308,6 @@ func TestIntegrationMonthlyBillingAndBudgetAlertStore(t *testing.T) {
 		t.Fatalf("unregistered billing name: %+v", l)
 	}
 
-	if ok, err := store.HasBudgetAlertSubscription(ctx, alice); err != nil || ok {
-		t.Fatalf("no channel yet: %v %v", ok, err)
-	}
-	exec(`INSERT INTO admin_notification_channels(name, channel_type, scope, owner_role, owner_username, enabled, subscribed_events, config_json)
-	      VALUES ('it', 'webhook', 'personal', 'user', $1, TRUE, ARRAY[$2]::text[], '{}'::jsonb)`, alice, NotifyEventUserPointsBudgetAlert)
-	if ok, err := store.HasBudgetAlertSubscription(ctx, alice); err != nil || !ok {
-		t.Fatalf("subscribed channel: %v %v", ok, err)
-	}
 	rec := budgetAlertRecord{Username: alice, MonthKey: month, MonthlyGrant: 200, PointsSpent: 160, Ratio: 0.8, ChannelsEnqueued: 1}
 	if inserted, err := store.RecordBudgetAlert(ctx, rec); err != nil || !inserted {
 		t.Fatalf("first record: %v %v", inserted, err)

@@ -24,8 +24,8 @@ import (
 //     用量来自 usage_daily_summaries（永久保留）；追加发放是 recharge_records 中金额为正、且不是月初重置 / 结转的记录。
 //     月度额度按当前配置计算（特殊规则优先，其次按学号类别），只有普通用户（role=user）有月度额度。
 //   - 月度预算预警 user.points.budget_alert：每 10 分钟检查一次当月已用积分，达到月度额度 × budget_alert_ratio
-//     （默认 0.8）时向该用户订阅了此事件的个人通道发送，每个账号每月最多一次（user_points_budget_alerts）。
-//     HA 备机不发送；没有订阅通道的账号不记录，订阅后的下一轮检查仍会提醒。
+//     （默认 0.8）时通知该用户：写入个人消息，并按其通道设置投递，每个账号每月最多一次（user_points_budget_alerts）。
+//     HA 备机不发送。
 
 const (
 	defaultBudgetAlertRatio  = 0.8
@@ -109,7 +109,6 @@ type budgetAlertRecord struct {
 type billingReportBackend interface {
 	LoadMonthlyBillingData(ctx context.Context, from, to time.Time) (monthlyBillingData, error)
 	ListBudgetAlertUsers(ctx context.Context, monthKey string) (map[string]bool, error)
-	HasBudgetAlertSubscription(ctx context.Context, username string) (bool, error)
 	RecordBudgetAlert(ctx context.Context, rec budgetAlertRecord) (bool, error)
 }
 
@@ -501,20 +500,6 @@ func (s *Store) ListBudgetAlertUsers(ctx context.Context, monthKey string) (map[
 	return out, rows.Err()
 }
 
-// HasBudgetAlertSubscription 判断账号是否有启用且订阅了预算预警的个人通道。
-func (s *Store) HasBudgetAlertSubscription(ctx context.Context, username string) (bool, error) {
-	if s == nil || s.db == nil {
-		return false, errors.New("database unavailable")
-	}
-	var ok bool
-	err := s.db.QueryRowContext(ctx, `
-SELECT EXISTS(
-  SELECT 1 FROM admin_notification_channels
-  WHERE enabled = TRUE AND scope = 'personal' AND owner_username = $1 AND $2 = ANY(subscribed_events)
-)`, strings.TrimSpace(username), NotifyEventUserPointsBudgetAlert).Scan(&ok)
-	return ok, err
-}
-
 // RecordBudgetAlert 记录某账号当月已触发预算预警；已有记录时返回 false。
 func (s *Store) RecordBudgetAlert(ctx context.Context, rec budgetAlertRecord) (bool, error) {
 	if s == nil || s.db == nil {
@@ -558,10 +543,10 @@ func budgetAlertEvent(row MonthlyBillingRow, monthKey string, ratio float64) Adm
 		EventType:      NotifyEventUserPointsBudgetAlert,
 		TargetUsername: row.Username,
 		DedupeKey:      fmt.Sprintf("points_budget:%s:%s", row.Username, monthKey),
-		Title:          fmt.Sprintf("[月度预算预警] %s 已用 %.2f 积分，达到月度额度的 %s%%", monthKey, row.PointsSpent, pct),
+		Title:          fmt.Sprintf("月度预算预警：%s 已达 %s%% 预警（%.0f/%.0f 分）", monthKey, pct, row.PointsSpent, row.MonthlyGrant),
 		Body: fmt.Sprintf(
-			"账号：%s\n月份：%s\n本月已用积分：%.2f\n月度额度：%.2f（预警比例 %s%%）\n当前可用余额（通用+结转+充值）：%.2f\n本月不再重复提醒。",
-			row.Username, monthKey, row.PointsSpent, row.MonthlyGrant, pct, row.CurrentBalance,
+			"当前余额 %.2f 分。算力需求大可随时到网页「我的积分」自助申请积分，避免欠费中断任务（本月不再重复提醒）。",
+			row.CurrentBalance,
 		),
 		LinkPath: "/user/balance",
 		Data: map[string]any{
@@ -615,14 +600,6 @@ func (s *Server) checkPointsBudgetAlerts(ctx context.Context) (int, error) {
 	report := buildMonthlyBillingReport(data, monthKey, start, end)
 	sent := 0
 	for _, row := range budgetAlertCandidates(report.Rows, ratio, alerted) {
-		subscribed, err := backend.HasBudgetAlertSubscription(ctx, row.Username)
-		if err != nil {
-			log.Printf("[warn] 预算预警检查订阅失败：username=%s err=%v", row.Username, err)
-			continue
-		}
-		if !subscribed {
-			continue
-		}
 		n, err := s.emitBudgetAlert(ctx, budgetAlertEvent(row, monthKey, ratio))
 		if err != nil {
 			log.Printf("[warn] 预算预警入队失败：username=%s err=%v", row.Username, err)

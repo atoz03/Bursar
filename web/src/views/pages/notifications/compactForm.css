@@ -1,0 +1,14 @@
+/* Forms with the label above the field, shared by the announcement, notification and mail pages.
+   A label keeps its height when it holds an InfoTip, a number field without steppers looks like
+   the text fields next to it, and a placeholder that does not fit ends in an ellipsis. */
+.compact-form :deep(.el-form-item) { margin-bottom: 0; }
+.compact-form :deep(.el-form-item__label) { display: flex; align-items: center; height: 22px; margin-bottom: 6px; padding: 0; line-height: 22px; }
+.compact-form :deep(.el-input__inner:placeholder-shown) { text-overflow: ellipsis; }
+.field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; }
+.field-grid .wide { grid-column: 1 / -1; }
+.field-grid :deep(:is(.el-select, .el-input-number)) { width: 100%; }
+.field-grid :deep(.el-input-number),
+.field-grid :deep(.el-input-number :is(.el-input__wrapper, .el-input__inner)) { height: 32px !important; }
+.field-grid :deep(.el-input-number .el-input__wrapper) { padding: 1px 11px !important; }
+.field-grid :deep(.el-input-number .el-input__inner) { font-size: 14px; text-align: left; }
+html.is-mobile-ui .field-grid { grid-template-columns: minmax(0, 1fr); }

@@ -134,3 +134,15 @@ export function renderMarkdown(md: string): string {
     return `<pre>${fallback}</pre>`;
   }
 }
+
+// The text of a Markdown source on one line, for short previews. Formulas stay as written.
+export function markdownPlainText(md: string): string {
+  return String(md || "")
+    .replace(/^\s*(#{1,6}\s+|[-*]\s+|>\s*)/gm, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}

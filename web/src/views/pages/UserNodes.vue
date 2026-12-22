@@ -343,6 +343,7 @@
           />
         </el-form-item>
       </el-form>
+      <UnboundChannelTip @leave="requestDialogVisible = false" />
       <template #footer>
         <el-button @click="requestDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="submitting" @click="submitRequest">发送通知</el-button>
@@ -371,6 +372,7 @@ import { authState } from "../../lib/authStore";
 import { formatServerDateTime, toServerEpochMs } from "../../lib/time";
 import { writeClipboardText } from "../../lib/clipboard";
 import InfoTip from "../../components/InfoTip.vue";
+import UnboundChannelTip from "../../components/UnboundChannelTip.vue";
 import GpuWatchDialog from "./user/GpuWatchDialog.vue";
 import SSHConfigDialog from "./user/SSHConfigDialog.vue";
 

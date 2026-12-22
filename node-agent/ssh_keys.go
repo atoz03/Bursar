@@ -2,10 +2,8 @@ package main
 
 import (
 	"bytes"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -84,60 +82,14 @@ func normalizeManagedSSHKeys(keys []string) ([]string, error) {
 	return out, nil
 }
 
-// replaceManagedKeyBlock 用 keys 替换 existing 里的托管区块：已有区块时在原位置替换，没有时追加到末尾，
-// keys 为空时移除。标记不成对时返回错误：此时无法区分托管公钥与用户自己的公钥，猜测可能误删用户的公钥，
+// replaceManagedKeyBlock 用 keys 替换 existing 里的托管区块。标记不成对时返回错误：此时猜测可能误删用户自己的公钥，
 // 或让已在平台上删除的公钥继续生效。
 func replaceManagedKeyBlock(existing []byte, keys []string) ([]byte, error) {
-	var kept bytes.Buffer
-	insertAt, inBlock := -1, false
-	for line := range bytes.Lines(existing) {
-		switch string(bytes.TrimSpace(line)) {
-		case managedKeysBegin:
-			if inBlock {
-				return nil, errors.New("authorized_keys 的托管标记不完整：BEGIN 重复出现")
-			}
-			inBlock = true
-			if insertAt < 0 {
-				insertAt = kept.Len()
-			}
-		case managedKeysEnd:
-			if !inBlock {
-				return nil, errors.New("authorized_keys 的托管标记不完整：END 之前没有 BEGIN")
-			}
-			inBlock = false
-		default:
-			if !inBlock {
-				kept.Write(line)
-			}
-		}
+	next, err := replaceManagedBlock(existing, managedKeysBegin, managedKeysEnd, keys)
+	if err != nil {
+		return nil, fmt.Errorf("authorized_keys 的托管标记不完整：%w", err)
 	}
-	if inBlock {
-		return nil, errors.New("authorized_keys 的托管标记不完整：BEGIN 之后没有 END")
-	}
-	rest := kept.Bytes()
-	if len(keys) == 0 {
-		return rest, nil
-	}
-	if insertAt < 0 {
-		insertAt = len(rest)
-	}
-	var out bytes.Buffer
-	out.Write(rest[:insertAt])
-	if insertAt > 0 && rest[insertAt-1] != '\n' {
-		out.WriteByte('\n')
-	}
-	out.WriteString(managedKeysBegin + "\n")
-	for _, key := range keys {
-		out.WriteString(key + "\n")
-	}
-	out.WriteString(managedKeysEnd + "\n")
-	out.Write(rest[insertAt:])
-	return out.Bytes(), nil
-}
-
-// isSymlinkOpenError：带 O_NOFOLLOW 打开符号链接得到 ELOOP；同时带 O_DIRECTORY 时为 ENOTDIR。
-func isSymlinkOpenError(err error) bool {
-	return errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR)
+	return next, nil
 }
 
 // openManagedSSHDir 打开家目录下的 .ssh（必须是真实目录，且属于该账号或 root）。不存在时：create 为 true 则
@@ -252,46 +204,6 @@ func readAuthorizedKeysAt(dir *os.File, uid int, gid int) (content []byte, perm 
 	return content, st.Mode & 0o777, true, nil
 }
 
-// replaceAuthorizedKeysAt 把内容写入同目录的临时文件（0600、归该账号所有），落盘后原子替换 authorized_keys。
-func replaceAuthorizedKeysAt(dir *os.File, uid int, gid int, content []byte) (err error) {
-	var suffix [8]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		return err
-	}
-	tmpName := "." + authorizedKeysName + ".gpuops-" + hex.EncodeToString(suffix[:])
-	dirFD := int(dir.Fd())
-	fd, err := unix.Openat(dirFD, tmpName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
-	if err != nil {
-		return fmt.Errorf("创建临时文件失败：%w", err)
-	}
-	f := os.NewFile(uintptr(fd), tmpName)
-	defer func() {
-		if err != nil {
-			_ = f.Close()
-			_ = unix.Unlinkat(dirFD, tmpName, 0)
-		}
-	}()
-	if _, err := f.Write(content); err != nil {
-		return fmt.Errorf("写入临时文件失败：%w", err)
-	}
-	if err := unix.Fchown(fd, uid, gid); err != nil {
-		return fmt.Errorf("设置 authorized_keys 属主失败：%w", err)
-	}
-	if err := unix.Fchmod(fd, 0o600); err != nil {
-		return fmt.Errorf("设置 authorized_keys 权限失败：%w", err)
-	}
-	if err := f.Sync(); err != nil {
-		return fmt.Errorf("写入临时文件失败：%w", err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("写入临时文件失败：%w", err)
-	}
-	if err := unix.Renameat(dirFD, tmpName, dirFD, authorizedKeysName); err != nil {
-		return fmt.Errorf("替换 authorized_keys 失败：%w", err)
-	}
-	return nil
-}
-
 // writeManagedAuthorizedKeys 更新 homeDir/.ssh/authorized_keys 的托管区块，返回文件是否有改动。
 // 内容没有变化时不重写文件；keys 为空且没有 .ssh 或 authorized_keys 时什么也不创建。
 func writeManagedAuthorizedKeys(homeDir string, uid int, gid int, keys []string) (bool, error) {
@@ -332,7 +244,7 @@ func writeManagedAuthorizedKeys(homeDir string, uid int, gid int, keys []string)
 	if bytes.Equal(existing, next) && (!found || perm&0o022 == 0) {
 		return false, nil
 	}
-	if err := replaceAuthorizedKeysAt(dir, uid, gid, next); err != nil {
+	if err := replaceFileAt(dir, authorizedKeysName, uid, gid, 0o600, next); err != nil {
 		return false, err
 	}
 	return true, nil

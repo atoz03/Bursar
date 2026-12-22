@@ -323,6 +323,8 @@ body {
 .el-table td.el-table__cell { padding: 10px 0; color: #273449; background: rgba(255, 255, 255, .24) !important; }
 .el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell { background: rgba(248, 250, 252, .48) !important; }
 .el-table .cell { line-height: 1.45; }
+/* Element 给空状态块的宽度含表格边框，空表格会因此横向多出 2px 滚动。 */
+.el-table:not(.el-table--scrollable-x) .el-table__empty-block { width: 100% !important; }
 
 /* 固定列必须有独立底色，否则横向滚动内容会透到操作列下面。 */
 .el-table th.el-table-fixed-column--left,

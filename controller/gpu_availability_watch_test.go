@@ -334,7 +334,7 @@ func TestGPUWatchTriggersOnceAfterTwoReports(t *testing.T) {
 	if ev.EventType != NotifyEventUserGPUAvailable || ev.TargetUsername != "alice" || ev.DedupeKey != fmt.Sprintf("user_gpu_watch:%d", id) || ev.LinkPath != "/user/nodes" {
 		t.Fatalf("通知：%+v", ev)
 	}
-	if ev.Title != "[空卡提醒] 60009 有 3 张空闲 GPU" || !strings.Contains(ev.Body, "空闲 GPU：1, 2, 3") || !strings.Contains(ev.Body, "节点 60009 ≥ 2 张") {
+	if ev.Title != "空卡提醒：60009 有 3 张空闲 GPU" || !strings.Contains(ev.Body, "空闲卡 1, 2, 3（A100）") || !strings.Contains(ev.Body, "已满足「节点 60009 ≥ 2 张」") {
 		t.Fatalf("通知内容：%s\n%s", ev.Title, ev.Body)
 	}
 	if got, _ := ev.Data["gpu_indices"].([]int); !reflect.DeepEqual(got, []int{1, 2, 3}) {
@@ -366,7 +366,7 @@ func TestGPUWatchByModelFiresForOneNodeOnly(t *testing.T) {
 	if e.report("60010", 4) != 1 || e.report("60009", 4) != 0 || e.report("60009", 4) != 0 {
 		t.Fatal("应只由最先连续满足的节点触发一次")
 	}
-	if w := e.b.get(id); w.TriggeredNodeID != "60010" || len(e.events) != 1 || !strings.Contains(e.events[0].Body, "订阅条件：A100 ≥ 3 张") {
+	if w := e.b.get(id); w.TriggeredNodeID != "60010" || len(e.events) != 1 || !strings.Contains(e.events[0].Body, "已满足「A100 ≥ 3 张」") {
 		t.Fatalf("触发节点：%+v %+v", w, e.events)
 	}
 }

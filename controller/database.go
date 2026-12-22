@@ -27,6 +27,14 @@ const (
 	appSettingSMTPPass                   = "smtp_pass"
 	appSettingFromEmail                  = "from_email"
 	appSettingFromName                   = "from_name"
+	appSettingBackupSMTPEnabled          = "backup_smtp_enabled"
+	appSettingBackupSMTPMode             = "backup_smtp_mode"
+	appSettingBackupSMTPHost             = "backup_smtp_host"
+	appSettingBackupSMTPPort             = "backup_smtp_port"
+	appSettingBackupSMTPUser             = "backup_smtp_user"
+	appSettingBackupSMTPPass             = "backup_smtp_pass"
+	appSettingBackupFromEmail            = "backup_from_email"
+	appSettingBackupFromName             = "backup_from_name"
 	appSettingUserGuideline              = "user_guideline_markdown"
 	appSettingUserGuidelineBy            = "user_guideline_updated_by"
 	appSettingMonthlyDoctorPoints        = "monthly_points_doctor"
@@ -9961,7 +9969,15 @@ func (s *Store) DeletePowerUser(ctx context.Context, username string) error {
 		if n == 0 {
 			return sql.ErrNoRows
 		}
-		return deleteAccountPasskeysTx(ctx, tx, "power_user", username)
+		if err := deleteAccountPasskeysTx(ctx, tx, "power_user", username); err != nil {
+			return err
+		}
+		// 没有同名平台账号时，这个用户名不再有人使用：解绑通知邮箱，否则同名新账号的消息会发到旧账号的邮箱。
+		var hasPlatformAccount bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM user_accounts WHERE username=$1)`, username).Scan(&hasPlatformAccount); err != nil || hasPlatformAccount {
+			return err
+		}
+		return clearNotificationEmailTx(ctx, tx, username)
 	})
 }
 
@@ -13090,6 +13106,8 @@ func (s *Store) GetMailSettings(ctx context.Context, cfg Config) (MailSettings, 
 		FromEmail:                   strings.TrimSpace(cfg.FromEmail),
 		FromName:                    strings.TrimSpace(cfg.FromName),
 		PointsWarningEmailThreshold: normalizePointsWarningEmailThreshold(cfg.WarningThreshold),
+		BackupSMTPMode:              backupSMTPModeFallback,
+		BackupSMTPPort:              587,
 	}
 	if out.SMTPPort == 0 {
 		out.SMTPPort = 587
@@ -13108,6 +13126,14 @@ func (s *Store) GetMailSettings(ctx context.Context, cfg Config) (MailSettings, 
 		appSettingFromEmail,
 		appSettingFromName,
 		appSettingPointsWarningEmailThreshold,
+		appSettingBackupSMTPEnabled,
+		appSettingBackupSMTPMode,
+		appSettingBackupSMTPHost,
+		appSettingBackupSMTPPort,
+		appSettingBackupSMTPUser,
+		appSettingBackupSMTPPass,
+		appSettingBackupFromEmail,
+		appSettingBackupFromName,
 	}))
 	if err != nil {
 		return out, err
@@ -13137,6 +13163,26 @@ func (s *Store) GetMailSettings(ctx context.Context, cfg Config) (MailSettings, 
 			if threshold, err := parsePointsWarningEmailThreshold(value); err == nil {
 				out.PointsWarningEmailThreshold = threshold
 			}
+		case appSettingBackupSMTPEnabled:
+			out.BackupSMTPEnabled, _ = strconv.ParseBool(strings.TrimSpace(value))
+		case appSettingBackupSMTPMode:
+			if mode := strings.TrimSpace(value); isValidBackupSMTPMode(mode) {
+				out.BackupSMTPMode = mode
+			}
+		case appSettingBackupSMTPHost:
+			out.BackupSMTPHost = strings.TrimSpace(value)
+		case appSettingBackupSMTPPort:
+			if n, err := strconv.Atoi(strings.TrimSpace(value)); err == nil && n > 0 {
+				out.BackupSMTPPort = n
+			}
+		case appSettingBackupSMTPUser:
+			out.BackupSMTPUser = strings.TrimSpace(value)
+		case appSettingBackupSMTPPass:
+			out.BackupSMTPPass = strings.TrimSpace(value)
+		case appSettingBackupFromEmail:
+			out.BackupFromEmail = strings.TrimSpace(value)
+		case appSettingBackupFromName:
+			out.BackupFromName = strings.TrimSpace(value)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -13222,12 +13268,19 @@ SET value=EXCLUDED.value, updated_at=NOW()`, k, v); err != nil {
 	return nil
 }
 
-func (s *Store) UpsertMailSettings(ctx context.Context, settings MailSettings, updatePassword bool) error {
+// UpsertMailSettings 保存主、副 SMTP 设置。两个密码各自只在对应的 update 参数为 true 时写入，否则保留已存的值。
+func (s *Store) UpsertMailSettings(ctx context.Context, settings MailSettings, updatePassword bool, updateBackupPassword bool) error {
 	settings.SMTPHost = strings.TrimSpace(settings.SMTPHost)
 	settings.SMTPUser = strings.TrimSpace(settings.SMTPUser)
 	settings.SMTPPass = strings.TrimSpace(settings.SMTPPass)
 	settings.FromEmail = strings.TrimSpace(settings.FromEmail)
 	settings.FromName = strings.TrimSpace(settings.FromName)
+	settings.BackupSMTPMode = strings.TrimSpace(settings.BackupSMTPMode)
+	settings.BackupSMTPHost = strings.TrimSpace(settings.BackupSMTPHost)
+	settings.BackupSMTPUser = strings.TrimSpace(settings.BackupSMTPUser)
+	settings.BackupSMTPPass = strings.TrimSpace(settings.BackupSMTPPass)
+	settings.BackupFromEmail = strings.TrimSpace(settings.BackupFromEmail)
+	settings.BackupFromName = strings.TrimSpace(settings.BackupFromName)
 	if settings.SMTPHost == "" {
 		return errors.New("SMTP 主机不能为空")
 	}
@@ -13254,6 +13307,28 @@ func (s *Store) UpsertMailSettings(ctx context.Context, settings MailSettings, u
 		settings.PointsWarningEmailThreshold < 0 {
 		return errors.New("积分预警邮件阈值必须是大于等于 0 的有限数字")
 	}
+	if settings.BackupSMTPMode == "" {
+		settings.BackupSMTPMode = backupSMTPModeFallback
+	}
+	if !isValidBackupSMTPMode(settings.BackupSMTPMode) {
+		return errors.New("backup_smtp_mode 不合法")
+	}
+	if settings.BackupSMTPPort == 0 {
+		settings.BackupSMTPPort = 587
+	}
+	if settings.BackupSMTPPort < 0 || settings.BackupSMTPPort > 65535 {
+		return errors.New("backup_smtp_port 不合法")
+	}
+	// 停用时允许只填一部分；发件邮箱与发件人名称留空是有效设置（见 MailSettings）。
+	if settings.BackupSMTPEnabled && settings.BackupSMTPHost == "" {
+		return errors.New("副 SMTP 主机不能为空")
+	}
+	if settings.BackupSMTPEnabled && settings.BackupSMTPUser == "" {
+		return errors.New("副 SMTP 用户名不能为空")
+	}
+	if updateBackupPassword && settings.BackupSMTPPass == "" {
+		return errors.New("副 SMTP 密码不能为空")
+	}
 
 	type kv struct {
 		k string
@@ -13266,20 +13341,33 @@ func (s *Store) UpsertMailSettings(ctx context.Context, settings MailSettings, u
 		{k: appSettingFromEmail, v: settings.FromEmail},
 		{k: appSettingFromName, v: settings.FromName},
 		{k: appSettingPointsWarningEmailThreshold, v: strconv.FormatFloat(settings.PointsWarningEmailThreshold, 'f', -1, 64)},
+		{k: appSettingBackupSMTPEnabled, v: strconv.FormatBool(settings.BackupSMTPEnabled)},
+		{k: appSettingBackupSMTPMode, v: settings.BackupSMTPMode},
+		{k: appSettingBackupSMTPHost, v: settings.BackupSMTPHost},
+		{k: appSettingBackupSMTPPort, v: strconv.Itoa(settings.BackupSMTPPort)},
+		{k: appSettingBackupSMTPUser, v: settings.BackupSMTPUser},
+		{k: appSettingBackupFromEmail, v: settings.BackupFromEmail},
+		{k: appSettingBackupFromName, v: settings.BackupFromName},
 	}
 	if updatePassword {
 		items = append(items, kv{k: appSettingSMTPPass, v: settings.SMTPPass})
 	}
-	for _, it := range items {
-		if _, err := s.db.ExecContext(ctx, `
+	if updateBackupPassword {
+		items = append(items, kv{k: appSettingBackupSMTPPass, v: settings.BackupSMTPPass})
+	}
+	// 在一个事务里写完：后台随时会读取设置发信，不能读到新主机配旧密码的中间状态。
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		for _, it := range items {
+			if _, err := tx.ExecContext(ctx, `
 INSERT INTO app_settings(key, value, updated_at)
 VALUES($1,$2,NOW())
 ON CONFLICT (key) DO UPDATE
 SET value=EXCLUDED.value, updated_at=NOW()`, it.k, it.v); err != nil {
-			return err
+				return err
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 func (s *Store) ListUserMailRecipients(ctx context.Context, usernames []string, limit int) ([]UserAccount, error) {
@@ -13618,11 +13706,9 @@ func (s *Store) ListAnnouncements(ctx context.Context, limit int) ([]Announcemen
 		limit = 50
 	}
 	rows, err := s.db.QueryContext(ctx, `
-SELECT announcement_id, title, content, pinned,
-       attachment_filename, attachment_content_type, attachment_size_bytes, attachment_sha256,
-       created_by, created_at, updated_at
+SELECT `+announcementColumns+`
 FROM announcements
-ORDER BY pinned DESC, created_at DESC
+ORDER BY `+announcementDisplayOrder+`
 LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
@@ -13630,23 +13716,10 @@ LIMIT $1`, limit)
 	defer rows.Close()
 	out := make([]Announcement, 0)
 	for rows.Next() {
-		var a Announcement
-		if err := rows.Scan(
-			&a.AnnouncementID,
-			&a.Title,
-			&a.Content,
-			&a.Pinned,
-			&a.AttachmentFilename,
-			&a.AttachmentContentType,
-			&a.AttachmentSizeBytes,
-			&a.AttachmentSHA256,
-			&a.CreatedBy,
-			&a.CreatedAt,
-			&a.UpdatedAt,
-		); err != nil {
+		a, err := scanAnnouncement(rows)
+		if err != nil {
 			return nil, err
 		}
-		normalizeAnnouncementTimes(&a)
 		out = append(out, a)
 	}
 	return out, rows.Err()
@@ -13672,13 +13745,14 @@ func (s *Store) CreateAnnouncement(ctx context.Context, title string, content st
 		size = attachment.SizeBytes
 		data = attachment.Data
 	}
+	// 沿用现有最大的 sort_order：手动排序之后新发布的公告仍排在本组最前。
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO announcements(
-  title, content, pinned,
+  title, content, pinned, sort_order,
   attachment_filename, attachment_content_type, attachment_size_bytes, attachment_sha256, attachment_data,
   created_by
 )
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+VALUES($1,$2,$3,(SELECT COALESCE(MAX(sort_order), 0) FROM announcements),$4,$5,$6,$7,$8,$9)`,
 		title, content, pinned, filename, contentType, size, sha, data, createdBy)
 	return err
 }

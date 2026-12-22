@@ -481,13 +481,17 @@ WHERE id = $1 AND status = 'triggered' AND triggered_at = $2`, id, claimedAt)
 	return err
 }
 
-// CountPersonalEventChannels 返回用户启用且订阅了某事件的个人通道数。
+// CountPersonalEventChannels 返回会实时收到某个个人事件的通道数：启用且订阅了该事件的个人通道，加上启用的浏览器推送订阅。
 func (s *Store) CountPersonalEventChannels(ctx context.Context, username string, eventType string) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx, `
-SELECT COUNT(*)
-FROM admin_notification_channels
-WHERE enabled = TRUE AND scope = 'personal' AND owner_username = $1 AND $2 = ANY(subscribed_events)`,
+SELECT (
+  SELECT COUNT(*)
+  FROM admin_notification_channels
+  WHERE enabled = TRUE AND scope = 'personal' AND owner_username = $1 AND $2 = ANY(subscribed_events)
+) + (
+  SELECT COUNT(*) FROM user_web_push_subscriptions WHERE username = $1 AND enabled = TRUE
+)`,
 		strings.TrimSpace(username), eventType).Scan(&n)
 	return n, err
 }
@@ -523,10 +527,10 @@ func gpuWatchNotificationEvent(w UserGPUWatch, nodeID string, free []watchedGPU,
 		EventType:      NotifyEventUserGPUAvailable,
 		TargetUsername: w.BillingUsername,
 		DedupeKey:      fmt.Sprintf("user_gpu_watch:%d", w.ID),
-		Title:          fmt.Sprintf("[空卡提醒] %s 有 %d 张空闲 GPU", nodeID, len(free)),
+		Title:          fmt.Sprintf("空卡提醒：%s 有 %d 张空闲 GPU", nodeID, len(free)),
 		Body: fmt.Sprintf(
-			"节点：%s\n型号：%s\n空闲 GPU：%s\n订阅条件：%s ≥ %d 张\n时间：%s\n该提醒只发送一次，如需再次提醒请重新订阅。",
-			nodeID, model, strings.Join(labels, ", "), gpuWatchTargetText(w), w.MinFreeGPUs, at,
+			"空闲卡 %s（%s），已满足「%s ≥ %d 张」，可立即上机。本提醒仅发一次，续订请到「我的节点」。",
+			strings.Join(labels, ", "), model, gpuWatchTargetText(w), w.MinFreeGPUs,
 		),
 		LinkPath: "/user/nodes",
 		Data: map[string]any{

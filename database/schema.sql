@@ -681,6 +681,7 @@ CREATE TABLE IF NOT EXISTS announcements (
     title VARCHAR(200) NOT NULL,
     content TEXT NOT NULL,
     pinned BOOLEAN NOT NULL DEFAULT FALSE,
+    sort_order INTEGER NOT NULL DEFAULT 0,
     attachment_filename TEXT NOT NULL DEFAULT '',
     attachment_content_type TEXT NOT NULL DEFAULT '',
     attachment_size_bytes BIGINT NOT NULL DEFAULT 0,
@@ -691,6 +692,8 @@ CREATE TABLE IF NOT EXISTS announcements (
     updated_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_announcements_created_at ON announcements(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_announcements_display_order
+    ON announcements(pinned DESC, sort_order DESC, created_at DESC, announcement_id DESC);
 
 -- 管理员记事本
 CREATE TABLE IF NOT EXISTS admin_notes (
@@ -1109,11 +1112,11 @@ CREATE TABLE IF NOT EXISTS account_announcement_reads (
     PRIMARY KEY (role, username)
 );
 
--- 管理员 / 高级用户 / 普通用户多通道通知配置（Telegram / Bark / 通用 Webhook）
+-- 管理员 / 高级用户 / 普通用户多通道通知配置（Telegram / Bark / 通用 Webhook；0101 起增加国内 IM 与 ntfy）
 CREATE TABLE IF NOT EXISTS admin_notification_channels (
     channel_id BIGSERIAL PRIMARY KEY,
     name VARCHAR(120) NOT NULL,
-    channel_type VARCHAR(30) NOT NULL CHECK (channel_type IN ('telegram', 'bark', 'webhook')),
+    channel_type VARCHAR(30) NOT NULL CHECK (channel_type IN ('telegram', 'bark', 'webhook', 'wecom', 'feishu', 'dingtalk', 'pushplus', 'serverchan', 'ntfy')),
     scope VARCHAR(20) NOT NULL DEFAULT 'personal' CHECK (scope IN ('global', 'personal')),
     owner_role VARCHAR(20) NOT NULL CHECK (owner_role IN ('admin', 'power_user', 'user')),
     owner_username VARCHAR(50) NOT NULL,
@@ -1133,7 +1136,33 @@ CREATE INDEX IF NOT EXISTS idx_admin_notification_channels_owner
 CREATE INDEX IF NOT EXISTS idx_admin_notification_channels_enabled
     ON admin_notification_channels(enabled);
 
--- 通知异步投递队列（Outbox）与投递日志
+-- 个人消息收件箱（0101）：发给某个账号的通知不论有没有绑定通道都写一行；dedupe_key 非空时每人只写一次。
+-- read_at 是已读时间；dismissed_at 只表示关闭了页面顶部的紧急横幅，消息仍算未读
+CREATE TABLE IF NOT EXISTS user_notifications (
+    id BIGSERIAL PRIMARY KEY,
+    username VARCHAR(50) NOT NULL,
+    event_type VARCHAR(60) NOT NULL,
+    dedupe_key VARCHAR(160) NOT NULL DEFAULT '',
+    priority VARCHAR(16) NOT NULL DEFAULT 'normal' CHECK (priority IN ('low', 'normal', 'high', 'critical')),
+    title VARCHAR(240) NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    link_path VARCHAR(300) NOT NULL DEFAULT '',
+    data_json JSONB NOT NULL DEFAULT '{}'::JSONB,
+    read_at TIMESTAMPTZ NULL,
+    dismissed_at TIMESTAMPTZ NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_notifications_user_created
+    ON user_notifications(username, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_user_notifications_unread
+    ON user_notifications(username, created_at DESC)
+    WHERE read_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_user_notifications_dedupe
+    ON user_notifications(username, dedupe_key)
+    WHERE dedupe_key <> '';
+
+-- 通知异步投递队列（Outbox）与投递日志；user_notification_id 是对应的个人消息（0101），投递最终失败时据此补发邮件
 CREATE TABLE IF NOT EXISTS admin_notification_deliveries (
     delivery_id BIGSERIAL PRIMARY KEY,
     channel_id BIGINT NOT NULL REFERENCES admin_notification_channels(channel_id) ON DELETE CASCADE,
@@ -1150,16 +1179,38 @@ CREATE TABLE IF NOT EXISTS admin_notification_deliveries (
     last_error TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMP NOT NULL DEFAULT NOW(),
     sent_at TIMESTAMP NULL,
-    updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    user_notification_id BIGINT NULL REFERENCES user_notifications(id) ON DELETE SET NULL
 );
 
--- 普通用户 / 高级用户个人通知偏好（自定义积分低余额预警阈值与防抖布防状态）
+-- 普通用户 / 高级用户个人通知偏好（自定义积分低余额预警阈值与防抖布防状态；0101 起包含邮件兜底，
+-- 0102 起包含常用通知邮箱：两列同时有值才算已绑定，通知邮件优先发到这里，没有绑定时发到注册邮箱）
 CREATE TABLE IF NOT EXISTS user_notification_preferences (
     username VARCHAR(50) PRIMARY KEY,
     points_low_threshold DOUBLE PRECISION NOT NULL DEFAULT 100 CHECK (points_low_threshold >= 0),
     points_low_armed BOOLEAN NOT NULL DEFAULT TRUE,
-    updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    email_fallback_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    email_fallback_min_priority TEXT NOT NULL DEFAULT 'high'
+        CHECK (email_fallback_min_priority IN ('critical', 'high', 'normal', 'off')),
+    notification_email TEXT NOT NULL DEFAULT '',
+    notification_email_verified_at TIMESTAMPTZ
 );
+
+-- 绑定常用通知邮箱的验证码（0102）：每次发送写一行，created_at 同时用于限制发送频率；只保存哈希，used_at 非空表示已使用或已作废
+CREATE TABLE IF NOT EXISTS user_notification_email_verifications (
+    id BIGSERIAL PRIMARY KEY,
+    username VARCHAR(50) NOT NULL,
+    email TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    attempts INT NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    expires_at TIMESTAMPTZ NOT NULL,
+    used_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_notification_email_verifications_user
+    ON user_notification_email_verifications(username, created_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_admin_notification_deliveries_pending
     ON admin_notification_deliveries(status, next_retry_at ASC, delivery_id ASC);
@@ -1168,6 +1219,55 @@ CREATE INDEX IF NOT EXISTS idx_admin_notification_deliveries_channel_created
 CREATE UNIQUE INDEX IF NOT EXISTS uq_admin_notification_deliveries_dedupe
     ON admin_notification_deliveries(channel_id, dedupe_key)
     WHERE dedupe_key <> '';
+CREATE INDEX IF NOT EXISTS idx_admin_notification_deliveries_user_notification
+    ON admin_notification_deliveries(user_notification_id)
+    WHERE user_notification_id IS NOT NULL;
+
+-- 浏览器推送订阅（0101）：每个浏览器一行；推送服务返回 404/410 时改为 enabled=FALSE
+CREATE TABLE IF NOT EXISTS user_web_push_subscriptions (
+    id BIGSERIAL PRIMARY KEY,
+    username VARCHAR(50) NOT NULL,
+    endpoint TEXT NOT NULL UNIQUE,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    user_agent VARCHAR(300) NOT NULL DEFAULT '',
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    last_error TEXT NOT NULL DEFAULT '',
+    last_success_at TIMESTAMPTZ NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_web_push_subscriptions_user
+    ON user_web_push_subscriptions(username, created_at DESC);
+
+-- 个人消息的内置投递队列（0101）：email 是邮件兜底（每条消息至多一封），web_push 是浏览器推送（每个订阅一行）
+CREATE TABLE IF NOT EXISTS user_notification_deliveries (
+    delivery_id BIGSERIAL PRIMARY KEY,
+    notification_id BIGINT NOT NULL REFERENCES user_notifications(id) ON DELETE CASCADE,
+    kind VARCHAR(16) NOT NULL CHECK (kind IN ('email', 'web_push')),
+    subscription_id BIGINT NULL REFERENCES user_web_push_subscriptions(id) ON DELETE CASCADE,
+    status VARCHAR(16) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sending', 'sent', 'failed', 'skipped')),
+    attempts INT NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    locked_at TIMESTAMPTZ NULL,
+    http_status INT NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    sent_at TIMESTAMPTZ NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT user_notification_deliveries_target_check
+        CHECK ((kind = 'web_push') = (subscription_id IS NOT NULL))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_user_notification_deliveries_target
+    ON user_notification_deliveries(notification_id, kind, COALESCE(subscription_id, 0));
+CREATE INDEX IF NOT EXISTS idx_user_notification_deliveries_due
+    ON user_notification_deliveries(kind, next_attempt_at)
+    WHERE status IN ('pending', 'sending');
+CREATE INDEX IF NOT EXISTS idx_user_notification_deliveries_subscription
+    ON user_notification_deliveries(subscription_id)
+    WHERE subscription_id IS NOT NULL;
 
 -- 全局管理操作审计日志（0097）：before_json / after_json 写入前已脱敏
 CREATE TABLE IF NOT EXISTS admin_audit_logs (

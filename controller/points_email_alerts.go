@@ -29,29 +29,6 @@ func parsePointsWarningEmailThreshold(raw string) (float64, error) {
 	return threshold, nil
 }
 
-func (s *Store) GetPointsWarningEmailThreshold(ctx context.Context, cfg Config) (float64, error) {
-	fallback := normalizePointsWarningEmailThreshold(cfg.WarningThreshold)
-	if s == nil || s.db == nil {
-		return fallback, errors.New("database unavailable")
-	}
-	var raw string
-	err := s.db.QueryRowContext(ctx, `
-SELECT value
-FROM app_settings
-WHERE key=$1`, appSettingPointsWarningEmailThreshold).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return fallback, nil
-	}
-	if err != nil {
-		return fallback, err
-	}
-	threshold, err := parsePointsWarningEmailThreshold(raw)
-	if err != nil {
-		return fallback, nil
-	}
-	return threshold, nil
-}
-
 func (s *Store) loadPointsWarningEmailThresholdTx(ctx context.Context, tx *sql.Tx, cfg Config) (float64, error) {
 	fallback := normalizePointsWarningEmailThreshold(cfg.WarningThreshold)
 	var raw string
@@ -346,6 +323,9 @@ func (s *Server) deliverPendingPointsBalanceEmailAlerts(ctx context.Context) err
 		return nil
 	}
 
+	// 发信不受 ctx 时限约束：主 SMTP 无应答再改用副 SMTP 时，本轮时限可能已经用完。
+	// 投递结果仍要写回，否则锁过期后会重复发信。
+	resultCtx := context.WithoutCancel(ctx)
 	for i := 0; i < 100; i++ {
 		alert, ok, err := s.store.claimNextPointsBalanceEmailAlert(ctx, time.Now())
 		if err != nil {
@@ -355,7 +335,15 @@ func (s *Server) deliverPendingPointsBalanceEmailAlerts(ctx context.Context) err
 			return nil
 		}
 
-		email, lookupErr := s.store.GetUserEmailByUsername(ctx, alert.Username)
+		// 绑定了常用通知邮箱时按通知邮件发到那里：同一次扣费触发的个人低余额消息不再另发邮件，
+		// 仍发到注册邮箱的话，用户在常用邮箱里就收不到余额提醒。
+		send := sendPlainTextMail
+		email, lookupErr := s.store.GetVerifiedNotificationEmail(ctx, alert.Username)
+		if email != "" {
+			send = s.sendNotification
+		} else if lookupErr == nil {
+			email, lookupErr = s.store.GetUserEmailByUsername(ctx, alert.Username)
+		}
 		recipient, skipReason, err := pointsBalanceEmailAlertRecipient(email, lookupErr)
 		if skipReason != "" {
 			// 没有可投递的邮箱：一条预警只记一行日志，标记为 skipped 后不再重试。
@@ -375,17 +363,17 @@ func (s *Server) deliverPendingPointsBalanceEmailAlerts(ctx context.Context) err
 				alert.Threshold,
 				platformName,
 			)
-			err = sendPlainTextMail(settings, recipient, subject, body)
+			err = send(settings, recipient, subject, body)
 		}
 		if err == nil {
-			if markErr := s.store.markPointsBalanceEmailAlertSent(ctx, alert.AlertID, time.Now()); markErr != nil {
+			if markErr := s.store.markPointsBalanceEmailAlertSent(resultCtx, alert.AlertID, time.Now()); markErr != nil {
 				return markErr
 			}
 			continue
 		}
 		if alert.Attempts >= pointsBalanceEmailAlertMaxAttempts {
 			reason := fmt.Sprintf("skipped: gave up after %d attempts: %v", alert.Attempts, err)
-			if markErr := s.store.markPointsBalanceEmailAlertSkipped(ctx, alert.AlertID, reason); markErr != nil {
+			if markErr := s.store.markPointsBalanceEmailAlertSkipped(resultCtx, alert.AlertID, reason); markErr != nil {
 				return markErr
 			}
 			log.Printf("积分余额预警邮件多次发送失败，已放弃：username=%s alert_id=%d attempts=%d err=%v", alert.Username, alert.AlertID, alert.Attempts, err)
@@ -394,7 +382,7 @@ func (s *Server) deliverPendingPointsBalanceEmailAlerts(ctx context.Context) err
 
 		log.Printf("积分余额预警邮件发送失败：username=%s alert_id=%d attempt=%d err=%v", alert.Username, alert.AlertID, alert.Attempts, err)
 		retryAt := time.Now().Add(pointsBalanceEmailAlertRetryDelay(alert.Attempts))
-		if markErr := s.store.markPointsBalanceEmailAlertFailed(ctx, alert.AlertID, retryAt, err.Error()); markErr != nil {
+		if markErr := s.store.markPointsBalanceEmailAlertFailed(resultCtx, alert.AlertID, retryAt, err.Error()); markErr != nil {
 			return markErr
 		}
 	}

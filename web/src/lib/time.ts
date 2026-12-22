@@ -140,6 +140,11 @@ export function formatServerDateTime(input: string | number | Date | null | unde
   return formatDateTimeParts(formatLocalEpochMs(ms));
 }
 
+// Down to the minute, for lists where the seconds say nothing.
+export function formatServerMinute(input: string | number | Date | null | undefined): string {
+  return formatServerDateTime(input).slice(0, 16);
+}
+
 export function formatServerDate(input: string | number | Date | null | undefined): string {
   if (input === null || input === undefined || input === "") return "-";
   if (typeof input === "string") {

@@ -1,5 +1,7 @@
 package main
 
+import "time"
+
 // 注意：这些结构体与 controller/models.go 的 JSON 字段保持一致，便于直接通信。
 
 type MetricsData struct {
@@ -151,6 +153,29 @@ type NodeMountUsage struct {
 
 type ControllerResponse struct {
 	Actions []Action `json:"actions"`
+}
+
+// SSHNoticesResponse 是控制器返回的本节点未读个人消息（ssh_notices.go），只列出有未读消息的账号。
+type SSHNoticesResponse struct {
+	NodeID        string          `json:"node_id"`
+	PublicBaseURL string          `json:"public_base_url"`
+	Users         []SSHNoticeUser `json:"users"`
+}
+
+type SSHNoticeUser struct {
+	LocalUsername        string      `json:"local_username"`
+	Lang                 string      `json:"lang,omitempty"`
+	UnreadCount          int         `json:"unread_count"`
+	HasRealtimeChannel   bool        `json:"has_realtime_channel"`
+	HasNotificationEmail bool        `json:"has_notification_email"` // 绑定了常用通知邮箱；旧控制器不返回，视为没有
+	Notices              []SSHNotice `json:"notices"`                // 最紧急、最新的几条
+}
+
+type SSHNotice struct {
+	Priority  string    `json:"priority"`
+	Title     string    `json:"title"`
+	Body      string    `json:"body"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type GPUExclusiveAssignment struct {

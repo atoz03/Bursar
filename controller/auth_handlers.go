@@ -67,6 +67,25 @@ type mailSettingsReq struct {
 	FromEmail                   string   `json:"from_email"`
 	FromName                    string   `json:"from_name"`
 	PointsWarningEmailThreshold *float64 `json:"points_warning_email_threshold"`
+
+	// 副 SMTP 的字段省略时保持原值：旧版页面与脚本只提交主 SMTP，不能因此清掉副 SMTP。
+	BackupSMTPEnabled *bool   `json:"backup_smtp_enabled"`
+	BackupSMTPMode    *string `json:"backup_smtp_mode"`
+	BackupSMTPHost    *string `json:"backup_smtp_host"`
+	BackupSMTPPort    *int    `json:"backup_smtp_port"`
+	BackupSMTPUser    *string `json:"backup_smtp_user"`
+	BackupSMTPPass    string  `json:"backup_smtp_pass"`
+	UpdateBackupPass  bool    `json:"update_backup_pass"`
+	BackupFromEmail   *string `json:"backup_from_email"`
+	BackupFromName    *string `json:"backup_from_name"`
+}
+
+// valueOr 返回 *p；p 为 nil（请求省略了该字段）时返回 current。
+func valueOr[T any](p *T, current T) T {
+	if p == nil {
+		return current
+	}
+	return *p
 }
 
 func (s *Server) handleAuthMe(c *gin.Context) {
@@ -828,6 +847,14 @@ func (s *Server) handleAdminMailSettingsGet(c *gin.Context) {
 		"from_email":                     settings.FromEmail,
 		"from_name":                      settings.FromName,
 		"points_warning_email_threshold": settings.PointsWarningEmailThreshold,
+		"backup_smtp_enabled":            settings.BackupSMTPEnabled,
+		"backup_smtp_mode":               settings.BackupSMTPMode,
+		"backup_smtp_host":               settings.BackupSMTPHost,
+		"backup_smtp_port":               settings.BackupSMTPPort,
+		"backup_smtp_user":               settings.BackupSMTPUser,
+		"backup_smtp_pass_set":           strings.TrimSpace(settings.BackupSMTPPass) != "",
+		"backup_from_email":              settings.BackupFromEmail,
+		"backup_from_name":               settings.BackupFromName,
 	})
 }
 
@@ -837,16 +864,10 @@ func (s *Server) handleAdminMailSettingsSet(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	threshold := normalizePointsWarningEmailThreshold(s.cfg.WarningThreshold)
-	if req.PointsWarningEmailThreshold != nil {
-		threshold = *req.PointsWarningEmailThreshold
-	} else {
-		current, err := s.store.GetPointsWarningEmailThreshold(c.Request.Context(), s.cfg)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-		threshold = current
+	saved, err := s.store.GetMailSettings(c.Request.Context(), s.cfg)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	settings := MailSettings{
 		SMTPHost:                    req.SMTPHost,
@@ -855,9 +876,17 @@ func (s *Server) handleAdminMailSettingsSet(c *gin.Context) {
 		SMTPPass:                    req.SMTPPass,
 		FromEmail:                   req.FromEmail,
 		FromName:                    req.FromName,
-		PointsWarningEmailThreshold: threshold,
+		PointsWarningEmailThreshold: valueOr(req.PointsWarningEmailThreshold, saved.PointsWarningEmailThreshold),
+		BackupSMTPEnabled:           valueOr(req.BackupSMTPEnabled, saved.BackupSMTPEnabled),
+		BackupSMTPMode:              valueOr(req.BackupSMTPMode, saved.BackupSMTPMode),
+		BackupSMTPHost:              valueOr(req.BackupSMTPHost, saved.BackupSMTPHost),
+		BackupSMTPPort:              valueOr(req.BackupSMTPPort, saved.BackupSMTPPort),
+		BackupSMTPUser:              valueOr(req.BackupSMTPUser, saved.BackupSMTPUser),
+		BackupSMTPPass:              req.BackupSMTPPass,
+		BackupFromEmail:             valueOr(req.BackupFromEmail, saved.BackupFromEmail),
+		BackupFromName:              valueOr(req.BackupFromName, saved.BackupFromName),
 	}
-	if err := s.store.UpsertMailSettings(c.Request.Context(), settings, req.UpdatePass); err != nil {
+	if err := s.store.UpsertMailSettings(c.Request.Context(), settings, req.UpdatePass, req.UpdateBackupPass); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}

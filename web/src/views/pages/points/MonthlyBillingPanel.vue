@@ -121,7 +121,7 @@ const rules = computed(() => {
   const ratio = report.value?.budget_alert_ratio;
   items.push(
     ratio
-      ? `本月已用达到月度额度的 ${Math.round(ratio * 1000) / 10}% 时，向订阅了“月度预算预警”的用户发送一次提醒。`
+      ? `本月已用达到月度额度的 ${Math.round(ratio * 1000) / 10}% 时，向该用户发送一次提醒。`
       : "月度预算预警已关闭（budget_alert_ratio ≤ 0）。",
   );
   return items;

@@ -412,6 +412,7 @@ func newWebDirRouter(t testing.TB) (*gin.Engine, string) {
 	files := map[string]string{
 		"index.html":               testIndexHTML,
 		"logo.svg":                 `<svg xmlns="http://www.w3.org/2000/svg"/>`,
+		"sw.js":                    "self.addEventListener('push', () => {});",
 		"static/index-a1b2c3d4.js": strings.Repeat("export const value = 'cluster';\n", 200),
 		"static/index-a1b2c3.css":  strings.Repeat(".el-button{color:#409eff}\n", 200),
 		"static/icon-a1b2c3.png":   strings.Repeat("\x89PNG", 1000),
@@ -509,6 +510,10 @@ func TestWebIndexIsRevalidated(t *testing.T) {
 	// 根目录的未哈希文件与 API 的 404 不受影响。
 	if w := compressionRequest(r, http.MethodGet, "/logo.svg", nil); w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "" {
 		t.Errorf("logo: code=%d cache-control=%q", w.Code, w.Header().Get("Cache-Control"))
+	}
+	// Service Worker 文件名固定，每次都要重新校验；内容类型不是 JavaScript 时浏览器拒绝注册。
+	if w := compressionRequest(r, http.MethodGet, "/sw.js", nil); w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-cache" || !strings.Contains(w.Header().Get("Content-Type"), "javascript") {
+		t.Errorf("sw.js: code=%d headers=%v", w.Code, w.Header())
 	}
 	if w := compressionRequest(r, http.MethodGet, "/api/none", nil); w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "not_found") {
 		t.Errorf("api 404: code=%d body=%q", w.Code, w.Body.String())

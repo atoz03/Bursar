@@ -7,9 +7,9 @@ import {
   ElAlert, ElAside, ElAutocomplete, ElBadge, ElButton, ElCard, ElCheckbox, ElCheckboxGroup, ElCol, ElConfigProvider,
   ElContainer, ElDatePicker, ElDescriptions, ElDescriptionsItem, ElDialog, ElDivider, ElDrawer, ElDropdown,
   ElDropdownItem, ElDropdownMenu, ElEmpty, ElForm, ElFormItem, ElHeader, ElIcon, ElInput, ElInputNumber, ElLink,
-  ElLoading, ElMain, ElMenu, ElMenuItem, ElMessage, ElMessageBox, ElOption, ElPagination, ElPopover, ElProgress,
-  ElRadio, ElRadioButton, ElRadioGroup, ElRow, ElSelect, ElSkeleton, ElSpace, ElStep, ElSteps, ElSubMenu, ElSwitch,
-  ElTable, ElTableColumn, ElTabPane, ElTabs, ElTag, ElText, ElTooltip, ElUpload,
+  ElLoading, ElMain, ElMenu, ElMenuItem, ElMessage, ElMessageBox, ElOption, ElPagination, ElPopconfirm, ElPopover,
+  ElProgress, ElRadio, ElRadioButton, ElRadioGroup, ElRow, ElSelect, ElSkeleton, ElSpace, ElStep, ElSteps, ElSubMenu,
+  ElSwitch, ElTable, ElTableColumn, ElTabPane, ElTabs, ElTag, ElText, ElTooltip, ElUpload,
 } from "element-plus";
 
 // 样式：各组件在 element-plus/es/components/*/style/css.mjs 中声明的全部依赖，次序与 theme-chalk/src/index.scss 一致，
@@ -48,6 +48,7 @@ import "element-plus/theme-chalk/el-message-box.css";
 import "element-plus/theme-chalk/el-message.css";
 import "element-plus/theme-chalk/el-overlay.css";
 import "element-plus/theme-chalk/el-pagination.css";
+import "element-plus/theme-chalk/el-popconfirm.css";
 import "element-plus/theme-chalk/el-popover.css";
 import "element-plus/theme-chalk/el-progress.css";
 import "element-plus/theme-chalk/el-radio-button.css";
@@ -75,8 +76,9 @@ type RegisteredComponent =
   | "ElCol" | "ElConfigProvider" | "ElContainer" | "ElDatePicker" | "ElDescriptions" | "ElDescriptionsItem"
   | "ElDialog" | "ElDivider" | "ElDrawer" | "ElDropdown" | "ElDropdownItem" | "ElDropdownMenu" | "ElEmpty"
   | "ElForm" | "ElFormItem" | "ElHeader" | "ElIcon" | "ElInput" | "ElInputNumber" | "ElLink" | "ElMain" | "ElMenu"
-  | "ElMenuItem" | "ElOption" | "ElPagination" | "ElPopover" | "ElProgress" | "ElRadio" | "ElRadioButton"
-  | "ElRadioGroup" | "ElRow" | "ElSelect" | "ElSkeleton" | "ElSpace" | "ElStep" | "ElSteps" | "ElSubMenu" | "ElSwitch"
+  | "ElMenuItem" | "ElOption" | "ElPagination" | "ElPopconfirm" | "ElPopover" | "ElProgress" | "ElRadio"
+  | "ElRadioButton" | "ElRadioGroup" | "ElRow" | "ElSelect" | "ElSkeleton" | "ElSpace" | "ElStep" | "ElSteps"
+  | "ElSubMenu" | "ElSwitch"
   | "ElTabPane" | "ElTable" | "ElTableColumn" | "ElTabs" | "ElTag" | "ElText" | "ElTooltip" | "ElUpload";
 
 // 键与 RegisteredComponent 必须一一对应，多写或漏写都会类型报错。
@@ -84,9 +86,9 @@ const components: Record<RegisteredComponent, Component> = {
   ElAlert, ElAside, ElAutocomplete, ElBadge, ElButton, ElCard, ElCheckbox, ElCheckboxGroup, ElCol, ElConfigProvider,
   ElContainer, ElDatePicker, ElDescriptions, ElDescriptionsItem, ElDialog, ElDivider, ElDrawer, ElDropdown,
   ElDropdownItem, ElDropdownMenu, ElEmpty, ElForm, ElFormItem, ElHeader, ElIcon, ElInput, ElInputNumber, ElLink,
-  ElMain, ElMenu, ElMenuItem, ElOption, ElPagination, ElPopover, ElProgress, ElRadio, ElRadioButton, ElRadioGroup,
-  ElRow, ElSelect, ElSkeleton, ElSpace, ElStep, ElSteps, ElSubMenu, ElSwitch, ElTabPane, ElTable, ElTableColumn,
-  ElTabs, ElTag, ElText, ElTooltip, ElUpload,
+  ElMain, ElMenu, ElMenuItem, ElOption, ElPagination, ElPopconfirm, ElPopover, ElProgress, ElRadio, ElRadioButton,
+  ElRadioGroup, ElRow, ElSelect, ElSkeleton, ElSpace, ElStep, ElSteps, ElSubMenu, ElSwitch, ElTabPane, ElTable,
+  ElTableColumn, ElTabs, ElTag, ElText, ElTooltip, ElUpload,
 };
 
 export function installElementPlus(app: App): void {

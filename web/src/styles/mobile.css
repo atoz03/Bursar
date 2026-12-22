@@ -144,6 +144,11 @@ html.is-mobile-ui .ops-hero-actions {
   gap: 6px !important;
 }
 
+/* The hero title is hidden, so its InfoTip leads the actions instead. */
+html.is-mobile-ui .ops-hero-actions > .info-tip-trigger {
+  margin: 0 auto 0 2px;
+}
+
 html.is-mobile-ui .ops-hero-actions .el-button {
   margin-left: 0 !important;
   height: 32px !important;

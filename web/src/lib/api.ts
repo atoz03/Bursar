@@ -1477,6 +1477,8 @@ export type Announcement = {
   title: string;
   content: string;
   pinned: boolean;
+  // Descending within the pinned and within the other announcements.
+  sort_order: number;
   attachment_filename?: string;
   attachment_content_type?: string;
   attachment_size_bytes?: number;
@@ -1491,9 +1493,21 @@ export type AnnouncementReadStatus = {
   latest_created_at?: string;
   last_seen_announcement_id: number;
   has_unread: boolean;
+  unread_count: number;
 };
 
 export type NotificationPriority = "low" | "normal" | "high" | "critical";
+
+export type NotificationChannelType =
+  | "telegram"
+  | "bark"
+  | "webhook"
+  | "wecom"
+  | "feishu"
+  | "dingtalk"
+  | "pushplus"
+  | "serverchan"
+  | "ntfy";
 
 export type AdminNotificationEventDef = {
   key: string;
@@ -1508,7 +1522,96 @@ export type UserNotificationPreferences = {
   username: string;
   points_low_threshold: number;
   points_low_armed: boolean;
+  email_fallback_enabled: boolean;
+  email_fallback_min_priority: EmailFallbackMinPriority;
+  // Bound and verified by the user, not limited to campus mail. Empty and null without one.
+  notification_email: string;
+  notification_email_verified_at: string | null;
   updated_at?: string;
+};
+
+export type UserNotificationPreferencesUpdate = Partial<
+  Pick<UserNotificationPreferences, "points_low_threshold" | "email_fallback_enabled" | "email_fallback_min_priority">
+>;
+
+export type EmailFallbackMinPriority = "critical" | "high" | "normal" | "off";
+
+export type EmailFallbackStatus = {
+  // Where the mail goes: the bound notification email, or else the registered address.
+  email: string;
+  smtp_configured: boolean;
+  // The lowest priority that is really mailed: "off" without an address or SMTP settings.
+  effective: EmailFallbackMinPriority;
+};
+
+// Also the answer to binding and unbinding the notification email.
+export type UserNotificationPreferencesResp = {
+  ok: boolean;
+  preferences: UserNotificationPreferences;
+  email_fallback: EmailFallbackStatus;
+  // The From address of notification mail, for whitelists. Empty without SMTP settings.
+  notification_sender_email: string;
+};
+
+export type UserNotificationEmailCodeResp = {
+  ok: boolean;
+  email: string; // normalized
+  sender_email: string;
+  expires_in_seconds: number;
+};
+
+// Personal message inbox (/api/user/notifications/inbox).
+export type UserNotification = {
+  id: number;
+  event_type: string;
+  event_label: string;
+  priority: NotificationPriority;
+  title: string;
+  body: string;
+  link_path: string;
+  data: Record<string, unknown>;
+  read_at: string | null;
+  dismissed_at: string | null;
+  created_at: string;
+};
+
+export type UserInboxResp = {
+  items: UserNotification[];
+  total: number;
+  limit: number;
+  offset: number;
+  unread_count: number;
+  // Newest first, at most 5: unread, and the banner has not been closed.
+  unread_critical: UserNotification[];
+  has_realtime_channel: boolean;
+  email_fallback: EmailFallbackMinPriority;
+  has_notification_email: boolean;
+  notification_email: string;
+  notification_email_verified_at: string | null;
+  notification_sender_email: string;
+};
+
+export type UserInboxSelection = { ids: number[] } | { all: true; up_to_id?: number };
+
+export type UserInboxMarkResp = { ok: boolean; updated: number; unread_count: number };
+
+// Browser notifications (/api/user/notifications/web-push).
+export type UserWebPushSubscription = {
+  id: number;
+  endpoint_hash: string; // hex SHA-256 of the endpoint, which the server never returns
+  service: string;
+  user_agent: string;
+  enabled: boolean;
+  last_error: string;
+  last_success_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type WebPushTestResp = {
+  ok: boolean;
+  sent: number;
+  results: Array<{ id: number; ok: boolean; http_status: number; error: string }>;
 };
 
 export type AdminNotificationChannelConfigView = {
@@ -1529,12 +1632,22 @@ export type AdminNotificationChannelConfigView = {
   has_secret?: boolean;
   secret_mask?: string;
   headers?: Record<string, string>;
+
+  has_webhook_url?: boolean;
+  webhook_url_mask?: string;
+
+  has_token?: boolean;
+  token_mask?: string;
+  topic?: string;
+
+  has_send_key?: boolean;
+  send_key_mask?: string;
 };
 
 export type AdminNotificationChannel = {
   channel_id: number;
   name: string;
-  channel_type: "telegram" | "bark" | "webhook";
+  channel_type: NotificationChannelType;
   scope: "global" | "personal";
   owner_role: "admin" | "power_user" | "user";
   owner_username: string;
@@ -1551,7 +1664,7 @@ export type AdminNotificationChannel = {
 
 export type AdminNotificationChannelUpsertPayload = {
   name: string;
-  channel_type: "telegram" | "bark" | "webhook";
+  channel_type: NotificationChannelType;
   scope: "global" | "personal";
   enabled: boolean;
   subscribed_events: string[];
@@ -1572,6 +1685,10 @@ export type AdminNotificationChannelUpsertPayload = {
     url?: string;
     secret?: string;
     headers?: Record<string, string>;
+    webhook_url?: string;
+    token?: string;
+    topic?: string;
+    send_key?: string;
   };
 };
 
@@ -1602,8 +1719,10 @@ export type AdminNotificationsMeta = {
   max_channels: number;
   events: AdminNotificationEventDef[];
   priorities: Array<{ key: NotificationPriority; label: string; description: string }>;
-  channel_types: Array<{ key: "telegram" | "bark" | "webhook"; label: string }>;
+  channel_types: Array<{ key: NotificationChannelType; label: string }>;
   preferences?: UserNotificationPreferences;
+  email_fallback?: EmailFallbackStatus;
+  notification_sender_email?: string;
 };
 
 export type AdminNote = {
@@ -1937,6 +2056,9 @@ export type BackupStatusResp = {
   checks: Array<{ key: string; ok: boolean; message: string }>;
   checked_at: string;
 };
+
+export type BackupSmtpMode = "fallback" | "notifications_first";
+export type MailTestChannel = "primary" | "backup" | "auto";
 
 function trimSlashRight(v: string): string {
   return v.replace(/\/+$/, "");
@@ -2377,8 +2499,60 @@ export class ApiClient {
     return await this.getJson("/api/user/notifications/meta", this.adminHeaders());
   }
 
-  async userSetNotificationPreferences(pointsLowThreshold: number): Promise<{ ok: boolean; preferences: UserNotificationPreferences }> {
-    return await this.requestJson("PUT", "/api/user/notifications/preferences", { points_low_threshold: pointsLowThreshold }, this.adminHeaders());
+  // Only the given fields change.
+  async userSetNotificationPreferences(update: UserNotificationPreferencesUpdate): Promise<UserNotificationPreferencesResp> {
+    return await this.requestJson("PUT", "/api/user/notifications/preferences", update, this.adminHeaders());
+  }
+
+  async userSendNotificationEmailCode(email: string): Promise<UserNotificationEmailCodeResp> {
+    return await this.postJson("/api/user/notifications/email/send-code", { email }, this.adminHeaders());
+  }
+
+  async userVerifyNotificationEmail(email: string, code: string): Promise<UserNotificationPreferencesResp> {
+    return await this.postJson("/api/user/notifications/email/verify", { email, code }, this.adminHeaders());
+  }
+
+  async userTestNotificationEmail(): Promise<{ ok: boolean; email: string; sender_email: string }> {
+    return await this.postJson("/api/user/notifications/email/test", {}, this.adminHeaders());
+  }
+
+  async userDeleteNotificationEmail(): Promise<UserNotificationPreferencesResp> {
+    return await this.deleteJson("/api/user/notifications/email", this.adminHeaders());
+  }
+
+  async userNotificationInbox(params: { limit: number; offset?: number }): Promise<UserInboxResp> {
+    const qs = new URLSearchParams({ limit: String(params.limit) });
+    if (params.offset) qs.set("offset", String(params.offset));
+    return await this.getJson(`/api/user/notifications/inbox?${qs.toString()}`, this.adminHeaders());
+  }
+
+  async userMarkNotificationsRead(selection: UserInboxSelection): Promise<UserInboxMarkResp> {
+    return await this.postJson("/api/user/notifications/inbox/read", selection, this.adminHeaders());
+  }
+
+  async userDismissNotificationBanner(selection: UserInboxSelection): Promise<UserInboxMarkResp> {
+    return await this.postJson("/api/user/notifications/inbox/dismiss-banner", selection, this.adminHeaders());
+  }
+
+  async userWebPushKey(): Promise<{ public_key: string }> {
+    return await this.getJson("/api/user/notifications/web-push/vapid-key", this.adminHeaders());
+  }
+
+  async userWebPushSubscriptions(): Promise<{ subscriptions: UserWebPushSubscription[]; max_subscriptions: number }> {
+    return await this.getJson("/api/user/notifications/web-push/subscriptions", this.adminHeaders());
+  }
+
+  async userSaveWebPushSubscription(subscription: PushSubscriptionJSON): Promise<{ ok: boolean; subscription: UserWebPushSubscription }> {
+    return await this.postJson("/api/user/notifications/web-push/subscriptions", subscription, this.adminHeaders());
+  }
+
+  async userDeleteWebPushSubscription(id: number): Promise<{ ok: boolean }> {
+    return await this.deleteJson(`/api/user/notifications/web-push/subscriptions/${encodeURIComponent(String(id))}`, this.adminHeaders());
+  }
+
+  // Without an id, the test goes to every enabled browser of the account.
+  async userTestWebPush(id?: number): Promise<WebPushTestResp> {
+    return await this.postJson("/api/user/notifications/web-push/test", id ? { id } : {}, this.adminHeaders());
   }
 
   async userNotificationChannels(): Promise<{ channels: AdminNotificationChannel[] }> {
@@ -3769,6 +3943,20 @@ export class ApiClient {
     return (await res.json()) as { ok: boolean };
   }
 
+  // Only the given fields change. Users are not notified again.
+  async adminUpdateAnnouncement(
+    id: number,
+    patch: { title?: string; content?: string; pinned?: boolean; sort_order?: number },
+  ): Promise<{ ok: boolean; announcement: Announcement }> {
+    return await this.patchJson(`/api/admin/announcements/${id}`, patch, this.adminHeaders());
+  }
+
+  // Puts the given announcements, top to bottom, into the places they hold together now.
+  // Pinned and other announcements stay separate, and the ones left out do not move.
+  async adminReorderAnnouncements(ids: number[]): Promise<{ ok: boolean; announcement_ids: number[] }> {
+    return await this.postJson(`/api/admin/announcements/reorder`, { announcement_ids: ids }, this.adminHeaders());
+  }
+
   async adminDeleteAnnouncement(id: number): Promise<{ ok: boolean }> {
     const res = await fetch(this.url(`/api/admin/announcements/${id}`), {
       method: "DELETE",
@@ -3865,6 +4053,14 @@ export class ApiClient {
     from_email: string;
     from_name: string;
     points_warning_email_threshold: number;
+    backup_smtp_enabled: boolean;
+    backup_smtp_mode: BackupSmtpMode;
+    backup_smtp_host: string;
+    backup_smtp_port: number;
+    backup_smtp_user: string;
+    backup_smtp_pass_set: boolean;
+    backup_from_email: string;
+    backup_from_name: string;
   }> {
     return await this.getJson("/api/admin/mail/settings", this.adminHeaders());
   }
@@ -3878,15 +4074,24 @@ export class ApiClient {
     from_email: string;
     from_name: string;
     points_warning_email_threshold: number;
+    backup_smtp_enabled: boolean;
+    backup_smtp_mode: BackupSmtpMode;
+    backup_smtp_host: string;
+    backup_smtp_port: number;
+    backup_smtp_user: string;
+    backup_smtp_pass: string;
+    update_backup_pass: boolean;
+    backup_from_email: string;
+    backup_from_name: string;
   }): Promise<{ ok: boolean }> {
     return await this.postJson("/api/admin/mail/settings", payload, this.adminHeaders());
   }
 
-  async adminMailTest(username: string): Promise<{ ok: boolean; email: string }> {
-    return await this.postJsonTryPaths<{ ok: boolean; email: string }>([
+  async adminMailTest(username: string, channel: MailTestChannel): Promise<{ ok: boolean; email: string; channel?: MailTestChannel }> {
+    return await this.postJsonTryPaths<{ ok: boolean; email: string; channel?: MailTestChannel }>([
       "/api/admin/mail/test",
       "/admin/mail/test",
-    ], { username }, this.adminHeaders());
+    ], { username, channel }, this.adminHeaders());
   }
 
   async adminMailSend(payload: {

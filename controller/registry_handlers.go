@@ -736,6 +736,8 @@ func (s *Server) handleAdminRequestReview(c *gin.Context, newStatus string) {
 				Type:     "kill_all_processes",
 				Username: localUsername,
 				Reason:   fmt.Sprintf("管理员 %s 审批通过解绑申请：强制终止该账号全部进程", reviewedBy),
+				// 用户自己申请的解绑，审批结果会另行通知。
+				Maintenance: true,
 			})
 			s.enqueueNodeAction(nodeID, Action{
 				Type:     "kick_ssh_user",
@@ -796,7 +798,15 @@ func (s *Server) handleAdminRequestReview(c *gin.Context, newStatus string) {
 	if rejectReason != "" {
 		bodyText += "\n驳回原因：" + rejectReason
 	}
+	emailSent := false
+	if newStatus == "approved" && strings.TrimSpace(updated.RequestType) == "open" {
+		var err error
+		if emailSent, err = s.store.nodeAccountMailSent(ctx, updated.BillingUsername, updated.NodeID); err != nil {
+			log.Printf("[warn] 查询节点开通邮件记录失败：username=%s node=%s err=%v", updated.BillingUsername, updated.NodeID, err)
+		}
+	}
 	s.notifyAdminsAsync(AdminNotificationEvent{
+		EmailSent:      emailSent,
 		EventType:      NotifyEventUserAccountRequestReviewed,
 		TargetUsername: updated.BillingUsername,
 		DedupeKey:      fmt.Sprintf("account_req_review:%d:%s", updated.RequestID, newStatus),
@@ -1234,6 +1244,8 @@ func (s *Server) handleAdminRequestsBatchReview(c *gin.Context) {
 						Type:     "kill_all_processes",
 						Username: localUsername,
 						Reason:   fmt.Sprintf("管理员 %s 批量审批解绑通过：强制终止该账号全部进程", reviewedBy),
+						// 用户自己申请的解绑。
+						Maintenance: true,
 					})
 					s.enqueueNodeAction(nodeID, Action{
 						Type:     "kick_ssh_user",

@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,6 +82,8 @@ type Config struct {
 
 	MigrationDir string `yaml:"migration_dir"`
 	WebDir       string `yaml:"web_dir"`
+	// PublicBaseURL 是平台网页的对外地址，例如 https://gpu.example.com；SSH 登录提醒用它拼出可点击的链接，可留空。
+	PublicBaseURL string `yaml:"public_base_url"`
 
 	// 容灾配置（主备控制器）
 	HAEnabled bool   `yaml:"ha_enabled"`
@@ -128,8 +131,8 @@ type Config struct {
 	GPUExpectedCounts map[string]int `yaml:"gpu_expected_counts"`
 
 	// BudgetAlertRatio：月度预算预警比例（billing_monthly_report.go）。普通用户当月已用积分达到
-	// 月度额度 × 该比例时，向其订阅了 user.points.budget_alert 的个人通道发送一次。未配置时为 0.8，
-	// 0 或负数关闭预警，上限 10。
+	// 月度额度 × 该比例时，向其发送一次 user.points.budget_alert（写入个人消息，并按其通道设置投递）。
+	// 未配置时为 0.8，0 或负数关闭预警，上限 10。
 	BudgetAlertRatio *float64 `yaml:"budget_alert_ratio"`
 }
 
@@ -319,6 +322,11 @@ func (c *Config) Validate() error {
 	if err := c.validatePasskey(); err != nil {
 		return err
 	}
+	publicBaseURL, err := normalizePublicBaseURL(c.PublicBaseURL)
+	if err != nil {
+		return err
+	}
+	c.PublicBaseURL = publicBaseURL
 	if c.SMTPPort < 0 || c.SMTPPort > 65535 {
 		return errors.New("smtp_port 必须在 [0, 65535]")
 	}
@@ -350,6 +358,22 @@ func (c *Config) Validate() error {
 		return err
 	}
 	return nil
+}
+
+// normalizePublicBaseURL 校验 public_base_url 并去掉末尾的斜杠；空串表示未配置。
+func normalizePublicBaseURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return "", errors.New("public_base_url 必须是以 http:// 或 https:// 开头的完整地址")
+	}
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", errors.New("public_base_url 不能包含用户名、查询参数或片段")
+	}
+	return strings.TrimRight(u.String(), "/"), nil
 }
 
 type cliArgs struct {

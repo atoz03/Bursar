@@ -1,0 +1,14 @@
+/* Rendered Markdown of announcements and guidelines, the same in the notice drawer and in the
+   preview of the announcement editor. */
+.md-body { color: #334155; font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
+/* Smaller than the title of an announcement, which is 16px. */
+.md-body :deep(:is(h1, h2, h3, h4, h5, h6)) { margin: 12px 0 6px; color: #0f172a; font-size: 14px; line-height: 1.5; }
+.md-body :deep(:is(h1, h2)) { font-size: 15px; }
+.md-body :deep(p) { margin: 6px 0; }
+.md-body :deep(a) { color: #2563eb; }
+.md-body :deep(ul) { margin: 6px 0; padding-left: 20px; }
+.md-body :deep(code) { padding: 1px 5px; border-radius: 4px; background: #e2e8f0; }
+.md-body :deep(pre) { white-space: pre-wrap; }
+.md-body :deep(blockquote) { margin: 6px 0; padding-left: 10px; border-left: 3px solid #cbd5e1; color: #475569; }
+.md-body > :deep(:first-child) { margin-top: 0; }
+.md-body > :deep(:last-child) { margin-bottom: 0; }

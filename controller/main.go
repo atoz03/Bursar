@@ -78,6 +78,8 @@ func main() {
 	srv.StartPointsBalanceEmailAlertScheduler(context.Background())
 	srv.StartPointsBudgetAlertScheduler(context.Background())
 	srv.StartAdminNotificationWorker(context.Background())
+	srv.StartUserNotificationWorkers(context.Background())
+	srv.StartUserNotificationPruneScheduler(context.Background())
 	srv.StartUsageAutoDeleteScheduler(context.Background())
 	srv.StartTelemetryPruneScheduler(context.Background())
 	srv.StartCapacityRollupScheduler(context.Background())

@@ -230,13 +230,15 @@ func (s *Store) DisableMailSettings(ctx context.Context, fromName string) error 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// 关闭邮件通知时副 SMTP 一并停用（保留其配置），否则它仍会继续发信。
 	items := map[string]string{
-		appSettingSMTPHost:  "",
-		appSettingSMTPPort:  "587",
-		appSettingSMTPUser:  "",
-		appSettingSMTPPass:  "",
-		appSettingFromEmail: "",
-		appSettingFromName:  fromName,
+		appSettingSMTPHost:          "",
+		appSettingSMTPPort:          "587",
+		appSettingSMTPUser:          "",
+		appSettingSMTPPass:          "",
+		appSettingFromEmail:         "",
+		appSettingFromName:          fromName,
+		appSettingBackupSMTPEnabled: "false",
 	}
 	for key, value := range items {
 		if err := upsertAppSettingTx(ctx, tx, key, value); err != nil {
@@ -357,20 +359,24 @@ func (s *Server) handleAdminSetupSave(c *gin.Context) {
 		}
 	}
 	if req.Mail.Enabled {
-		mailSettings := MailSettings{
-			SMTPHost:  req.Mail.SMTPHost,
-			SMTPPort:  req.Mail.SMTPPort,
-			SMTPUser:  req.Mail.SMTPUser,
-			SMTPPass:  req.Mail.SMTPPass,
-			FromEmail: req.Mail.FromEmail,
-			FromName:  req.Mail.FromName,
+		// 向导只改主 SMTP；副 SMTP 与积分预警阈值沿用现有设置，避免保存向导时被清空。
+		mailSettings, err := s.store.GetMailSettings(c.Request.Context(), s.cfg)
+		if err != nil {
+			c.JSON(500, gin.H{"error": err.Error()})
+			return
 		}
+		mailSettings.SMTPHost = req.Mail.SMTPHost
+		mailSettings.SMTPPort = req.Mail.SMTPPort
+		mailSettings.SMTPUser = req.Mail.SMTPUser
+		mailSettings.SMTPPass = req.Mail.SMTPPass
+		mailSettings.FromEmail = req.Mail.FromEmail
+		mailSettings.FromName = req.Mail.FromName
 		updatePassword := strings.TrimSpace(req.Mail.SMTPPass) != ""
 		if !req.Mail.SMTPPasswordSet && !updatePassword {
 			c.JSON(400, gin.H{"error": "启用邮件通知时必须填写 SMTP 密码"})
 			return
 		}
-		if err := s.store.UpsertMailSettings(c.Request.Context(), mailSettings, updatePassword); err != nil {
+		if err := s.store.UpsertMailSettings(c.Request.Context(), mailSettings, updatePassword, false); err != nil {
 			c.JSON(400, gin.H{"error": err.Error()})
 			return
 		}

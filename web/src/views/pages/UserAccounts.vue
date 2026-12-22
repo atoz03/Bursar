@@ -336,6 +336,7 @@
                   :placeholder="openReasonPlaceholder"
                 />
               </el-form-item>
+              <UnboundChannelTip class="mb" />
               <el-button type="primary" :loading="openRequesting" :disabled="!!pendingOpenRequest || openAccountTabDisabled" @click="submitOpenRequest">
                 提交节点开通申请
               </el-button>
@@ -381,7 +382,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, h, onMounted, onUnmounted, ref, watch } from "vue";
 import TablePager from "../../components/TablePager.vue";
 import { useClientPager } from "../../lib/pager";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -397,8 +398,10 @@ import {
 } from "../../lib/api";
 import { settingsState } from "../../lib/settingsStore";
 import { authState } from "../../lib/authStore";
+import { lacksNotificationBinding } from "../../lib/inboxStore";
 import KeyDecryptorPanel from "../../components/KeyDecryptorPanel.vue";
 import InfoTip from "../../components/InfoTip.vue";
+import UnboundChannelTip from "../../components/UnboundChannelTip.vue";
 import SSHKeysPanel from "./user/SSHKeysPanel.vue";
 import { formatServerDateTime, toServerEpochMs } from "../../lib/time";
 import { writeClipboardText } from "../../lib/clipboard";
@@ -940,9 +943,12 @@ async function remove(row: UserNodeAccount) {
     return;
   }
   let reason = "";
+  const message = `请填写解绑理由（至少 10 个字）：\n节点 ${row.node_id} / 账号 ${row.local_username}`;
   try {
     const input: any = await ElMessageBox.prompt(
-      `请填写解绑理由（至少 10 个字）：\n节点 ${row.node_id} / 账号 ${row.local_username}`,
+      lacksNotificationBinding.value
+        ? () => h("div", [h("p", message), h(UnboundChannelTip, { style: "margin-top: 8px", onLeave: () => ElMessageBox.close() })])
+        : message,
       "提交解绑申请",
       { type: "warning", confirmButtonText: "提交申请", cancelButtonText: "取消", inputPlaceholder: "例如：毕业离组、账号停用、误绑更正" },
     );

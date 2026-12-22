@@ -95,6 +95,8 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   "mail.send": "群发邮件",
   "guideline.set": "修改用户准则",
   "announcement.create": "发布公告",
+  "announcement.update": "修改公告",
+  "announcement.reorder": "调整公告顺序",
   "announcement.delete": "删除公告",
   "usage.retention_set": "修改用量保留天数",
   "usage.delete_range": "删除用量记录",

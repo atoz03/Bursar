@@ -25,11 +25,14 @@
       </el-select>
       <el-button type="primary" native-type="submit" :loading="creating" :disabled="!selected || full">添加</el-button>
     </form>
+    <!-- user.gpu.available is a normal-priority event. -->
+    <UnboundChannelTip priority="normal" class="watch-tip" @leave="emit('update:modelValue', false)" />
 
     <div class="watch-head">
       <span>{{ `进行中 ${data?.active_count ?? 0} / ${data?.max_active ?? 0}` }}</span>
-      <span class="watch-channels">
-        <span v-if="data && !data.notify_channel_count" class="watch-warn">没有通道订阅空卡提醒</span>
+      <span v-if="!lacksNotificationBinding" class="watch-channels">
+        <span v-if="data && !data.notify_channel_count && inboxState.emailFallback === 'normal'">没有通道订阅，改发邮件</span>
+        <span v-else-if="data && !data.notify_channel_count" class="watch-warn">没有通道订阅空卡提醒</span>
         <span v-else>{{ `通知通道 ${data?.notify_channel_count ?? 0}` }}</span>
         <el-button link type="primary" @click="openChannels">管理通道</el-button>
       </span>
@@ -67,8 +70,10 @@ import { ApiClient, type GPUWatchTargetType, type UserGPUWatch, type UserGPUWatc
 import { authState } from "../../../lib/authStore";
 import { settingsState } from "../../../lib/settingsStore";
 import { shortGPUModel } from "../../../lib/gpuModel";
+import { inboxState, lacksNotificationBinding } from "../../../lib/inboxStore";
 import { formatServerDateTime } from "../../../lib/time";
 import InfoTip from "../../../components/InfoTip.vue";
+import UnboundChannelTip from "../../../components/UnboundChannelTip.vue";
 
 // One-shot free-GPU alerts. The targets offered are the user's own nodes and the GPU models
 // on them, counting only GPUs the user may use (the controller applies the same rule).
@@ -85,7 +90,7 @@ const emit = defineEmits<{ (e: "update:modelValue", value: boolean): void; (e: "
 
 const rules = [
   "连续两次上报都满足条件时通知一次，之后需要重新添加。",
-  "通知发送到个人通知通道，通道需要订阅“空卡提醒”事件。",
+  "通知写入站内个人消息，并发到已开启通知的浏览器和订阅了“空卡提醒”的通道。",
   "空闲：没有计算进程，且显存占用低于 5%；只统计你可以使用的 GPU。",
 ];
 
@@ -196,7 +201,7 @@ async function remove(w: UserGPUWatch): Promise<void> {
 
 function openChannels(): void {
   emit("update:modelValue", false);
-  void router.push("/user/notifications");
+  void router.push("/user/notifications?tab=channels");
 }
 </script>
 
@@ -205,6 +210,7 @@ function openChannels(): void {
 .watch-form { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .watch-target { flex: 1 1 180px; min-width: 0; }
 .watch-count { flex: 0 0 132px; width: 132px; }
+.watch-tip { margin-top: 12px; }
 .watch-head { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; margin-top: 18px; color: #64748b; font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .watch-channels { display: inline-flex; align-items: center; gap: 8px; }
 .watch-warn { color: #b45309; }

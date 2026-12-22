@@ -798,8 +798,9 @@ RETURNING `+pointsRequestColumns, id, cur.Status, approved, cur.ReviewedBy, cur.
 
 // ---------- 账号删除 / 改名时的同步 ----------
 
-// deleteUserWorkspaceRowsTx 删除平台账号时清理其占卡声明、约卡请求、积分申请、同节点互见记录、空卡提醒与
-// SSH 公钥（与 user_requests 的处理一致）。互见记录与公钥随之删除，同名的新账号不会继承旧账号的互见关系和凭证。
+// deleteUserWorkspaceRowsTx 删除平台账号时清理其占卡声明、约卡请求、积分申请、同节点互见记录、空卡提醒、
+// SSH 公钥与个人通知数据（与 user_requests 的处理一致）。互见记录、公钥、消息、通知通道与浏览器订阅随之删除，
+// 同名的新账号不会继承旧账号的互见关系和凭证，消息也不会发到旧账号的设备上。
 func deleteUserWorkspaceRowsTx(ctx context.Context, tx *sql.Tx, username string) error {
 	username = strings.TrimSpace(username)
 	if username == "" {
@@ -812,6 +813,11 @@ func deleteUserWorkspaceRowsTx(ctx context.Context, tx *sql.Tx, username string)
 		`DELETE FROM node_peer_contacts WHERE user_a=$1 OR user_b=$1`,
 		`DELETE FROM user_gpu_watches WHERE billing_username=$1`,
 		`DELETE FROM user_ssh_public_keys WHERE billing_username=$1`,
+		`DELETE FROM user_notifications WHERE username=$1`,
+		`DELETE FROM user_web_push_subscriptions WHERE username=$1`,
+		`DELETE FROM user_notification_preferences WHERE username=$1`,
+		`DELETE FROM user_notification_email_verifications WHERE username=$1`,
+		`DELETE FROM admin_notification_channels WHERE scope='personal' AND owner_role='user' AND owner_username=$1`,
 	} {
 		if _, err := tx.ExecContext(ctx, stmt, username); err != nil {
 			return err
@@ -822,6 +828,7 @@ func deleteUserWorkspaceRowsTx(ctx context.Context, tx *sql.Tx, username string)
 
 // renameUserWorkspaceRowsTx 在用户名变更的事务里同步这些表上的用户名，避免待审批的积分申请在通过时给旧用户名
 // 加分、改名后互见关系丢失；公钥同步任务一并改名，未投递的任务仍能下发，同步状态也不会丢。
+// 个人消息、通知通道、通知偏好与浏览器订阅跟随账号，改名后继续有效。
 func renameUserWorkspaceRowsTx(ctx context.Context, tx *sql.Tx, oldUsername string, newUsername string) error {
 	oldUsername = strings.TrimSpace(oldUsername)
 	newUsername = strings.TrimSpace(newUsername)
@@ -837,6 +844,28 @@ func renameUserWorkspaceRowsTx(ctx context.Context, tx *sql.Tx, oldUsername stri
 		`UPDATE user_gpu_watches SET billing_username=$2 WHERE billing_username=$1`,
 		`UPDATE user_ssh_public_keys SET billing_username=$2 WHERE billing_username=$1`,
 		`UPDATE node_action_jobs SET billing_username=$2 WHERE billing_username=$1 AND action_type='sync_ssh_keys'`,
+		`UPDATE admin_notification_channels SET owner_username=$2 WHERE scope='personal' AND owner_role='user' AND owner_username=$1`,
+		`UPDATE user_web_push_subscriptions SET username=$2 WHERE username=$1`,
+		// 新用户名下可能有同名本地账号留下的消息；去重键相同的保留账号自己的那条。
+		`DELETE FROM user_notifications
+WHERE username=$2 AND dedupe_key <> ''
+  AND dedupe_key IN (SELECT dedupe_key FROM user_notifications WHERE username=$1)`,
+		`UPDATE user_notifications SET username=$2 WHERE username=$1`,
+		`INSERT INTO user_notification_preferences(
+  username, points_low_threshold, points_low_armed, email_fallback_enabled, email_fallback_min_priority, updated_at,
+  notification_email, notification_email_verified_at
+)
+SELECT $2, points_low_threshold, points_low_armed, email_fallback_enabled, email_fallback_min_priority, updated_at,
+       notification_email, notification_email_verified_at
+FROM user_notification_preferences
+WHERE username=$1
+ON CONFLICT (username) DO UPDATE
+SET points_low_threshold=EXCLUDED.points_low_threshold, points_low_armed=EXCLUDED.points_low_armed,
+    email_fallback_enabled=EXCLUDED.email_fallback_enabled, email_fallback_min_priority=EXCLUDED.email_fallback_min_priority,
+    updated_at=EXCLUDED.updated_at,
+    notification_email=EXCLUDED.notification_email, notification_email_verified_at=EXCLUDED.notification_email_verified_at`,
+		// 验证码的哈希包含用户名，改名后没有用过的都已失效；保留这些行只为让发送频率限制继续生效。
+		`UPDATE user_notification_email_verifications SET username=$2 WHERE username=$1`,
 		// 互见记录：新用户名的字节序可能跨过对方（原来是 user_a，改名后应是 user_b），直接 UPDATE 会违反
 		// CHECK (user_a < user_b)。因此按新用户名重新排好顺序插入（与新用户名已有的记录重复时保留已有的），
 		// 下一步再删除旧用户名的行。对方恰好就是新用户名的行没有意义，直接丢弃。
@@ -861,6 +890,13 @@ ON CONFLICT (node_id, user_a, user_b) DO NOTHING`,
 			return err
 		}
 	}
-	_, err := tx.ExecContext(ctx, `DELETE FROM node_peer_contacts WHERE user_a=$1 OR user_b=$1`, oldUsername)
-	return err
+	for _, stmt := range []string{
+		`DELETE FROM node_peer_contacts WHERE user_a=$1 OR user_b=$1`,
+		`DELETE FROM user_notification_preferences WHERE username=$1`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt, oldUsername); err != nil {
+			return err
+		}
+	}
+	return nil
 }
