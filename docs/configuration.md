@@ -28,7 +28,7 @@ A small set of keys can be supplied through the environment so that a container 
 
 An unset or empty variable is ignored, so an empty environment value never clears a YAML value. The two boolean variables accept `true`/`false`, `1`/`0`, `yes`/`no`, or `on`/`off`; any other value fails startup. Everything not in this table must come from YAML.
 
-Two other environment variables affect the process: `CONTROLLER_CONFIG` selects the configuration file, and `GIN_MODE` overrides the HTTP framework mode, which defaults to `release`.
+Other environment variables affect the process: `CONTROLLER_CONFIG` selects the configuration file, `GIN_MODE` overrides the HTTP framework mode, which defaults to `release`, and `GPUOPS_ALLOW_PRIVATE_WEBHOOK_URL=1` lets super administrators' notification channels reach private addresses (see [Notifications](#notifications)).
 
 ## Required startup settings
 
@@ -131,9 +131,19 @@ Disk usage alerts are sent at most once per level, mount point, and day. Idle tr
 
 ## SMTP defaults
 
-`smtp_host`, `smtp_port`, `smtp_user`, `smtp_pass`, `from_email`, and `from_name` seed mail behavior. The administrator can change mail settings in Setup or the mail page. SMTP passwords stored as runtime settings are protected by database access controls and backups, not by application-level encryption.
+`smtp_host`, `smtp_port`, `smtp_user`, `smtp_pass`, `from_email`, and `from_name` seed mail behavior. The administrator can change mail settings in Setup or the mail page; a backup SMTP server is configured on the mail page only. SMTP passwords stored as runtime settings are protected by database access controls and backups, not by application-level encryption.
 
 Leave all SMTP identity fields empty to disable mail. Password reset and email verification then cannot complete through email.
+
+## Notifications
+
+| Setting | Where | Meaning |
+| --- | --- | --- |
+| `public_base_url` | YAML | Public address of the web console, such as `https://gpu.example.com`, used to link SSH login notices; empty by default. Set it on each controller of an HA pair |
+| `GPUOPS_ALLOW_PRIVATE_WEBHOOK_URL` | Environment | `1` lets super administrators' webhook, Bark, ntfy, and Telegram channels reach private addresses; everything else still may only reach public ones |
+| `web_push_vapid_subject` | `app_settings` table | Contact address sent to browser push services; `mailto:admin@example.com` until set |
+
+The [administrator guide](admin-guide.md#notifications) describes delivery, the address restrictions, and browser push.
 
 ## Files and directories
 

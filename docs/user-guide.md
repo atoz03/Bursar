@@ -74,9 +74,9 @@ The balance API requires a credential. On a managed node the helper reads it fro
 
 **My Nodes** shows the nodes your accounts are bound to. When your administrator has set a shared SSH host, **Copy SSH** copies the login command, and **Export SSH Config** writes `~/.ssh/config` entries for the accounts you choose — `HostName` is the shared host, `Port` the node's port, and the `Host` alias the node ID — so `ssh <node ID>` works directly.
 
-If a process of yours holds GPU memory while its GPU stays idle (two hours by default), you get a GPU idle reminder; the platform never ends the process. Under **Notifications** you can also subscribe to the monthly budget alert, sent once a month when your points used reach a share of your monthly grant (80% by default).
+If a process of yours holds GPU memory while its GPU stays idle (two hours by default), you get a GPU idle reminder; the platform never ends the process. You also get a budget alert once a month when your points used reach a share of your monthly grant (80% by default).
 
-**Free GPU Alerts**, also on **My Nodes**, tells you when GPUs open up. Pick a node or a GPU model and how many free GPUs you need. When two reports in a row meet the condition, each of your notification channels subscribed to **Free GPU Alerts** gets one message and the alert ends; add it again for another. A GPU is free when it has no compute process and less than 5% of its memory is in use. Only GPUs you may use on your bound nodes are counted, and an alert for a model needs that many on a single node. You can have five alerts active at once. An alert does not reserve anything, so log in soon after it arrives.
+**Free GPU Alerts**, also on **My Nodes**, tells you when GPUs open up. Pick a node or a GPU model and how many free GPUs you need. When two reports in a row meet the condition, one alert goes to your inbox, your browsers with notifications on, and your channels subscribed to **Free GPU Alerts** (see [Notifications](#notifications)), and the watch ends; add it again for another. A GPU is free when it has no compute process and less than 5% of its memory is in use. Only GPUs you may use on your bound nodes are counted, and an alert for a model needs that many on a single node. You can have five alerts active at once. An alert does not reserve anything, so log in soon after it arrives.
 
 ## SSH public keys
 
@@ -93,6 +93,19 @@ You can keep up to ten keys: Ed25519, ECDSA, FIDO (`sk-`), or RSA with at least 
 - A deleted key keeps working on a node until that node syncs. Offline nodes sync when they come back.
 - Unbinding a node account does not remove synced keys. Delete the keys and sync before you request the unbind.
 - When a sync fails, the page shows why, for example because `.ssh` or `authorized_keys` is a symbolic link, or a marker line is damaged. Fix the cause on the node, then choose **Sync** again.
+
+## Notifications
+
+Everything that concerns you — review results, GPU requests, points warnings, terminated processes — is written to your **inbox**. The bell at the top right shows the unread count, and urgent messages such as a terminated process also show a banner. Read messages are kept for 90 days. If your real name contains no Chinese characters, the common notifications are written in English.
+
+To hear about them without opening the platform, set up any of these on the **Notifications** page:
+
+- **Notification email** (recommended): bind any mailbox — Gmail, Outlook, QQ Mail, or another — by entering the 6-digit code sent to it. A code is valid for 10 minutes; you can request one every 60 seconds, at most five times an hour. Add the sender address shown on the page to your allow-list or contacts, then use **Send test** to check that mail arrives. Your registration email does not change and is still used for password reset and new accounts.
+- **Browser notifications**: turn them on in each browser you use. They keep arriving after you sign out, so turn them off first on a shared computer. If the page says the push service cannot be reached, use another browser or a channel.
+- **Channels**: WeCom, Feishu, or DingTalk group robots, PushPlus or ServerChan (to WeChat), Telegram, Bark, ntfy, or a generic webhook. Regular users can have three, each with its own events, priority, and quiet hours. Use **Test** after saving.
+- **Email fallback** (on by default): a message that no channel or browser can deliver is emailed. After you first bind a notification email, everything of normal priority and above is included. Without one, mail goes to your registration email and only high priority and above, which leaves out free GPU alerts, GPU idle reminders, budget alerts, and profile review results. You can change the level or turn it off.
+
+When you log in to a node over SSH, the terminal also lists your unread messages, urgent ones first, up to five. After you mark them read under the bell, they disappear within about a minute. Only you can see them, and `scp`, `rsync`, and `ssh node command` are not affected.
 
 ## Registering and binding accounts
 

@@ -132,6 +132,39 @@ Updates the managed block of a local account's `~/.ssh/authorized_keys`. [Node a
 
 `ssh_public_keys` holds every key the user has registered, as `type base64` without options or comments. An empty array removes the block; a missing field is an error. A node account has at most one unfinished sync, and a later one replaces its content. It is offered up to five times, and an offline node receives it when it comes back. While an account creation for the same account is unfinished, the sync waits, because provisioning rewrites the whole file. An agent that predates this action reports it as unknown, and the sync fails until that agent is upgraded.
 
+### `GET /api/agent/ssh-notices?node_id=node-01`
+
+Unread inbox messages of the accounts bound on the node, for [SSH login notices](node-agent.md#ssh-login-notices). Authentication is the same as for `/api/metrics`, and a per-node token can only ask for its own `node_id`. The request is read-only and also works on an HA standby.
+
+```json
+{
+  "node_id": "node-01",
+  "public_base_url": "https://gpu.example.com",
+  "generated_at": "2026-12-22T10:00:00+08:00",
+  "users": [
+    {
+      "local_username": "alice",
+      "unread_count": 7,
+      "has_realtime_channel": false,
+      "has_notification_email": false,
+      "notices": [
+        {
+          "id": 1024,
+          "priority": "critical",
+          "event_type": "user.process.killed",
+          "title": "节点 node-01 终止了你的进程",
+          "body": "节点：node-01\n进程：PID 482913",
+          "link_path": "/user/balance",
+          "created_at": "2026-12-22T09:30:00+08:00"
+        }
+      ]
+    }
+  ]
+}
+```
+
+`users` lists only accounts with a binding on this node and unread messages; super administrators and bindings to missing platform accounts are left out. `notices` holds at most five, `critical` first and newest first within a priority, with `body` cut to 300 characters; the rest only count in `unread_count`. `has_realtime_channel` and `has_notification_email` mean the same as in the inbox response. `public_base_url` is empty when unset. The response carries an `ETag` that ignores `generated_at`, and a matching `If-None-Match` answers `304`. Titles and bodies can contain text written by other users, so strip control characters before printing them to a terminal, as the agent does.
+
 ## User endpoints
 
 ### `GET /api/users/:username/balance`
@@ -187,7 +220,7 @@ Free GPU alerts of the signed-in user.
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/user/gpu-watches` | `watches`: active alerts and those triggered in the last 7 days; also `active_count`, `max_active`, and `notify_channel_count`, the user's enabled channels subscribed to the event |
+| `GET /api/user/gpu-watches` | `watches`: active alerts and those triggered in the last 7 days; also `active_count`, `max_active`, and `notify_channel_count`, the user's enabled channels subscribed to the event plus browsers with notifications on |
 | `POST /api/user/gpu-watches` | Add an alert |
 | `DELETE /api/user/gpu-watches/:id` | Cancel an active alert (`"result":"cancelled"`) or remove a triggered one (`"removed"`) |
 
@@ -195,7 +228,7 @@ Free GPU alerts of the signed-in user.
 {"target_type":"node","target_value":"node-01","min_free_gpus":2}
 ```
 
-`target_type` is `node` or `gpu_model`. An alert covers only nodes the user is bound to, and a model alert must be met on a single node. A GPU is free when it has no compute process and less than 5% of its memory is in use; GPUs hidden from the user, or exclusively assigned to someone else, are not counted. When two consecutive live reports meet the condition, the alert becomes `triggered` and `user.gpu.available` is sent once to the user's channels. The count of consecutive reports is kept in controller memory and starts again after a restart. An HA standby does not evaluate alerts.
+`target_type` is `node` or `gpu_model`. An alert covers only nodes the user is bound to, and a model alert must be met on a single node. A GPU is free when it has no compute process and less than 5% of its memory is in use; GPUs hidden from the user, or exclusively assigned to someone else, are not counted. When two consecutive live reports meet the condition, the alert becomes `triggered` and `user.gpu.available` is written to the user's inbox and sent once to their browsers and subscribed channels. The count of consecutive reports is kept in controller memory and starts again after a restart. An HA standby does not evaluate alerts.
 
 A failed request carries a `reason`: `gpu_watch_duplicate` or `gpu_watch_limit_reached` (five active alerts) with `409`; `node_not_mapped` or `gpu_watch_role_unsupported` (administrators receive no personal events) with `403`; `invalid_target_type`, `invalid_min_free_gpus`, `gpu_model_not_found`, or `node_gpu_unknown` with `400`.
 
@@ -215,6 +248,69 @@ SSH public keys of the signed-in user.
 ```
 
 A key must be one OpenSSH line: Ed25519, ECDSA P-256/384/521, FIDO (`sk-`), or RSA with at least 2048 bits. Private keys, several lines, options such as `command=`, SSH certificates, and DSA keys are refused with `400`; a duplicate key or an eleventh key with `409`. The `state` of a target is `never` (no successful sync yet), `queued`, `synced`, `outdated` (the keys changed, or the account was provisioned again, after the last sync), or `failed` with `last_error`. `key_count` is the number of managed keys on the node as of the last successful sync. Deleting a platform account deletes its keys, and restoring the account does not bring them back.
+
+### `/api/user/notifications/inbox`
+
+Every notification to an account (`user.*` events, except announcements) is one row, whether or not the user has channels. Read messages are kept for 90 days and at most 500 per user, pruned daily at 04:40 Beijing time.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /api/user/notifications/inbox` | `limit` (default 20, maximum 100) and `offset` (maximum 500). Returns `items`, `total`, `unread_count`, `unread_critical` (up to five unread critical messages whose banner is still open), `has_realtime_channel`, `email_fallback` (the lowest priority that is emailed, or `off`), `has_notification_email`, `notification_email`, `notification_email_verified_at`, and `notification_sender_email` (empty when the platform cannot send mail) |
+| `POST /api/user/notifications/inbox/read` | `{"ids":[1,2]}` (at most 200) or `{"all":true,"up_to_id":120}`, which leaves newer messages unread. Returns `updated` and `unread_count` |
+| `POST /api/user/notifications/inbox/dismiss-banner` | Same request and response; closes the critical banner without marking messages read |
+
+Each item carries `id`, `event_type`, `event_label`, `priority`, `title`, `body`, `link_path`, `data`, `read_at`, `dismissed_at`, and `created_at`.
+
+### `/api/user/notifications/preferences`
+
+`GET` returns `preferences` (`points_low_threshold`, `email_fallback_enabled`, `email_fallback_min_priority`, `notification_email`, `notification_email_verified_at`, …), `email_fallback` (`email`, the address mail actually goes to; `smtp_configured`; `effective`), and `notification_sender_email`. `PUT` changes only the fields given and returns the same. `email_fallback_min_priority` is `critical`, `high` (default), `normal` (set when a notification email is first bound), or `off`.
+
+Email fallback: when an inbox message has no real-time channel — an enabled personal channel subscribed to its event, or a browser subscription — or every real-time delivery fails, and its priority reaches the setting, it is mailed to the verified notification email, or else the registration email. It waits 30 seconds; messages of one account that are due together are merged (at most 20), and at most 10 such emails go out per account per 24 hours. A message already read, an account without an address, or a platform without SMTP is skipped, and events that send their own email (balance alerts, account provisioning) are not mailed twice.
+
+### `/api/user/notifications/email`
+
+A regular or power user's own notification address, of any domain, used once the emailed code is entered. It only affects notification mail; the registration email is unchanged. Super administrators get `403`.
+
+| Route | Purpose |
+| --- | --- |
+| `POST .../email/send-code` | `{"email":"name@example.com"}`. Sends a 6-digit code; returns `email` (normalised), `sender_email`, and `expires_in_seconds` (600). One per 60 seconds and five per hour per user, failures included, otherwise `429` with `retry_after_seconds` |
+| `POST .../email/verify` | `{"email":"name@example.com","code":"123456"}`, checked against the newest unused code for that address; five wrong attempts lock it. Binds or replaces the address and returns the preferences. On first binding, `email_fallback_min_priority` moves from the default `high` to `normal`; `critical`, `off`, and later changes of address leave it alone |
+| `DELETE .../email` | Unbind and void unused codes; succeeds when nothing is bound |
+| `POST .../email/test` | Send a test mail to the bound address, once per 30 seconds; returns `email` and `sender_email` |
+
+A failure carries a `reason`: `invalid_email`, `invalid_code`, `code_not_found`, `code_expired`, `code_locked`, `code_mismatch`, `email_not_bound`, or `send_failed` (`400`), `rate_limited` (`429`), or `smtp_not_configured` (`503`). Codes are stored only as SHA-256 hashes, for 24 hours.
+
+### Notification channels
+
+`/api/user/notifications/channels` holds a user's personal channels (regular users may create three). `/api/admin/notifications/channels` holds administrator channels, for administrators and power users with the permission. `GET` lists, `POST` adds, `PUT /:id` changes, `DELETE /:id` removes, and `POST /:id/test` sends a test. The `config` fields depend on `channel_type`; fields marked \* are secrets, returned only as `has_<field>` and `<field>_mask`, and left unchanged when sent empty.
+
+| `channel_type` | `config` fields |
+| --- | --- |
+| `telegram` | `bot_token`\*, `chat_id`, `message_thread_id`, `api_base_url` |
+| `bark` | `device_key`\*, `server_url`, `group`, `sound`, `level` |
+| `webhook` | `url`, `secret`\*, `headers`; requests carry `X-Bursar-Event`, `X-Bursar-Priority`, and, with a secret, `X-Bursar-Signature` |
+| `wecom` | `webhook_url`\* |
+| `feishu` | `webhook_url`\*, `secret`\* (signature verification) |
+| `dingtalk` | `webhook_url`\*, `secret`\* (signing) |
+| `pushplus` | `token`\*, `topic` (group code) |
+| `serverchan` | `send_key`\* (Turbo) |
+| `ntfy` | `topic`, `server_url` (default `https://ntfy.sh`), `token`\* |
+
+Addresses must be public; [Notifications](admin-guide.md#notifications) lists the rules. They are checked when saved and again, resolving every IP, when sent. Silent delivery during quiet hours works for Telegram, Bark, and ntfy; a generic webhook receives `priority=low`.
+
+### `/api/user/notifications/web-push`
+
+Standard Web Push: payloads are encrypted per RFC 8291 (`aes128gcm`) and requests signed with VAPID (ES256). Keys are generated on first use and kept in `app_settings`; replacing them invalidates every subscription.
+
+| Route | Purpose |
+| --- | --- |
+| `GET .../web-push/vapid-key` | `public_key`, the browser's `applicationServerKey` |
+| `GET .../web-push/subscriptions` | `subscriptions` (`id`, `endpoint_hash`, `service`, `user_agent`, `enabled`, `last_error`, `last_success_at`, `created_at`, `updated_at`) and `max_subscriptions` (10); endpoints and keys are never returned, and `endpoint_hash` is the endpoint's SHA-256 |
+| `POST .../web-push/subscriptions` | The browser's `PushSubscription.toJSON()`; the same endpoint again updates it. Super administrators get `403` |
+| `DELETE .../web-push/subscriptions/:id` | Remove a browser |
+| `POST .../web-push/test` | `{"id":1}` for one browser, or all enabled ones; returns `sent` and `results`. Once per 15 seconds, shared with channel tests (`429`) |
+
+A subscription answered with `404` or `410` is disabled and deleted 90 days later. Undelivered pushes are held for 24 hours. Low-priority messages always arrive silently, and all but critical ones from 23:00 to 08:00 Beijing time.
 
 ## Registration and account binding
 
@@ -388,7 +484,24 @@ Each account row carries `reason`: `not_in_allowlist`, `in_denylist`, or `exclus
 
 `GET /api/admin/billing/monthly-report` requires a super administrator. `month` is `YYYY-MM` (default the current Beijing month; future months are rejected). The response carries `month`, `from`, `to`, `totals`, `budget_alert_ratio`, and one row per account: `gpu_hours` (GPU process hours from the daily usage summaries), `points_spent`, `monthly_grant` (from the current monthly configuration; regular users only), `spent_ratio`, `points_granted` (this month's positive points records other than the monthly reset and carryover), `current_balance` (general + carryover + top-up, as of now), `exclusive_balance`, `top_node_type`, and `node_count`. `format=csv` exports the report, and the export is audited.
 
-Related notification: `user.points.budget_alert`, sent once per account per month to the user's own channels when points used reach `budget_alert_ratio` × the monthly grant.
+Related notification: `user.points.budget_alert`, sent once per account per month to the user's inbox and channels when points used reach `budget_alert_ratio` × the monthly grant.
+
+### Announcements
+
+Publishing and deleting (`POST /api/admin/announcements`, `DELETE /api/admin/announcements/:id`) and the routes below require a super administrator. `GET /api/announcements` lists pinned announcements first, then by `sort_order` (higher first), then newest first.
+
+| Route | Purpose |
+| --- | --- |
+| `PATCH /api/admin/announcements/:id` | Change any of `title`, `content`, `pinned`, and `sort_order` (-1,000,000 to 1,000,000); omitted fields stay. Returns the updated `announcement`. Nobody is notified |
+| `POST /api/admin/announcements/reorder` | `{"announcement_ids":[3,1,2]}`: the listed announcements exchange places within their own group (pinned or not), unlisted ones keep theirs, and every `sort_order` is renumbered. Returns the full order as `announcement_ids`; `400` for duplicates and `404` for an unknown ID, changing nothing |
+
+### Mail settings
+
+`/api/admin/mail/settings` and `/api/admin/mail/test` require a super administrator.
+
+- `GET /api/admin/mail/settings`: the primary server (`smtp_host`, `smtp_port`, `smtp_user`, `smtp_password_set`, `from_email`, `from_name`), `points_warning_email_threshold`, and the backup server (`backup_smtp_enabled`, `backup_smtp_mode`, `backup_smtp_host`, `backup_smtp_port`, `backup_smtp_user`, `backup_smtp_pass_set`, `backup_from_email`, `backup_from_name`). Passwords are never returned.
+- `POST /api/admin/mail/settings`: the same fields, with passwords as `smtp_pass` and `backup_smtp_pass`, written only when `update_pass` or `update_backup_pass` is `true`. Omitted backup fields keep their values; an empty `backup_from_email` uses `backup_smtp_user`, and an empty `backup_from_name` uses `from_name`. `backup_smtp_mode` is `fallback` (default: primary, then backup) or `notifications_first` (backup first for notification mail only).
+- `POST /api/admin/mail/test`: `{"username":"alice","channel":"backup"}` mails that account's registration address. `channel` `primary` (default) or `backup` uses only that server, and the backup need not be enabled; `auto` sends like any other mail. Returns `email` and `channel`.
 
 ### HA and backup
 

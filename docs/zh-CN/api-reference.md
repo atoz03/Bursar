@@ -132,6 +132,39 @@
 
 `ssh_public_keys` 是用户登记的全部公钥，每项为不含选项与注释的“类型 base64”。空数组表示移除托管区块，缺少该字段视为错误。每个节点账号最多有一个未完成的同步，再次同步会替换其内容；最多投递 5 次，离线节点在恢复上线后收到。同一账号还有未完成的开通任务时，公钥同步会等待它结束，因为开通会整份重写该文件。早于此动作的 Agent 会报告“未知动作”，在升级该 Agent 之前同步会失败。
 
+### `GET /api/agent/ssh-notices?node_id=node-01`
+
+返回本节点已绑定账号的未读个人消息，用于 [SSH 登录提醒](node-agent.md#ssh-登录提醒)。鉴权同 `/api/metrics`，节点专属令牌只能查询自己的 `node_id`。接口只读，HA 备机上同样可用。
+
+```json
+{
+  "node_id": "node-01",
+  "public_base_url": "https://gpu.example.com",
+  "generated_at": "2026-12-22T10:00:00+08:00",
+  "users": [
+    {
+      "local_username": "alice",
+      "unread_count": 7,
+      "has_realtime_channel": false,
+      "has_notification_email": false,
+      "notices": [
+        {
+          "id": 1024,
+          "priority": "critical",
+          "event_type": "user.process.killed",
+          "title": "节点 node-01 终止了你的进程",
+          "body": "节点：node-01\n进程：PID 482913",
+          "link_path": "/user/balance",
+          "created_at": "2026-12-22T09:30:00+08:00"
+        }
+      ]
+    }
+  ]
+}
+```
+
+`users` 只含在本节点有账号绑定且有未读消息的账号，超级管理员以及绑定到不存在平台账号的用户名不返回。`notices` 最多 5 条，`critical` 在前、同级按时间倒序，`body` 最多 300 字；其余只计入 `unread_count`。`has_realtime_channel`、`has_notification_email` 与个人消息接口的同名字段一致。`public_base_url` 未设置时为空。响应带 `ETag`（不计 `generated_at`），`If-None-Match` 相同时返回 `304`。标题与正文可能包含其他用户写的文字，显示到终端前须去掉控制字符（Agent 已如此处理）。
+
 ## 用户接口
 
 ### `GET /api/users/:username/balance`
@@ -187,7 +220,7 @@
 
 | 路由 | 用途 |
 | --- | --- |
-| `GET /api/user/gpu-watches` | `watches`：进行中的提醒，以及最近 7 天触发过的提醒；另有 `active_count`、`max_active` 与 `notify_channel_count`（该用户启用且订阅了此事件的通道数） |
+| `GET /api/user/gpu-watches` | `watches`：进行中的提醒，以及最近 7 天触发过的提醒；另有 `active_count`、`max_active` 与 `notify_channel_count`（该用户启用且订阅了此事件的通道数，加上开启通知的浏览器数） |
 | `POST /api/user/gpu-watches` | 新建提醒 |
 | `DELETE /api/user/gpu-watches/:id` | 取消进行中的提醒（`"result":"cancelled"`），或移除已触发的提醒（`"removed"`） |
 
@@ -195,7 +228,7 @@
 {"target_type":"node","target_value":"node-01","min_free_gpus":2}
 ```
 
-`target_type` 为 `node` 或 `gpu_model`。提醒只覆盖用户已绑定的节点，按型号订阅时须由单台节点满足。没有计算进程、且显存占用低于 5% 的 GPU 视为空闲；对用户不可见、或独享分配给他人的 GPU 不计入。连续两次实时上报满足条件时，提醒变为 `triggered`，并向该用户的通道发送一次 `user.gpu.available`。连续次数保存在控制器内存中，重启后重新计数。HA 备机不评估提醒。
+`target_type` 为 `node` 或 `gpu_model`。提醒只覆盖用户已绑定的节点，按型号订阅时须由单台节点满足。没有计算进程、且显存占用低于 5% 的 GPU 视为空闲；对用户不可见、或独享分配给他人的 GPU 不计入。连续两次实时上报满足条件时，提醒变为 `triggered`，`user.gpu.available` 写入该用户的个人消息，并向其浏览器与订阅的通道发送一次。连续次数保存在控制器内存中，重启后重新计数。HA 备机不评估提醒。
 
 失败的请求带有 `reason`：`409` 为 `gpu_watch_duplicate` 或 `gpu_watch_limit_reached`（进行中的提醒已达 5 条）；`403` 为 `node_not_mapped` 或 `gpu_watch_role_unsupported`（管理员不接收个人事件）；`400` 为 `invalid_target_type`、`invalid_min_free_gpus`、`gpu_model_not_found` 或 `node_gpu_unknown`。
 
@@ -215,6 +248,69 @@
 ```
 
 公钥必须是单行 OpenSSH 格式：Ed25519、ECDSA P-256/384/521、FIDO（`sk-`），或至少 2048 位的 RSA。私钥、多行内容、`command=` 等选项、SSH 证书与 DSA 公钥返回 `400`；重复的公钥或第 11 把公钥返回 `409`。`targets` 的 `state` 为 `never`（尚未成功同步）、`queued`、`synced`、`outdated`（最近一次同步之后公钥有变化，或账号被重新开通过）或 `failed`（原因见 `last_error`）。`key_count` 是按最近一次成功同步计算的节点上托管公钥数。删除平台账号会一并删除其公钥，恢复账号不会恢复公钥。
+
+### `/api/user/notifications/inbox`
+
+发给某个账号的每条通知（`user.*` 事件，平台公告除外）都是一行，与是否绑定通道无关。已读消息保留 90 天，每人最多 500 条，每天北京时间 04:40 清理。
+
+| 路由 | 用途 |
+| --- | --- |
+| `GET /api/user/notifications/inbox` | `limit`（默认 20，最大 100）、`offset`（最大 500）。返回 `items`、`total`、`unread_count`、`unread_critical`（未读且横幅未关闭的紧急消息，最多 5 条）、`has_realtime_channel`、`email_fallback`（实际会发邮件的最低优先级，或 `off`）、`has_notification_email`、`notification_email`、`notification_email_verified_at` 与 `notification_sender_email`（平台不能发信时为空） |
+| `POST /api/user/notifications/inbox/read` | `{"ids":[1,2]}`（最多 200 个），或 `{"all":true,"up_to_id":120}`（更新的消息保持未读）。返回 `updated` 与 `unread_count` |
+| `POST /api/user/notifications/inbox/dismiss-banner` | 请求与返回同上，只关闭紧急横幅，消息仍为未读 |
+
+每条消息含 `id`、`event_type`、`event_label`、`priority`、`title`、`body`、`link_path`、`data`、`read_at`、`dismissed_at` 与 `created_at`。
+
+### `/api/user/notifications/preferences`
+
+`GET` 返回 `preferences`（`points_low_threshold`、`email_fallback_enabled`、`email_fallback_min_priority`、`notification_email`、`notification_email_verified_at` 等）、`email_fallback`（`email` 为实际收件地址，另有 `smtp_configured`、`effective`）与 `notification_sender_email`。`PUT` 只修改给出的字段，返回同上。`email_fallback_min_priority` 为 `critical`、`high`（默认）、`normal`（首次绑定常用通知邮箱后设为此值）或 `off`。
+
+邮件兜底：个人消息没有实时通道（启用且订阅了该事件的个人通道、浏览器订阅）可以送达，或实时投递全部失败，且优先级达到设置时，发到已验证的常用通知邮箱，没有绑定时发到注册邮箱。排队 30 秒后发送，同一账号同时到期的消息合并（最多 20 条），每账号每 24 小时最多 10 封。已读、没有邮箱或平台未配置 SMTP 时跳过；自带专门邮件的事件（积分余额预警、账号开通）不重复发送。
+
+### `/api/user/notifications/email`
+
+普通用户与高级用户自己的通知邮箱，任意域名，填对验证码后生效。只影响通知邮件，注册邮箱不变。超级管理员返回 `403`。
+
+| 路由 | 用途 |
+| --- | --- |
+| `POST .../email/send-code` | `{"email":"name@example.com"}`。发送 6 位验证码，返回 `email`（规范化后）、`sender_email` 与 `expires_in_seconds`（600）。每人 60 秒一次、每小时 5 次（发送失败也计入），超出返回 `429` 与 `retry_after_seconds` |
+| `POST .../email/verify` | `{"email":"name@example.com","code":"123456"}`，与该地址最近一个未使用的验证码核对，最多输错 5 次。绑定或更换地址后返回通知设置。首次绑定时 `email_fallback_min_priority` 从默认的 `high` 改为 `normal`；`critical`、`off` 以及之后更换地址不受影响 |
+| `DELETE .../email` | 解绑并作废未使用的验证码；没有绑定时也返回成功 |
+| `POST .../email/test` | 向已绑定的地址发送测试邮件，30 秒一次；返回 `email` 与 `sender_email` |
+
+失败时带 `reason`：`invalid_email`、`invalid_code`、`code_not_found`、`code_expired`、`code_locked`、`code_mismatch`、`email_not_bound`、`send_failed`（`400`），`rate_limited`（`429`），`smtp_not_configured`（`503`）。验证码只保存 SHA-256，记录保留 24 小时。
+
+### 通知通道
+
+`/api/user/notifications/channels` 为用户的个人通道（普通用户最多 3 个）；`/api/admin/notifications/channels` 为管理员通道，供管理员与有权限的高级用户使用。`GET` 列出，`POST` 新增，`PUT /:id` 修改，`DELETE /:id` 删除，`POST /:id/test` 测试。`config` 字段随 `channel_type` 而定；带 \* 的是密钥，读取时只返回 `has_<字段>` 与 `<字段>_mask`，修改时留空表示保留原值。
+
+| `channel_type` | `config` 字段 |
+| --- | --- |
+| `telegram` | `bot_token`\*、`chat_id`、`message_thread_id`、`api_base_url` |
+| `bark` | `device_key`\*、`server_url`、`group`、`sound`、`level` |
+| `webhook` | `url`、`secret`\*、`headers`；请求带 `X-Bursar-Event`、`X-Bursar-Priority`，设置了密钥时带 `X-Bursar-Signature` |
+| `wecom` | `webhook_url`\* |
+| `feishu` | `webhook_url`\*、`secret`\*（签名校验） |
+| `dingtalk` | `webhook_url`\*、`secret`\*（加签） |
+| `pushplus` | `token`\*、`topic`（群组编码） |
+| `serverchan` | `send_key`\*（Turbo 版） |
+| `ntfy` | `topic`、`server_url`（默认 `https://ntfy.sh`）、`token`\* |
+
+地址必须指向公网，规则见[消息通知](admin-guide.md#消息通知)，保存时检查，发送时再解析并检查每个 IP。免打扰时段的静默投递只对 Telegram、Bark、ntfy 有效，通用 Webhook 收到 `priority=low`。
+
+### `/api/user/notifications/web-push`
+
+标准 Web Push：内容按 RFC 8291（`aes128gcm`）加密，请求用 VAPID（ES256）签名。密钥首次使用时生成并保存在 `app_settings`，更换会使全部订阅失效。
+
+| 路由 | 用途 |
+| --- | --- |
+| `GET .../web-push/vapid-key` | `public_key`，即浏览器的 `applicationServerKey` |
+| `GET .../web-push/subscriptions` | `subscriptions`（`id`、`endpoint_hash`、`service`、`user_agent`、`enabled`、`last_error`、`last_success_at`、`created_at`、`updated_at`）与 `max_subscriptions`（10）；不返回推送地址与密钥，`endpoint_hash` 是推送地址的 SHA-256 |
+| `POST .../web-push/subscriptions` | 浏览器的 `PushSubscription.toJSON()`，同一地址重复提交即更新。超级管理员返回 `403` |
+| `DELETE .../web-push/subscriptions/:id` | 移除一个浏览器 |
+| `POST .../web-push/test` | `{"id":1}` 测试指定浏览器，省略时测试全部启用的；返回 `sent` 与 `results`。15 秒一次，与通道测试共用（`429`） |
+
+推送服务返回 `404`/`410` 的订阅被停用，90 天后删除。未送达的推送保留 24 小时。低优先级消息总是静默显示，其余非紧急消息在北京时间 23:00–08:00 静默显示。
 
 ## 注册与账号绑定
 
@@ -388,7 +484,24 @@ CPU 计费使用保留型号名 `CPU_CORE`，按核分钟计价（100% CPU ≈ 1
 
 `GET /api/admin/billing/monthly-report` 需要超级管理员。`month` 为 `YYYY-MM`（默认北京时间当月，不接受未来月份）。响应包含 `month`、`from`、`to`、`totals`、`budget_alert_ratio`，以及每个账号一行：`gpu_hours`（来自每日用量汇总的 GPU 进程小时）、`points_spent`、`monthly_grant`（按当前月度配置计算，仅普通用户）、`spent_ratio`、`points_granted`（本月金额为正、且不是月初重置或结转的积分记录之和）、`current_balance`（通用 + 结转 + 充值，当前值）、`exclusive_balance`、`top_node_type` 与 `node_count`。`format=csv` 导出账单，导出会记入审计。
 
-相关通知事件：`user.points.budget_alert`。普通用户当月已用积分达到月度额度 × `budget_alert_ratio` 时，向其本人的通知通道发送一次，每个账号每月一次。
+相关通知事件：`user.points.budget_alert`。普通用户当月已用积分达到月度额度 × `budget_alert_ratio` 时，写入其个人消息并按通道发送一次，每个账号每月一次。
+
+### 公告
+
+发布与删除（`POST /api/admin/announcements`、`DELETE /api/admin/announcements/:id`）及下列接口需要超级管理员。`GET /api/announcements` 先列置顶公告，再按 `sort_order` 从大到小、发布时间从新到旧排列。
+
+| 路由 | 用途 |
+| --- | --- |
+| `PATCH /api/admin/announcements/:id` | 修改 `title`、`content`、`pinned`、`sort_order`（-1,000,000 到 1,000,000）中给出的字段，返回更新后的 `announcement`，不通知任何人 |
+| `POST /api/admin/announcements/reorder` | `{"announcement_ids":[3,1,2]}`：列出的公告在本组内（置顶或未置顶）互换位置，未列出的不动，全部 `sort_order` 重新编号。以 `announcement_ids` 返回完整顺序；重复 ID 返回 `400`、未知 ID 返回 `404`，均不做修改 |
+
+### 邮件设置
+
+`/api/admin/mail/settings` 与 `/api/admin/mail/test` 需要超级管理员。
+
+- `GET /api/admin/mail/settings`：主服务器（`smtp_host`、`smtp_port`、`smtp_user`、`smtp_password_set`、`from_email`、`from_name`）、`points_warning_email_threshold` 与副服务器（`backup_smtp_enabled`、`backup_smtp_mode`、`backup_smtp_host`、`backup_smtp_port`、`backup_smtp_user`、`backup_smtp_pass_set`、`backup_from_email`、`backup_from_name`）。不返回密码。
+- `POST /api/admin/mail/settings`：字段同上，密码用 `smtp_pass` 与 `backup_smtp_pass` 提交，只在 `update_pass`、`update_backup_pass` 为 `true` 时写入。省略的副 SMTP 字段保持原值；`backup_from_email` 留空时用 `backup_smtp_user`，`backup_from_name` 留空时用 `from_name`。`backup_smtp_mode` 为 `fallback`（默认，先主后副）或 `notifications_first`（仅通知邮件先副后主）。
+- `POST /api/admin/mail/test`：`{"username":"alice","channel":"backup"}` 向该账号的注册邮箱发测试邮件。`channel` 为 `primary`（默认）或 `backup` 时只用这一台，副 SMTP 不必启用；`auto` 与业务邮件走同一路径。返回 `email` 与 `channel`。
 
 ### HA 与备份
 

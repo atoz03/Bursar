@@ -158,6 +158,20 @@ Agent 以 root 身份在用户可控的目录中操作，因此遇到以下情�
 
 新内容先写入 `.ssh` 中的临时文件（权限 `0600`，归该账号所有），再一次性替换 `authorized_keys`。组与其他用户的写权限会被去掉，否则 sshd 会忽略该文件。内容已是最新时不改动文件。
 
+## SSH 登录提醒
+
+Agent 每分钟取回本节点已绑定账号的未读个人消息（`GET /api/agent/ssh-notices`），为每个账号写一份横幅到 `/run/gpuops-ssh-notices`：该目录归 root、其他用户无法列出，每个文件只有对应账号可读，消息中的控制字符会先去掉。登录脚本安装为 `/etc/profile.d/99-gpuops-notices.sh`，并在 `/etc/zsh/zprofile` 中以 `GPU-OPS SSH NOTICES` 标记维护一个区块，只在交互式登录 shell 中显示横幅。
+
+| 变量 | 默认值 | 作用 |
+| --- | --- | --- |
+| `SSH_NOTICES_ENABLED` | `true` | `false` 时删除横幅、登录脚本与 zsh 区块 |
+| `SSH_NOTICES_SYNC_INTERVAL_SECONDS` | `60` | 同步间隔 |
+| `SSH_NOTICES_DIR` | `/run/gpuops-ssh-notices` | 横幅目录 |
+| `SSH_NOTICES_PROFILE_SCRIPT` | `/etc/profile.d/99-gpuops-notices.sh` | 登录脚本 |
+| `SSH_NOTICES_ZSH_PROFILE` | `/etc/zsh/zprofile` | 写入区块的 zsh 登录文件；`off` 表示不改动 zsh |
+
+安装脚本会重写 `/etc/gpu-cluster/node-agent.env`，因此这些变量请用 `sudo systemctl edit gpu-node-agent` 设置：写入 `[Service]` 与例如 `Environment=SSH_NOTICES_ENABLED=false`，再重启服务。
+
 ## 时间同步
 
 计费窗口与补报去重都依赖节点时钟。`scripts/configure_time_sync_local.sh` 沿用节点上已在运行的守护进程（chrony、systemd-timesyncd 或 ntpd），把时间源设为 `TIME_SYNC_SERVER`，全程只平滑校正（slew），从不跳变：

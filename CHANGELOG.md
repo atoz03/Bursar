@@ -17,6 +17,14 @@ Notable changes are recorded here. Releases follow [Semantic Versioning](https:/
 - **Free GPU alerts** — **My Nodes** → **Free GPU Alerts** watches a bound node or a GPU model for a number of free GPUs and sends one `user.gpu.available` notification once two consecutive reports meet it (`/api/user/gpu-watches`, migration `0098`).
 - **SSH public keys** — **Node accounts** → **SSH Public Keys** keeps up to ten public keys per user and syncs them to the bound node accounts through a durable `sync_ssh_keys` action (`/api/user/ssh-keys`, migration `0098`). The agent rewrites only a marked block of `authorized_keys`, and refuses symbolic links, hard links, and files that belong to someone else.
 - **Capacity trend** — Process audit → **Capacity Trend** shows GPU utilisation, GPU-hours used, capacity, active users, and points by day, GPU model, and node, with CSV export (`GET /api/admin/usage/capacity-trend`). The controller aggregates GPU-hours per node and day in the background (migration `0099`).
+- **Notification inbox** — every notification to a user (announcements excepted) is kept in a personal inbox with an unread badge, a banner for critical messages, and read messages kept for 90 days, whether or not the user has channels (migration `0101`).
+- **Email fallback** — a message that no channel or browser can deliver is emailed when its priority reaches the user's setting, merged per user (up to 20 in one mail, at most 10 mails a day).
+- **Notification email** — users bind an address of their own with a 6-digit code, and the binding page and mails ask them to allow-list the sender (migration `0102`).
+- **Backup SMTP server** — takes over when the primary cannot send, with an optional **Notifications first** mode and a test mail for each server.
+- **More notification channels** — WeCom, Feishu, DingTalk, PushPlus, ServerChan, and ntfy join Telegram, Bark, and webhooks.
+- **Browser notifications** — Web Push (VAPID, RFC 8291), turned on per browser.
+- **SSH login notices** — nodes list unread messages in a colored, closed-border banner at SSH login (`GET /api/agent/ssh-notices`); set `public_base_url` to add a link to the console.
+- **Announcement management** — pin, reorder, and edit announcements (`PATCH /api/admin/announcements/:id`, `POST /api/admin/announcements/reorder`, migration `0103`).
 
 ### Changed
 
@@ -27,16 +35,30 @@ Notable changes are recorded here. Releases follow [Semantic Versioning](https:/
 - The notification worker backs off from 5 to 30 seconds between polls while idle, and wakes up as soon as a notification is queued, including low-balance notifications.
 - The Web UI bundles only the Element Plus components it uses, and loads MathJax only on pages that render Markdown.
 - The node agent collects with less overhead: one `ps` call for login sessions instead of three, one `lastlog` read for all accounts instead of one per account, and `/proc/stat` no longer reread for every process.
+- Personal notices no longer need a channel: budget alerts and other reminders reach the inbox, and free GPU alerts count browsers with notifications on.
+- Users whose real name has no Chinese characters get the common notifications, fallback email, and SSH login notices in English.
+- Low-balance email goes to the user's notification email when one is bound.
+- The notification, mail, and announcement pages are redesigned.
 
 ### Fixed
 
 - Plain primary buttons no longer show blue text on a blue background.
 - `high_cpu_load` security events name only the users that actually carry the load and store their top processes, instead of the ten busiest users on the node; GPU ECC and over-temperature alerts name only the processes on the affected GPU.
+- Processes terminated for overdraft are now recorded and notify their owner.
+- Outgoing mail carries `Date` and `Message-ID` headers and encodes Chinese subjects and sender names (RFC 5322, RFC 2047), and an unresponsive SMTP server times out instead of blocking the sender.
+- Saving first-run Setup with mail enabled no longer resets the low-balance warning threshold to `0`, which turned the alert off.
+- The default group of Bark channels is `Bursar`.
+
+### Security
+
+- Notification and browser-push requests only reach public addresses: every IP is checked again when connecting, so a DNS change after validation cannot point them inward, redirects are checked, and environment proxies are not used. `GPUOPS_ALLOW_PRIVATE_WEBHOOK_URL=1` lifts this for super administrators' own channels only.
 
 ### Upgrade notes
 
 - Migrations `0096`–`0100` run automatically at startup. If `usage_records` holds millions of rows, build `idx_usage_username_timestamp` with `CREATE INDEX CONCURRENTLY` first, so that `0100` has nothing left to build; see [Operations](docs/operations.md#upgrades).
 - SSH key sync needs this version of the node agent. Syncing to a node with an older agent fails, and the user's page says so; sync again after upgrading it.
+- Migrations `0101`–`0103` also run at startup. SSH login notices appear once node agents are upgraded.
+- Before relying on channels or browser push, check that their domains resolve to public addresses on the controller (a proxy's fake IPs in `198.18.0.0/15` are refused), and set a real `web_push_vapid_subject`; see the [administrator guide](docs/admin-guide.md#notifications).
 
 ## [0.1.1] - 2026-12-14
 

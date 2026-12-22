@@ -28,7 +28,7 @@
 
 未设置或为空的变量会被忽略，因此空的环境变量不会清空 YAML 中的值。两个布尔变量接受 `true`/`false`、`1`/`0`、`yes`/`no` 或 `on`/`off`，其它取值会导致启动失败。表格之外的配置项只能来自 YAML。
 
-另有两个环境变量影响进程行为：`CONTROLLER_CONFIG` 选择配置文件，`GIN_MODE` 覆盖 HTTP 框架模式（默认 `release`）。
+另有几个环境变量影响进程行为：`CONTROLLER_CONFIG` 选择配置文件，`GIN_MODE` 覆盖 HTTP 框架模式（默认 `release`），`GPUOPS_ALLOW_PRIVATE_WEBHOOK_URL=1` 允许超级管理员的通知通道访问内网地址（见[消息通知](#消息通知)）。
 
 ## 必填启动配置
 
@@ -131,9 +131,19 @@ PostgreSQL 中配置的价格优先于 YAML 兜底值。请在 dry-run 模式下
 
 ## SMTP 默认值
 
-`smtp_host`、`smtp_port`、`smtp_user`、`smtp_pass`、`from_email` 和 `from_name` 用于初始化邮件行为。管理员可以在 Setup 或邮件设置页面中修改。作为运行时设置存储的 SMTP 密码依靠数据库访问控制与备份保护，应用层不做额外加密。
+`smtp_host`、`smtp_port`、`smtp_user`、`smtp_pass`、`from_email` 和 `from_name` 用于初始化邮件行为。管理员可以在 Setup 或邮件设置页面中修改；副 SMTP 只在邮件设置页面配置。作为运行时设置存储的 SMTP 密码依靠数据库访问控制与备份保护，应用层不做额外加密。
 
 把全部 SMTP 身份字段留空即可禁用邮件功能，此时密码找回与邮箱验证无法通过邮件完成。
+
+## 消息通知
+
+| 设置 | 位置 | 含义 |
+| --- | --- | --- |
+| `public_base_url` | YAML | 控制台的对外地址，例如 `https://gpu.example.com`，用于 SSH 登录提醒中的链接；默认为空。主备控制器各自配置 |
+| `GPUOPS_ALLOW_PRIVATE_WEBHOOK_URL` | 环境变量 | `1` 允许超级管理员的 Webhook、Bark、ntfy 与 Telegram 通道访问内网地址；其余仍只能访问公网 |
+| `web_push_vapid_subject` | `app_settings` 表 | 提供给浏览器推送服务的联系方式；未设置时为 `mailto:admin@example.com` |
+
+投递方式、地址限制与浏览器推送见[管理员指南](admin-guide.md#消息通知)。
 
 ## 文件与目录
 

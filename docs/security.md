@@ -49,6 +49,10 @@ When `internal_listen_addr` is empty, the internal routes are mounted on the Web
 
 The Web listener does not terminate TLS. Put it behind a reverse proxy that does, and set `cookie_secure: true` once HTTPS is in place.
 
+## Outbound notification requests
+
+Notification channels and browser push send requests from the controller to addresses that users supply, so they may only reach public IPs. The address is checked when it is saved; the name is resolved and every IP checked again when connecting, so DNS rebinding cannot point it inward, redirects are checked the same way, and environment proxies are not used. `GPUOPS_ALLOW_PRIVATE_WEBHOOK_URL=1` lifts the restriction only for super administrators' webhook, Bark, ntfy, and Telegram channels. See [Notifications](admin-guide.md#notifications) for the rules.
+
 ## Endpoint exposure summary
 
 | Route | Credential |
@@ -86,7 +90,8 @@ These are accepted behaviors, not defects. Decide whether each is acceptable for
 - **Single-port mode exposes internal routes on the public listener.** They still require an agent token, but the attack surface is larger. Use `internal_listen_addr` in production.
 - **Node agents run as root.** Enforcement requires cgroup, systemd, and process control. A compromised controller can direct a node agent to terminate processes, change limits, and add SSH keys to user accounts.
 - **Synced SSH keys outlive the account binding.** Unbinding a node account or deleting a platform user does not remove public keys already written to a node. To refuse further logins right away, add the account to the SSH deny list, which every node with the SSH guard installed enforces even while the guard is switched off.
-- **SMTP credentials are stored in PostgreSQL** as runtime settings. Protect database backups accordingly.
+- **SMTP credentials, channel secrets, and the Web Push private key are stored in PostgreSQL** as runtime settings. Protect database backups accordingly.
+- **SSH login notices print message text in the terminal**, including text written by other users. The agent strips control characters, and only the account owner can read the banner file.
 - **No rate limiting on login.** Registration has abuse controls (domain allow-lists, disposable-domain blocking, optional Turnstile); password login does not. Put a rate limiter in the reverse proxy.
 
 ## Operator hardening baseline

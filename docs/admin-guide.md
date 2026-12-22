@@ -74,6 +74,7 @@ The console follows the browser: phones and narrow windows get a mobile layout w
 | User guidelines | `/admin/guideline` |
 | Administrator notebook | `/admin/notebook` |
 | Mail settings | `/admin/mail` |
+| Notifications | `/admin/notifications` |
 | First-run Setup | `/admin/setup` |
 
 ## Node management
@@ -141,9 +142,9 @@ The monthly reset sets general points to the month's grant, caps carryover at th
 
 Every points operation is recorded with timestamp, operation, target, delta, and points type.
 
-**Monthly billing** (Points management → **Monthly Bill**, super administrators) lists, for a calendar month in Beijing time, each account's GPU process hours, points used, monthly grant and the share of it used, extra points granted, current balance, node-exclusive balance, and most-used node type, and exports them as CSV. Usage comes from the daily usage summaries, which are kept forever; extra points are the month's positive points records other than the monthly reset and carryover; the monthly grant follows the current configuration. When a regular user's points used reach `budget_alert_ratio` (default 0.8) of the monthly grant, the user's own channels subscribed to `user.points.budget_alert` get one reminder that month.
+**Monthly billing** (Points management → **Monthly Bill**, super administrators) lists, for a calendar month in Beijing time, each account's GPU process hours, points used, monthly grant and the share of it used, extra points granted, current balance, node-exclusive balance, and most-used node type, and exports them as CSV. Usage comes from the daily usage summaries, which are kept forever; extra points are the month's positive points records other than the monthly reset and carryover; the monthly grant follows the current configuration. When a regular user's points used reach `budget_alert_ratio` (default 0.8) of the monthly grant, the user gets one `user.points.budget_alert` reminder that month in their inbox and on their channels; no channel is required.
 
-**Low-balance email.** Mail settings holds a points warning threshold; until one is saved, the controller's `warning_threshold` applies, and `0` disables the alert. When a user's available points (general plus carryover plus top-up, excluding node-exclusive points) cross from above the threshold to at or below it — through billing or a manual adjustment — one email is queued and delivered by the scheduler with retries. The alert re-arms once the balance rises above the threshold again. An alert for a user with no email address or no platform account is marked skipped instead of retried, and so is one that still fails after 12 attempts. A controller configured as an HA standby does not send these emails.
+**Low-balance email.** Mail settings holds a points warning threshold; until one is saved, the controller's `warning_threshold` applies, and `0` disables the alert. When a user's available points (general plus carryover plus top-up, excluding node-exclusive points) cross from above the threshold to at or below it — through billing or a manual adjustment — one email is queued and delivered by the scheduler with retries, to the user's [notification email](#notifications) if one is bound and to their registration email otherwise. The alert re-arms once the balance rises above the threshold again. An alert for a user with no email address or no platform account is marked skipped instead of retried, and so is one that still fails after 12 attempts. A controller configured as an HA standby does not send these emails.
 
 ## Accounts and access
 
@@ -166,6 +167,55 @@ While provisioning, a recommendation panel ranks online nodes by current SSH and
 **SSH lists.** Allow, deny, and exemption lists in one place, with a reason and source recorded per entry. When adding an entry, the account suggestions come from the selected node's own OS accounts.
 
 **SSH guard dry run** (SSH lists → **Dry Run**, super administrators, read-only) shows what enforcing the SSH guard would do on every node: the accounts that would be disconnected now, and the accounts active in the last N days that would be refused at their next login, each with the reason — not in the allow list, in the deny list, or not an exclusive user of an exclusive node. The node table adds the allow, deny, and exempt list sizes, the agent `401`s of the past hour, and the node's last successful policy download, both kept in controller memory and reset on restart, so you can tell whether a node actually receives its policy. Check it before turning the guard on or changing the lists.
+
+## Announcements
+
+Announcements (`/admin/announcements`, super administrators) are listed on users' notice page and in the notice drawer, pinned ones first.
+
+- **Pin** keeps an announcement above the others; unpinning returns it to where it was.
+- **Move up / down** reorders announcements within the pinned or the unpinned group. Within a group, a higher sort value comes first, then the newer announcement; moving renumbers the sort values.
+- **Edit** changes the title, text, pin, and sort value; the attachment stays. Editing, pinning, and reordering notify nobody — only publishing sends `user.announcement.published`.
+
+## Mail
+
+Mail settings holds the primary SMTP server and an optional backup server. A server on port 465 is contacted over implicit TLS; other ports upgrade with STARTTLS when the server offers it.
+
+- With the backup enabled, a mail the primary cannot send — incomplete settings, a failed connection, or a refused message — goes through the backup. **Notifications first** reverses the order for notification mail only: email fallback, and the verification codes, test mails, and balance alerts sent to a user's notification email.
+- The switch happens after at most 15 seconds when a server cannot be reached and 60 seconds when it stops answering. The controller log records why, never the password.
+- **Send test** uses only the server you choose and never switches, so a backup can be tested before it is enabled.
+- The binding page and the verification and test mails ask users to add the sender address to their allow-list: the address of the server that notification mail tries first. If you change it, users need to allow the new one, and mail sent after a failover comes from the other server's address.
+
+## Notifications
+
+The notifications page (`/admin/notifications`) configures global channels for administrator events and each administrator's or power user's personal channels. Channel types are WeCom, Feishu, and DingTalk group robots, PushPlus, ServerChan, Telegram, Bark, ntfy, and generic webhooks. Every robot message carries `Bursar` in its footer, so a robot restricted by keyword can use that.
+
+**Inbox and email fallback.** Every notification to a user (`user.*` events, except announcements) is written to the user's inbox, with or without channels. When no real-time channel — an enabled personal channel or a browser with notifications on — can deliver it, or every real-time delivery fails, it is emailed if its priority reaches the user's setting. After a user binds a notification email for the first time the default is **normal** and above, which covers every personal reminder; without one, mail goes to the registration email and only **high** and above is sent. Users can change or disable this. Messages for one account are merged into one email (up to 20), at most 10 emails per 24 hours, and a message read before it is sent is skipped. Users whose real name is in Latin letters without Chinese characters get the common notifications, fallback email, and SSH login notices in English.
+
+**Notification email.** Users bind their own address, of any domain, by entering the 6-digit code sent to it. The registration email does not change and is still used for password reset and account delivery.
+
+**Outbound addresses.** Channel and browser-push requests leave the controller, so they may only reach public addresses: private, loopback, link-local, Tailscale (`100.64.0.0/10`), and reserved ranges are refused, as are `localhost`, `*.local`, `*.internal`, and `*.ts.net`. Robot webhooks must use the platform's own domain over HTTPS (`qyapi.weixin.qq.com`, `open.feishu.cn` or `open.larksuite.com`, `oapi.dingtalk.com`). Every connection resolves the name again, checks each IP, and connects only to a checked IP, without using `HTTPS_PROXY`.
+
+- If the controller's DNS returns a proxy's fake IP (`198.18.0.0/15`), all of these requests are refused. Check before deploying that the channel and push domains resolve to public addresses on the controller.
+- To let super administrators reach an internal service, set `GPUOPS_ALLOW_PRIVATE_WEBHOOK_URL=1` on the controller. It applies only to super administrators' webhook, Bark, ntfy, and Telegram channels.
+
+### Browser notifications
+
+Users turn on Web Push per browser; browsers require the console to be served over HTTPS. The controller sends to the browser vendor's push service — `fcm.googleapis.com` (Chrome), `*.notify.windows.com` (Edge), `updates.push.services.mozilla.com` (Firefox), `web.push.apple.com` (Safari). A browser whose service the controller cannot reach gets nothing, and email fallback applies. The VAPID keys are generated on first use and stored in the database; replacing them invalidates every subscription.
+
+Push services receive a contact address, `mailto:admin@example.com` by default. Set a real one before use:
+
+```sql
+INSERT INTO app_settings(key, value, updated_at) VALUES ('web_push_vapid_subject', 'mailto:ops@your-domain.example', NOW())
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();
+```
+
+### SSH login notices
+
+At SSH login, a node shows the user's unread inbox messages in a colored banner, most urgent first, five at most. The node agent refreshes it every 60 seconds, so it disappears within about a minute of the messages being marked read. Login only reads a local file and never waits for the controller; an agent that cannot reach the controller for an hour removes the banners. Only the account owner can read its banner. Super administrators have no inbox and see none.
+
+- Set [`public_base_url`](configuration.md#notifications) on the controller (on each controller of an HA pair) to add a link to the console.
+- The agent installs `/etc/profile.d/99-gpuops-notices.sh` and, because zsh does not read that directory, a managed block at the end of `/etc/zsh/zprofile`. fish and csh are not supported. `scp`, `rsync`, and `ssh node command` show nothing.
+- To turn it off or tune it on a node, see [Node agent](node-agent.md#ssh-login-notices).
 
 ## Security events
 

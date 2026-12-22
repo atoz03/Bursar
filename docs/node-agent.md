@@ -158,6 +158,20 @@ The agent runs as root in a directory the user controls, so it refuses to write,
 
 New content goes to a temporary file in `.ssh`, mode `0600` and owned by the account, which then replaces `authorized_keys` in one step. Write permission for group and others is removed, since sshd ignores the file otherwise. A file that is already up to date is not touched.
 
+## SSH login notices
+
+Every minute the agent downloads the unread inbox messages of the accounts bound on the node (`GET /api/agent/ssh-notices`) and writes one banner per account to `/run/gpuops-ssh-notices`, a root-owned directory other users cannot list; each file is readable only by its account. Control characters are stripped from message text first. A login script, installed as `/etc/profile.d/99-gpuops-notices.sh` and as a managed block in `/etc/zsh/zprofile` between `GPU-OPS SSH NOTICES` markers, prints the banner in interactive login shells only.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `SSH_NOTICES_ENABLED` | `true` | `false` removes the banners, the login script, and the zsh block |
+| `SSH_NOTICES_SYNC_INTERVAL_SECONDS` | `60` | Refresh interval |
+| `SSH_NOTICES_DIR` | `/run/gpuops-ssh-notices` | Banner directory |
+| `SSH_NOTICES_PROFILE_SCRIPT` | `/etc/profile.d/99-gpuops-notices.sh` | Login script |
+| `SSH_NOTICES_ZSH_PROFILE` | `/etc/zsh/zprofile` | zsh login file that gets the block; `off` leaves zsh alone |
+
+The installer rewrites `/etc/gpu-cluster/node-agent.env`, so set these with `sudo systemctl edit gpu-node-agent` — add `[Service]` and, for example, `Environment=SSH_NOTICES_ENABLED=false` — and restart the service.
+
 ## Time sync
 
 Billing windows and replay deduplication depend on node clocks. `scripts/configure_time_sync_local.sh` keeps whatever daemon the node already runs (chrony, systemd-timesyncd, or ntpd), points it at `TIME_SYNC_SERVER`, and only slews the clock, never steps it:
