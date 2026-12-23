@@ -1282,6 +1282,10 @@ type pointsRequestCreditPlan struct {
 }
 
 func pointsRequestCreditReason(r PointsRequest) string {
+	if r.ReviewedBy == holidayAutoReviewer {
+		// 积分记录对用户可见：只写临时假期积分与活动名。
+		return fmt.Sprintf("%s（积分申请 #%d）", holidayTempPointsLabel(r.ReviewNote), r.RequestID)
+	}
 	reason := fmt.Sprintf("积分申请 #%d 通过", r.RequestID)
 	if note := strings.TrimSpace(r.ReviewNote); note != "" {
 		reason += "：" + note
@@ -1298,6 +1302,9 @@ func pointsRequestCreditPlanFor(r PointsRequest) (pointsRequestCreditPlan, error
 	case pointsRequestTypeGeneral:
 		plan.Scope = pointsRequestTypeGeneral
 		plan.Method = "points_adjust_plus"
+		if r.ReviewedBy == holidayAutoReviewer {
+			plan.Method = holidayTempPointsMethod
+		}
 	case pointsRequestTypeNodeExclusive:
 		plan.Scope = pointsRequestTypeNodeExclusive
 		plan.NodeID = strings.TrimSpace(r.NodeID)
@@ -2064,6 +2071,9 @@ func (s *Server) handleUserPointsRequestsList(c *gin.Context) {
 	if items == nil {
 		items = []PointsRequest{}
 	}
+	for i := range items {
+		items[i] = maskHolidayPointsRequest(items[i])
+	}
 	c.JSON(http.StatusOK, gin.H{"items": items})
 }
 
@@ -2093,9 +2103,15 @@ func (s *Server) handleUserPointsRequestCreate(c *gin.Context) {
 			return
 		}
 	}
-	created, err := b.CreatePointsRequest(c.Request.Context(), in, s.userWorkspaceNow(), checkPointsRequestPending)
+	now := s.userWorkspaceNow()
+	created, err := b.CreatePointsRequest(c.Request.Context(), in, now, checkPointsRequestPending)
 	if err != nil {
 		writeWorkspaceError(c, err, "")
+		return
+	}
+	// 节假日活动开启自动审批时直接通过，不通知管理员（活动结束后有总结），返回内容按普通审批通过处理。
+	if approved, ok := s.autoApproveHolidayPointsRequest(c.Request.Context(), b, created, now); ok {
+		c.JSON(http.StatusOK, gin.H{"ok": true, "item": maskHolidayPointsRequest(approved)})
 		return
 	}
 	pointsTypeLabel := "通用积分"
@@ -2156,6 +2172,12 @@ func (s *Server) handleAdminPointsRequestsList(c *gin.Context) {
 	}
 	if items == nil {
 		items = []PointsRequestReviewItem{}
+	}
+	if getAuthRole(c) == "power_user" {
+		// 高级用户自己也会申请积分，节假日自动审批同样不对他们公开。
+		for i := range items {
+			items[i].PointsRequest = maskHolidayPointsRequest(items[i].PointsRequest)
+		}
 	}
 	c.JSON(http.StatusOK, gin.H{"items": items})
 }

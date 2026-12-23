@@ -30,6 +30,13 @@
 
       <el-alert v-if="error" :title="error" type="error" show-icon class="mb" />
 
+      <div v-if="annualReviewState.enabled" class="annual-review-banner mb">
+        <el-icon :size="18"><Present /></el-icon>
+        <strong>{{ `${annualReviewState.year} 年度回顾` }}</strong>
+        <span>看看这一年的算力足迹与专属身份卡片</span>
+        <el-button size="small" type="primary" plain @click="openAnnualReview">查看年度回顾</el-button>
+      </div>
+
       <div v-if="showTwoFactorPrompt" class="twofa-banner mb">
         <div class="twofa-banner-main">
           <span class="twofa-banner-text">建议开启双重验证（2FA），提升账号安全性。</span>
@@ -395,7 +402,10 @@ import { useClientPager } from "../../lib/pager";
 import { ApiClient, type BalanceResp, type PointsOperationRecord, type PointsRequest } from "../../lib/api";
 import { settingsState } from "../../lib/settingsStore";
 import { useRouter } from "vue-router";
+import { Present } from "@element-plus/icons-vue";
 import { authState } from "../../lib/authStore";
+import { refreshHoliday } from "../../lib/holiday";
+import { annualReviewState, refreshAnnualReviewStatus } from "../../lib/annualReview";
 import { formatServerDate, formatServerDateTime, getServerTodayDateText } from "../../lib/time";
 import { deviceState } from "../../lib/device";
 
@@ -539,7 +549,7 @@ async function submitPointsRequest() {
   pointsReqSubmitting.value = true;
   try {
     const client = new ApiClient(settingsState.baseUrl, { csrfToken: authState.csrfToken });
-    await client.userCreatePointsRequest({
+    const { item } = await client.userCreatePointsRequest({
       points_type: pointsReqForm.pointsType,
       node_id: pointsReqForm.pointsType === "node_exclusive" ? pointsReqForm.nodeId : "",
       requested_amount: Number(pointsReqForm.requestedAmount || 0),
@@ -547,7 +557,7 @@ async function submitPointsRequest() {
       reason: pointsReqForm.reason.trim(),
     });
     pointsReqDialogVisible.value = false;
-    ElMessage.success("积分申请已提交，等待管理员审核");
+    ElMessage.success(item.status === "approved" ? "积分申请已通过，临时假期积分已入账" : "积分申请已提交，等待管理员审核");
     await query();
   } catch (e: any) {
     ElMessage.error(e?.message ?? String(e));
@@ -569,6 +579,7 @@ function pointsMethodLabel(method: string): string {
   if (m === "monthly_reset") return "月初通用积分重置";
   if (m === "monthly_carryover_reset") return "月初结转积分重置";
   if (m === "points_adjust_plus") return "管理员单用户加分";
+  if (m === "points_holiday_temp") return "临时假期积分";
   if (m === "points_adjust_carry_plus") return "管理员单用户结转加分";
   if (m === "points_adjust_node_plus") return "管理员单用户节点专属加分";
   if (m === "points_adjust_topup_plus") return "管理员充值（不过期）";
@@ -682,6 +693,12 @@ const totalUsedPointsLabel = computed(() => {
 async function query() {
   loading.value = true;
   error.value = "";
+  refreshHoliday().catch(() => {
+    // The layout keeps polling it.
+  });
+  refreshAnnualReviewStatus().catch(() => {
+    // The layout keeps polling it.
+  });
   try {
     const client = new ApiClient(settingsState.baseUrl);
     const seenID = loadSeenRechargeID();
@@ -711,6 +728,10 @@ function goProfile() {
   router.push("/user/profile");
 }
 
+function openAnnualReview() {
+  router.push("/user/annual-review");
+}
+
 query();
 </script>
 
@@ -724,6 +745,21 @@ query();
 .empty-tip { color: #64748b; font-size: 13px; }
 .delta-plus { color: #15803d; font-weight: 700; }
 .delta-minus { color: #b91c1c; font-weight: 700; }
+.annual-review-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 10px 14px;
+  border: 1px solid #bfdbfe;
+  border-radius: 10px;
+  background: linear-gradient(90deg, #eff6ff, #fefce8);
+  color: #1e3a8a;
+  font-size: 13.5px;
+}
+.annual-review-banner .el-button {
+  margin-left: auto;
+}
 .twofa-banner {
   display: flex;
   align-items: center;

@@ -573,11 +573,12 @@
           </el-table-column>
           <el-table-column prop="category" label="用途" width="120" />
           <el-table-column prop="reason" label="申请理由" min-width="200" />
-          <el-table-column label="状态" width="90">
+          <el-table-column label="状态" width="130">
             <template #default="{ row }">
               <el-tag size="small" :type="row.status === 'approved' ? 'success' : row.status === 'rejected' ? 'danger' : 'warning'">
                 {{ row.status === "approved" ? "已通过" : row.status === "rejected" ? "已驳回" : "待审核" }}
               </el-tag>
+              <div v-if="row.reviewed_by === 'system:holiday'" style="margin-top: 4px"><el-tag size="small" type="warning">节假日自动审批</el-tag></div>
             </template>
           </el-table-column>
           <el-table-column label="审批备注" min-width="150">

@@ -37,6 +37,13 @@ const (
 
 	sshNoticeANSISuffix  = ".ansi"
 	sshNoticePlainSuffix = ".plain"
+
+	// 集群横幅的三个文件与旧静态横幅的接管文件名。
+	sshBannerANSISuffix           = "_banner.ansi"
+	sshBannerPlainSuffix          = "_banner.plain"
+	sshBannerSkipSuffix           = "_banner.skip"
+	sshBannerReservedUsername     = "_banner"
+	sshBannerLegacyDisabledSuffix = ".disabled-by-gpuops"
 )
 
 // errSSHNoticesUnsupported 表示控制器还没有这个接口。
@@ -55,6 +62,8 @@ type sshNoticeConfig struct {
 	dir           string
 	profileScript string
 	zshProfile    string // 为空时不处理 zsh
+	// legacyBanner 是旧的静态横幅路径；为空时不接管旧横幅，只有通过 SSH_NOTICES_LEGACY_BANNER 显式设置才启用。
+	legacyBanner string
 }
 
 func sshNoticeConfigFromEnv(getenv func(string) string) sshNoticeConfig {
@@ -78,6 +87,9 @@ func sshNoticeConfigFromEnv(getenv func(string) string) sshNoticeConfig {
 	if v := strings.TrimSpace(getenv("SSH_NOTICES_PROFILE_SCRIPT")); v != "" {
 		cfg.profileScript = filepath.Clean(v)
 	}
+	if v := strings.TrimSpace(getenv("SSH_NOTICES_LEGACY_BANNER")); v != "" {
+		cfg.legacyBanner = filepath.Clean(v)
+	}
 	switch v := strings.TrimSpace(getenv("SSH_NOTICES_ZSH_PROFILE")); strings.ToLower(v) {
 	case "":
 	case "off", "none", "false", "0":
@@ -92,6 +104,9 @@ func (c sshNoticeConfig) validate() error {
 	paths := [][2]string{{"SSH_NOTICES_DIR", c.dir}, {"SSH_NOTICES_PROFILE_SCRIPT", c.profileScript}}
 	if c.zshProfile != "" {
 		paths = append(paths, [2]string{"SSH_NOTICES_ZSH_PROFILE", c.zshProfile})
+	}
+	if c.legacyBanner != "" {
+		paths = append(paths, [2]string{"SSH_NOTICES_LEGACY_BANNER", c.legacyBanner})
 	}
 	for _, p := range paths {
 		if !sshNoticePathPattern.MatchString(p[1]) {
@@ -255,25 +270,54 @@ func (s *sshNoticeSyncer) fetch(ctx context.Context) (*SSHNoticesResponse, error
 	return &out, nil
 }
 
-// apply 让横幅目录与 resp 一致：为有未读消息的账号写文件，删除其余的横幅。
+// apply 让横幅目录与 resp 一致：为有未读消息的账号写文件，写集群横幅，删除其余的横幅。
 func (s *sshNoticeSyncer) apply(resp *SSHNoticesResponse) error {
-	dir, err := openSSHNoticeDir(s.cfg.dir, len(resp.Users) > 0)
-	if err != nil || dir == nil {
+	bannerEnabled := resp.Banner != nil && resp.Banner.Enabled
+	dir, err := openSSHNoticeDir(s.cfg.dir, len(resp.Users) > 0 || bannerEnabled)
+	if err != nil {
 		return err
+	}
+	if dir == nil {
+		// 横幅目录还没建或已被清掉时也要恢复旧静态横幅。
+		if !bannerEnabled {
+			return s.restoreLegacyBanner()
+		}
+		return nil
 	}
 	defer func() { _ = dir.Close() }()
 
 	var errs []error
-	keep := make(map[string]bool, 2*len(resp.Users))
+	keep := make(map[string]bool, 3+2*len(resp.Users))
+	bannerOK := true
+	if bannerEnabled {
+		ansi, plain := renderSSHBanner(*resp.Banner, resp.PublicBaseURL)
+		skip := sshBannerSkipFile(resp.Banner.SkipUsers)
+		for _, file := range []struct {
+			name    string
+			content []byte
+		}{{sshBannerANSISuffix, ansi}, {sshBannerPlainSuffix, plain}, {sshBannerSkipSuffix, skip}} {
+			if _, err := ensureFileAt(dir, file.name, os.Geteuid(), os.Getegid(), 0o644, file.content); err != nil {
+				errs = append(errs, err)
+				bannerOK = false
+				continue
+			}
+			keep[file.name] = true
+		}
+	}
 	for _, u := range resp.Users {
-		if u.UnreadCount <= 0 || !sshNoticeUsernamePattern.MatchString(u.LocalUsername) {
+		if u.UnreadCount <= 0 || u.LocalUsername == sshBannerReservedUsername || !sshNoticeUsernamePattern.MatchString(u.LocalUsername) {
 			continue
 		}
 		uid, gid, ok := s.lookup(u.LocalUsername)
 		if !ok {
 			continue
 		}
-		ansi, plain := renderSSHNotices(u, resp.PublicBaseURL)
+		var ansi, plain []byte
+		if bannerEnabled && !isSkippedByBanner(u.LocalUsername, resp.Banner.SkipUsers) {
+			ansi, plain = renderSSHCombinedBannerAndNotices(*resp.Banner, u, resp.PublicBaseURL)
+		} else {
+			ansi, plain = renderSSHNotices(u, resp.PublicBaseURL)
+		}
 		for _, file := range []struct {
 			name    string
 			content []byte
@@ -289,7 +333,48 @@ func (s *sshNoticeSyncer) apply(resp *SSHNoticesResponse) error {
 	if err := removeSSHNoticeFiles(dir, keep); err != nil {
 		errs = append(errs, err)
 	}
+	// 旧静态横幅接管：横幅启用时改名为 .disabled-by-gpuops；停用、旧控制器或退出时恢复。
+	if bannerEnabled && bannerOK {
+		if err := s.disableLegacyBanner(); err != nil {
+			errs = append(errs, err)
+		}
+	} else if !bannerEnabled {
+		if err := s.restoreLegacyBanner(); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	return errors.Join(errs...)
+}
+
+// isSkippedByBanner 判断账号是否在集群横幅的跳过名单里；名单项按写入 _banner.skip 的规则去掉首尾空白。
+func isSkippedByBanner(username string, skipUsers []string) bool {
+	for _, raw := range skipUsers {
+		if name := strings.TrimSpace(raw); name != "" && name == username {
+			return true
+		}
+	}
+	return false
+}
+
+// sshBannerSkipFile 生成 _banner.skip 的内容：每行一个合法账号名，去重。
+func sshBannerSkipFile(users []string) []byte {
+	seen := make(map[string]struct{}, len(users))
+	lines := make([]string, 0, len(users))
+	for _, raw := range users {
+		name := strings.TrimSpace(raw)
+		if name == "" || name == sshBannerReservedUsername || !sshNoticeUsernamePattern.MatchString(name) {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		lines = append(lines, name)
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	return []byte(strings.Join(lines, "\n") + "\n")
 }
 
 // openSSHNoticeDir 打开横幅目录。不存在时：create 为 true 则以 sshNoticeDirMode 创建，否则返回 nil。
@@ -372,9 +457,107 @@ func isSSHNoticeFile(name string) bool {
 	if strings.HasPrefix(name, ".") {
 		return strings.Contains(name, managedTempInfix)
 	}
+	if name == sshBannerANSISuffix || name == sshBannerPlainSuffix || name == sshBannerSkipSuffix {
+		return true
+	}
 	username, ok := strings.CutSuffix(name, sshNoticeANSISuffix)
 	if !ok {
 		username, ok = strings.CutSuffix(name, sshNoticePlainSuffix)
 	}
 	return ok && sshNoticeUsernamePattern.MatchString(username)
+}
+
+// legacyBannerPath 返回旧静态横幅的路径；未显式配置时为空，表示不接管旧横幅。
+func (s *sshNoticeSyncer) legacyBannerPath() string {
+	return s.cfg.legacyBanner
+}
+
+// openLegacyRegular 打开旧横幅目录中的普通文件，不跟随符号链接；不存在、是链接或不是普通文件时返回 nil。
+func openLegacyRegular(dir *os.File, name string) (*os.File, error) {
+	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	switch {
+	case errors.Is(err, unix.ENOENT):
+		return nil, nil
+	case isSymlinkOpenError(err):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("打开 %s 失败：%w", name, err)
+	}
+	f := os.NewFile(uintptr(fd), name)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("读取 %s 信息失败：%w", name, err)
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		_ = f.Close()
+		return nil, nil
+	}
+	return f, nil
+}
+
+// disableLegacyBanner 把旧静态横幅改名为 .disabled-by-gpuops，避免与动态横幅重复显示。
+func (s *sshNoticeSyncer) disableLegacyBanner() error {
+	if s.legacyBannerPath() == "" {
+		return nil
+	}
+	dir, err := openParentDir(s.legacyBannerPath())
+	if errors.Is(err, unix.ENOENT) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+
+	active := filepath.Base(s.legacyBannerPath())
+	f, err := openLegacyRegular(dir, active)
+	if err != nil || f == nil {
+		return err
+	}
+	_ = f.Close()
+	disabled := active + sshBannerLegacyDisabledSuffix
+	if err := unix.Renameat(int(dir.Fd()), active, int(dir.Fd()), disabled); err != nil && !errors.Is(err, unix.ENOENT) {
+		return fmt.Errorf("停用旧静态横幅失败：%w", err)
+	}
+	return nil
+}
+
+// restoreLegacyBanner 在动态横幅未启用或已卸载时恢复旧静态横幅；两个文件都存在时保留现状。
+func (s *sshNoticeSyncer) restoreLegacyBanner() error {
+	if s.legacyBannerPath() == "" {
+		return nil
+	}
+	dir, err := openParentDir(s.legacyBannerPath())
+	if errors.Is(err, unix.ENOENT) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+
+	active := filepath.Base(s.legacyBannerPath())
+	// 旧横幅已存在（或它是符号链接）时不覆盖。
+	if f, err := openLegacyRegular(dir, active); err != nil || f != nil {
+		if f != nil {
+			_ = f.Close()
+		}
+		return err
+	}
+	if _, err := unix.Openat(int(dir.Fd()), active, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0); err == nil {
+		return nil
+	} else if !errors.Is(err, unix.ENOENT) {
+		return nil
+	}
+	disabled := active + sshBannerLegacyDisabledSuffix
+	f, err := openLegacyRegular(dir, disabled)
+	if err != nil || f == nil {
+		return err
+	}
+	_ = f.Close()
+	if err := unix.Renameat(int(dir.Fd()), disabled, int(dir.Fd()), active); err != nil && !errors.Is(err, unix.ENOENT) {
+		return fmt.Errorf("恢复旧静态横幅失败：%w", err)
+	}
+	return nil
 }

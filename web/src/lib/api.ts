@@ -209,6 +209,173 @@ export type PointsRequest = {
   created_at: string;
 };
 
+// "auto" picks the effect of the campaign's preset. The controller keeps the same list
+// (holidayEffects in holiday_presets.go).
+export type HolidayEffect =
+  | "none"
+  | "auto"
+  | "snow"
+  | "lantern_fireworks"
+  | "confetti"
+  | "petals"
+  | "matrix"
+  | "halloween"
+  | "moonlight"
+  | "fireflies";
+
+export type HolidayCampaign = {
+  id: number;
+  name: string;
+  preset_key: string;
+  start_at: string;
+  end_at: string;
+  enabled: boolean;
+  discount_enabled: boolean;
+  discount_rate: number;
+  auto_approve_points_requests: boolean;
+  /** Per request; 0 means no limit. */
+  auto_approve_max_amount: number;
+  atmosphere_effect: HolidayEffect;
+  note: string;
+  created_by: string;
+  updated_by: string;
+  summary_sent_at: string | null;
+  created_at: string;
+  updated_at: string;
+  status: "active" | "upcoming" | "ended" | "disabled";
+};
+
+export type HolidayCampaignPayload = Pick<
+  HolidayCampaign,
+  | "name"
+  | "preset_key"
+  | "start_at"
+  | "end_at"
+  | "enabled"
+  | "discount_enabled"
+  | "discount_rate"
+  | "auto_approve_points_requests"
+  | "auto_approve_max_amount"
+  | "atmosphere_effect"
+  | "note"
+>;
+
+export type HolidayPreset = Pick<HolidayCampaign, "name" | "start_at" | "end_at" | "discount_rate" | "atmosphere_effect"> & {
+  key: string;
+  group: "statutory" | "traditional" | "festival" | "campus";
+};
+
+export type AdminHolidaysResp = {
+  holiday_mode_enabled: boolean;
+  active_campaign: HolidayCampaign | null;
+  campaigns: HolidayCampaign[];
+  presets: HolidayPreset[];
+};
+
+export type HolidayAuditUser = {
+  username: string;
+  real_name: string;
+  request_count: number;
+  approved_points: number;
+};
+
+export type HolidayAuditResp = {
+  campaign: HolidayCampaign;
+  summary: {
+    request_count: number;
+    unique_users: number;
+    approved_points: number;
+    users: HolidayAuditUser[];
+    /** The period the usage figures cover; null before the campaign starts. */
+    usage_from: string | null;
+    usage_to: string | null;
+    billed_cost: number;
+    /** Null for a free campaign: nothing was billed to estimate from. */
+    estimated_saved: number | null;
+  };
+  requests: PointsRequest[];
+};
+
+/** What every signed-in account may know about the running campaign. */
+export type ActiveHolidayCampaign = Pick<HolidayCampaign, "name" | "preset_key" | "start_at" | "end_at" | "discount_enabled" | "discount_rate"> & {
+  id?: number;
+  atmosphere_effect: Exclude<HolidayEffect, "auto">;
+};
+
+// 统一动态 SSH 登录横幅（ssh_banner.go）：管理员配置外观、使用规范与跳过名单。
+export type SshBannerSettings = {
+  enabled: boolean;
+  title: string;
+  theme: string;
+  subtitle: string;
+  ascii_art: string;
+  policy_lines: string[];
+  show_holiday: boolean;
+  skip_users: string[];
+};
+
+export type SshBannerSettingsPatch = Partial<SshBannerSettings>;
+
+// 年度回顾（annual_review.go）：每个账号看自己的年度用量故事卡片，由超级管理员开放。
+export type AnnualReviewSettings = {
+  enabled: boolean;
+  year: number;
+  greeting: string;
+};
+
+export type AnnualReviewYear = {
+  year: number;
+  active_users: number;
+  data_from: string;
+  data_to: string;
+};
+
+export type AdminAnnualReviewSettingsResp = AnnualReviewSettings & {
+  stats: AnnualReviewYear;
+  years: AnnualReviewYear[];
+};
+
+export type AnnualReviewSettingsPatch = Partial<AnnualReviewSettings>;
+
+export type AnnualReviewDay = {
+  date: string;
+  gpu_hours: number;
+  points_spent: number;
+};
+
+export type AnnualReviewPersona = {
+  key: string;
+  title: string;
+  subtitle: string;
+};
+
+export type AnnualReviewReport = {
+  year: number;
+  username: string;
+  real_name: string;
+  greeting: string;
+  data_from: string;
+  data_to: string;
+  total_gpu_hours: number;
+  total_cpu_hours: number;
+  total_points_spent: number;
+  total_points_credited: number;
+  active_days: number;
+  first_active_date: string;
+  busiest_day: AnnualReviewDay | null;
+  longest_streak_days: number;
+  hourly_minutes: number[];
+  hourly_from: string;
+  late_night_ratio: number;
+  peak_hour: number | null;
+  latest_active_at: string | null;
+  persona: AnnualReviewPersona;
+  top_node_id: string;
+  top_gpu_model: string;
+  nodes_used_count: number;
+  gpu_hours_percentile: number;
+};
+
 export type UserGuidelineResp = {
   content: string;
   updated_by?: string;
@@ -3127,6 +3294,67 @@ export class ApiClient {
 
   async adminExportBillingMonthlyCSV(month: string): Promise<Blob> {
     return await this.getBlob(`/api/admin/billing/monthly-report?month=${encodeURIComponent(month)}&format=csv`);
+  }
+
+  async adminHolidays(): Promise<AdminHolidaysResp> {
+    return await this.getJson("/api/admin/holidays", this.adminHeaders());
+  }
+
+  async adminSetHolidayMode(enabled: boolean): Promise<{ ok: boolean; holiday_mode_enabled: boolean }> {
+    return await this.requestJson("PUT", "/api/admin/holidays/settings", { holiday_mode_enabled: enabled }, this.adminHeaders());
+  }
+
+  async adminCreateHolidayCampaign(payload: HolidayCampaignPayload): Promise<{ ok: boolean; campaign: HolidayCampaign }> {
+    return await this.postJson("/api/admin/holidays/campaigns", payload, this.adminHeaders());
+  }
+
+  async adminUpdateHolidayCampaign(id: number, patch: Partial<HolidayCampaignPayload>): Promise<{ ok: boolean; campaign: HolidayCampaign }> {
+    return await this.requestJson("PUT", `/api/admin/holidays/campaigns/${id}`, patch, this.adminHeaders());
+  }
+
+  async adminDeleteHolidayCampaign(id: number): Promise<{ ok: boolean }> {
+    return await this.deleteJson(`/api/admin/holidays/campaigns/${id}`, this.adminHeaders());
+  }
+
+  async adminHolidayAudit(id: number): Promise<HolidayAuditResp> {
+    return await this.getJson(`/api/admin/holidays/campaigns/${id}/audit`, this.adminHeaders());
+  }
+
+  async userHolidayActive(): Promise<{ active: boolean; campaign: ActiveHolidayCampaign | null }> {
+    return await this.getJson("/api/user/holiday-active");
+  }
+
+  async getAdminSshBannerSettings(): Promise<SshBannerSettings> {
+    return await this.getJson("/api/admin/ssh-banner/settings", this.adminHeaders());
+  }
+
+  async updateAdminSshBannerSettings(patch: SshBannerSettingsPatch): Promise<SshBannerSettings> {
+    return await this.requestJson("PUT", "/api/admin/ssh-banner/settings", patch, this.adminHeaders());
+  }
+
+  async getAdminAnnualReviewSettings(): Promise<AdminAnnualReviewSettingsResp> {
+    return await this.getJson("/api/admin/annual-review/settings", this.adminHeaders());
+  }
+
+  async updateAdminAnnualReviewSettings(patch: AnnualReviewSettingsPatch): Promise<AdminAnnualReviewSettingsResp> {
+    return await this.requestJson("PUT", "/api/admin/annual-review/settings", patch, this.adminHeaders());
+  }
+
+  async getAdminAnnualReviewPreview(params: { username?: string; year?: number } = {}): Promise<AnnualReviewReport> {
+    const q = new URLSearchParams();
+    const username = params.username?.trim();
+    if (username) q.set("username", username);
+    if (params.year) q.set("year", String(params.year));
+    const suffix = q.toString();
+    return await this.getJson(`/api/admin/annual-review/preview${suffix ? `?${suffix}` : ""}`, this.adminHeaders());
+  }
+
+  async getUserAnnualReviewStatus(): Promise<AnnualReviewSettings> {
+    return await this.getJson("/api/user/annual-review/status");
+  }
+
+  async getUserAnnualReview(): Promise<AnnualReviewReport> {
+    return await this.getJson("/api/user/annual-review");
   }
 
   async adminCapacityTrend(days: number): Promise<CapacityTrendResp> {

@@ -948,6 +948,7 @@ function opLabel(method: string): string {
   const m = String(method || "").trim();
   if (m === "points_adjust_plus") return "单用户加分";
   if (m === "points_adjust_minus") return "单用户扣分";
+  if (m === "points_holiday_temp") return "临时假期积分";
   if (m === "points_adjust_carry_plus") return "单用户结转加分";
   if (m === "points_adjust_carry_minus") return "单用户结转扣分";
   if (m === "points_adjust_topup_plus") return "单用户充值";

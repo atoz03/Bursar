@@ -110,6 +110,18 @@ type Server struct {
 	// 节点上的 SSH 登录提醒（agent_ssh_notices.go）：为空时使用 store 与 time.Now。
 	sshNoticeStore sshNoticeBackend
 	sshNoticeClock func() time.Time
+	// 统一动态 SSH 登录横幅的设置（ssh_banner.go）：为空时使用 store。
+	sshBannerStore sshBannerSettingsBackend
+
+	// 节假日活动（holiday_campaigns.go）：holidayStore 为空时使用 store，holidayClock 为空时使用 time.Now，
+	// holidayNotify 为空时走 notifyAdminsAsync；单元测试可分别注入。
+	holidayStore  holidayCampaignBackend
+	holidayClock  func() time.Time
+	holidayNotify func(AdminNotificationEvent)
+
+	// 年度回顾（annual_review.go）：annualReviewStore 为空时使用 store，annualReviewClock 为空时使用 time.Now。
+	annualReviewStore annualReviewBackend
+	annualReviewClock func() time.Time
 
 	// 轮询接口共用的全集群只读快照（read_cache.go），零值可直接使用。
 	readCache readCache
@@ -1438,6 +1450,10 @@ func (s *Server) RouterWeb() *gin.Engine {
 	// 空卡提醒与 SSH 公钥自助同步（见 gpu_availability_watch.go、user_ssh_keys.go）。
 	s.registerGPUWatchRoutes(user)
 	s.registerUserSSHKeyRoutes(user)
+	// 当前节假日活动的公开信息（见 holiday_campaigns.go）。
+	s.registerHolidayUserRoutes(user)
+	// 本人的年度回顾（见 annual_review.go）。
+	s.registerAnnualReviewUserRoutes(user)
 
 	admin := api.Group("/admin")
 	admin.Use(s.authAdmin())
@@ -1455,6 +1471,12 @@ func (s *Server) RouterWeb() *gin.Engine {
 	s.registerBillingReportRoutes(admin)
 	// 容量趋势（见 capacity_trend.go），与进程审计同一权限：仅超级管理员。
 	s.registerCapacityTrendRoutes(admin)
+	// 节假日活动（见 holiday_campaigns.go），仅超级管理员。
+	s.registerHolidayAdminRoutes(admin)
+	// 年度回顾的开关与预览（见 annual_review.go），仅超级管理员。
+	s.registerAnnualReviewAdminRoutes(admin)
+	// 统一动态 SSH 登录横幅的设置（见 ssh_banner.go），仅超级管理员。
+	s.registerSSHBannerAdminRoutes(admin)
 	admin.POST("/bootstrap", s.requireSuperAdmin(), s.handleAdminBootstrap)
 	admin.GET("/users", s.requirePlatformUsersPermission(), s.handleAdminUsers)
 	admin.GET("/users/details", s.requirePlatformUsersPermission(), s.handleAdminUserDetails)
@@ -4030,6 +4052,8 @@ func userPointsRecordReason(row PointsOperationRecord) string {
 		return "月初结转积分重置"
 	case "points_adjust_plus":
 		return "管理员手动加分"
+	case holidayTempPointsMethod:
+		return holidayTempPointsName
 	case "points_adjust_carry_plus":
 		return "管理员手动增加结转积分"
 	case "points_adjust_node_plus":
@@ -7539,8 +7563,8 @@ func (s *Server) handleAdminProfileChangeReview(c *gin.Context, newStatus string
 		),
 		LinkPath: "/user/profile",
 		Data: map[string]any{
-			"request_id": out.RequestID,
-			"status":     newStatus,
+			"request_id":  out.RequestID,
+			"status":      newStatus,
 			"reviewed_by": reviewedBy,
 		},
 	})
@@ -11085,6 +11109,12 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 		}
 		// 语义约定：积分拦截开关“开启” => 正常扣分与限速；“关闭” => 不扣分且不限速。
 		nodePointsBillingEnabled := nodePointsPolicy.Enabled
+		// 节假日折扣按上报时间判定，延迟或重放的上报也按当时的活动计费。
+		holidayCampaign, err := queryActiveHolidayCampaign(ctx, tx, reportTS)
+		if err != nil {
+			return err
+		}
+		holidayCostMultiplier := holidayCampaign.costMultiplier()
 		nodeManualCPULimits := make(map[string]NodeUserCPULimit)
 		if limits, err := s.store.ListNodeUserCPULimitsByNodeTx(ctx, tx, data.NodeID, 10000); err != nil {
 			return err
@@ -11196,6 +11226,8 @@ func (s *Server) processMetrics(ctx context.Context, data MetricsData, reportTS 
 			// 按字符边界截断：按字节截断会切开中文等多字节字符，PostgreSQL 拒绝写入非法 UTF-8。
 			proc.Command = sanitizeProcessCommand(cmdRaw)
 			cpuCost := (proc.CPUPercent / 100.0) * cpuPricePerCoreMinute * intervalMinutes
+			gpuCost *= holidayCostMultiplier
+			cpuCost *= holidayCostMultiplier
 			cost := round4(gpuCost + cpuCost)
 			if !nodePointsBillingEnabled {
 				// 积分拦截关闭：保留使用记录，但不计入积分消耗。

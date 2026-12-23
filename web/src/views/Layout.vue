@@ -3,10 +3,15 @@
     <div v-if="isMobile && mobileMenuOpen" class="mobile-mask" @click="mobileMenuOpen = false" />
     <el-aside width="244px" class="aside">
       <div class="brand">
-        <span class="brand-mark"><el-icon :size="23"><Cpu /></el-icon></span>
+        <span class="brand-mark" :class="brandHolidayClass">
+          <HolidayBrandLogo v-if="brandHolidayEffect" :effect="brandHolidayEffect" />
+          <el-icon v-else :size="23"><Cpu /></el-icon>
+        </span>
         <div class="brand-copy">
           <div class="brand-title">{{ authState.platformName }}</div>
-          <div class="brand-sub">{{ t("GPU 运维平台", "GPU Operations Platform") }}</div>
+          <div class="brand-sub" :class="{ 'is-holiday': !!brandHolidayEffect }">
+            {{ brandHolidayEffect && holidayState.campaign ? holidayState.campaign.name : t("GPU 运维平台", "GPU Operations Platform") }}
+          </div>
         </div>
         <button
           v-if="isMobile"
@@ -68,6 +73,10 @@
               <el-tag class="menu-demo-tag" size="small" effect="dark" type="warning">DEMO</el-tag>
             </el-menu-item>
           </el-sub-menu>
+          <el-menu-item index="/admin/fun" class="top-menu-item">
+            <el-icon><Present /></el-icon>
+            <span>{{ t("趣味", "Fun") }}</span>
+          </el-menu-item>
         </template>
         <template v-else-if="authState.role === 'power_user'">
           <el-sub-menu index="grp-power">
@@ -96,6 +105,10 @@
               </el-badge>
             </el-menu-item>
             <el-menu-item index="/user/usage">{{ t("我的用量", "My Usage") }}</el-menu-item>
+            <el-menu-item v-if="annualReviewState.enabled" index="/user/annual-review" class="annual-review-menu-item">
+              <span class="annual-review-menu-label">{{ t("年度回顾", "Annual Review") }}</span>
+              <span class="annual-review-menu-pill">{{ annualReviewState.year }}</span>
+            </el-menu-item>
             <el-menu-item index="/user/accounts">
               <el-badge :is-dot="userAccountProvisionHasNew" type="danger">
                 <span>{{ t("节点账号", "Node Accounts") }}</span>
@@ -118,6 +131,10 @@
               </el-badge>
             </el-menu-item>
             <el-menu-item index="/user/usage">{{ t("我的用量", "My Usage") }}</el-menu-item>
+            <el-menu-item v-if="annualReviewState.enabled" index="/user/annual-review" class="annual-review-menu-item">
+              <span class="annual-review-menu-label">{{ t("年度回顾", "Annual Review") }}</span>
+              <span class="annual-review-menu-pill">{{ annualReviewState.year }}</span>
+            </el-menu-item>
             <el-menu-item index="/user/accounts">
               <el-badge :is-dot="userAccountProvisionHasNew" type="danger">
                 <span>{{ t("节点账号", "Node Accounts") }}</span>
@@ -163,6 +180,16 @@
             <div class="mobile-page-title">{{ currentPageTitle }}</div>
           </div>
           <div class="mobile-bar-right">
+            <button
+              v-if="canToggleEffects"
+              type="button"
+              class="mobile-icon-btn effect-toggle"
+              :class="{ 'is-off': !holidayState.effectsOn }"
+              :aria-label="effectToggleLabel"
+              @click="toggleEffects"
+            >
+              <el-icon :size="18"><MagicStick /></el-icon>
+            </button>
             <button
               type="button"
               class="mobile-icon-btn"
@@ -247,6 +274,17 @@
             </el-autocomplete>
           </div>
           <div class="header-right">
+            <button
+              v-if="canToggleEffects"
+              type="button"
+              class="notice-trigger effect-toggle"
+              :class="{ 'is-off': !holidayState.effectsOn }"
+              :aria-label="effectToggleLabel"
+              :title="effectToggleLabel"
+              @click="toggleEffects"
+            >
+              <el-icon :size="16"><MagicStick /></el-icon>
+            </button>
             <el-badge :value="noticeUnreadCount" :hidden="noticeUnreadCount === 0" :max="99" type="danger" class="notice-badge">
               <button type="button" class="notice-trigger" :aria-label="noticeLabel" @click="openNoticeDrawer()">
                 <el-icon :size="16"><Bell /></el-icon>
@@ -312,6 +350,23 @@
       </div>
 
       <el-main class="main" :class="{ 'mobile-main': isMobile }">
+        <section v-if="showHolidayBanner && holidayState.campaign" class="holiday-top-bar" role="status">
+          <div class="holiday-top-bar-main">
+            <el-icon class="holiday-top-bar-icon" :size="18"><Present /></el-icon>
+            <strong>{{ holidayState.campaign.name }}</strong>
+            <span class="holiday-top-bar-discount">{{ holidayTopDiscount }}</span>
+            <span class="holiday-top-bar-end">{{ t(`${formatServerMinute(holidayState.campaign.end_at)} 结束`, `Ends ${formatServerMinute(holidayState.campaign.end_at)}`) }}</span>
+          </div>
+          <button
+            type="button"
+            class="banner-close"
+            :aria-label="t('关闭提示', 'Close')"
+            :title="t('关闭提示', 'Close')"
+            @click="dismissHolidayBanner"
+          >
+            <el-icon :size="16"><Close /></el-icon>
+          </button>
+        </section>
         <el-alert
           v-if="showApiBaseWarning"
           :title="t(`当前页面 API 实际连接到：${effectiveApiBase}`, `Current API base: ${effectiveApiBase}`)"
@@ -371,22 +426,26 @@
         </button>
       </nav>
       <NoticeDrawer v-model="noticeDrawerOpen" :initial-tab="noticeDrawerTab" :unread-announcements="unreadAnnouncementCount" />
+      <HolidayAtmosphere v-if="shownEffect" :key="shownEffect" :effect="shownEffect" />
     </el-container>
   </el-container>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { persistSettings, settingsState } from "../lib/settingsStore";
 import { authState, logout } from "../lib/authStore";
 import { ElMessage } from "element-plus";
 import { ApiClient } from "../lib/api";
-import { formatServerDateTime, toServerEpochMs } from "../lib/time";
+import { formatServerDateTime, formatServerMinute, toServerEpochMs } from "../lib/time";
 import { pickText, toggleUiLanguage, uiLocaleState } from "../lib/uiLocale";
 import { deviceState } from "../lib/device";
+import { canToggleEffects, dismissHolidayBanner, holidayDiscountText, holidayState, refreshHoliday, showHolidayBanner, shownEffect, toggleEffects, type AtmosphereEffect } from "../lib/holiday";
+import { annualReviewState, refreshAnnualReviewStatus } from "../lib/annualReview";
 import { dismissInboxBanner, hasPersonalInbox, inboxState, lacksNotificationBinding, markInboxRead, refreshInbox, type NoticeDrawerTab } from "../lib/inboxStore";
 import NoticeDrawer from "../components/NoticeDrawer.vue";
+import HolidayBrandLogo from "../components/HolidayBrandLogo.vue";
 import {
   ArrowDown,
   Bell,
@@ -400,9 +459,11 @@ import {
   DataLine,
   Key,
   Link,
+  MagicStick,
   Menu,
   Monitor,
   Odometer,
+  Present,
   Search,
   SwitchButton,
   Setting,
@@ -411,6 +472,9 @@ import {
   WalletFilled,
   WarningFilled,
 } from "@element-plus/icons-vue";
+
+// Loaded only while a holiday campaign shows an effect.
+const HolidayAtmosphere = defineAsyncComponent(() => import("../components/HolidayAtmosphere.vue"));
 
 const route = useRoute();
 const router = useRouter();
@@ -444,6 +508,9 @@ const noticeLabel = computed(() => {
   const title = hasPersonalInbox.value ? t("消息与公告", "Messages & Notices") : t("公告与用户准则", "Notices & Guidelines");
   return noticeUnreadCount.value ? `${title} (${noticeUnreadCount.value})` : title;
 });
+const effectToggleLabel = computed(() =>
+  holidayState.effectsOn ? t("关闭节日特效", "Turn Off Holiday Effects") : t("开启节日特效", "Turn On Holiday Effects"),
+);
 const canAccessAdminNotifications = computed(() => {
   if (authState.role === "admin") return true;
   if (authState.role === "power_user") {
@@ -455,6 +522,19 @@ const userPointsUnreadCount = ref(0);
 const userAccountProvisionHasNew = ref(false);
 const userGPURequestPendingCount = ref(0);
 const isMobile = computed(() => deviceState.isMobile);
+const holidayTopDiscount = computed(() => {
+  const rate = holidayState.campaign?.discount_rate ?? 1;
+  const discount = holidayDiscountText(rate);
+  return rate > 0 ? pickText(`GPU/CPU ${discount}优惠`, `GPU/CPU ${discount}`) : `GPU/CPU ${discount}`;
+});
+const brandHolidayEffect = computed<AtmosphereEffect | null>(() => {
+  if (holidayState.preview) return holidayState.preview;
+  const c = holidayState.campaign;
+  if (!c) return null;
+  if (c.atmosphere_effect && c.atmosphere_effect !== "none") return c.atmosphere_effect;
+  return c.discount_enabled ? "confetti" : null;
+});
+const brandHolidayClass = computed(() => (brandHolidayEffect.value ? `is-holiday is-holiday-${brandHolidayEffect.value}` : ""));
 const mobileMenuOpen = ref(false);
 const mobileSearchOpen = ref(false);
 const mobileSearchInputRef = ref<any>(null);
@@ -504,11 +584,13 @@ const currentPageTitle = computed(() => {
     "/admin/mail": ["邮件设置", "Mail Settings"],
     "/admin/notifications": ["消息通知", "Notifications"],
     "/admin/demo": ["界面演示", "Interface Demo"],
+    "/admin/fun": ["趣味", "Fun"],
     "/admin/profile": ["管理员资料", "Admin Profile"],
     "/user/notices": ["公告与准则", "Notices"],
     "/user/notifications": ["消息通知", "Notifications"],
     "/user/balance": ["我的积分", "My Points"],
     "/user/usage": ["我的用量", "My Usage"],
+    "/user/annual-review": ["年度回顾", "Annual Review"],
     "/user/accounts": ["节点账号", "Node Accounts"],
     "/user/profile": ["个人资料", "Profile"],
     "/user/change-password": ["修改密码", "Change Password"],
@@ -607,6 +689,9 @@ const userSearchEntries = computed<FeatureSearchEntry[]>(() => [
   searchEntry(t("我的节点", "My Nodes"), t("我的中心", "My Center"), "/user/nodes", t("查看已绑定节点的 GPU 实时状态、发布用卡声明与同节点约卡", "View live GPU status on your bound nodes, post usage notices, and coordinate with peers"), "节点 gpu 显卡 空闲 占卡 约卡 nodes"),
   searchEntry(t("空卡提醒", "Free GPU Alerts"), t("我的节点", "My Nodes"), "/user/nodes", t("节点或 GPU 型号空出足够的卡时通知一次", "Get one notification when a node or GPU model has enough free GPUs"), "空卡 抢卡 空闲 订阅 提醒 gpu watch free alert kk"),
   searchEntry(t("我的用量", "My Usage"), t("我的中心", "My Center"), "/user/usage", t("查询个人 CPU、GPU 使用与积分消耗", "Review your CPU/GPU usage and points consumed"), "使用记录 进程 cpu gpu yl usage"),
+  ...(annualReviewState.enabled
+    ? [searchEntry(t("年度回顾", "Annual Review"), t("我的中心", "My Center"), "/user/annual-review", t("查看你的年度算力足迹与专属身份卡片", "Review your yearly compute footprint and persona card"), "年度 回顾 总结 报告 卡片 annual review nd")]
+    : []),
   searchEntry(t("节点账号", "Node Accounts"), t("我的中心", "My Center"), "/user/accounts", t("查看节点账号、申请开通和解密密钥", "Review node accounts, request provisioning, and decrypt SSH keys"), "ssh 开通 密钥 解密 账号 jd key"),
   searchEntry(t("SSH 公钥", "SSH Public Keys"), t("节点账号", "Node Accounts"), "/user/accounts?tab=keys", t("管理 SSH 公钥并同步到已绑定节点", "Manage SSH public keys and sync them to your bound nodes"), "ssh 公钥 同步 authorized_keys public key gy"),
   searchEntry(t("个人消息", "Messages"), t("我的中心", "My Center"), "/user/notices?tab=inbox", t("查看审批结果、约卡回复、空卡提醒与进程终止等个人通知", "Read your own notifications: review results, GPU requests, free GPU alerts, and stopped processes"), "收件箱 站内信 未读 inbox message xx"),
@@ -654,6 +739,9 @@ const adminSearchEntries: FeatureSearchEntry[] = [
   searchEntry("邮件设置", "系统与容灾", "/admin/mail", "配置 SMTP 与通知邮件", "smtp mail 邮箱 发信 yj"),
   searchEntry("消息通知", "系统与容灾", "/admin/notifications", "配置企业微信、飞书、钉钉、Telegram 等实时通知通道", "telegram bark webhook ntfy pushplus server酱 企业微信 飞书 钉钉 bot 通知 机器人 tz"),
   searchEntry("界面演示", "系统与容灾", "/admin/demo", "使用 Mock 数据预览不同身份页面", "demo mock 预览 身份 ys"),
+  // This file is sent to every account: auto-approval is known to administrators only, so it is not mentioned here.
+  searchEntry("节假日活动", "趣味", "/admin/fun?tab=holidays", "设置节日折扣与页面特效", "节日 假期 活动 折扣 半价 特效 春节 国庆 元旦 圣诞 holiday campaign discount jjr qw"),
+  searchEntry("年度回顾", "趣味", "/admin/fun?tab=annual-review", "开放年度回顾并预览任意账号的年度卡片", "年度 回顾 总结 报告 卡片 annual review nd"),
   searchEntry("管理员资料", "账号安全", "/admin/profile", "查看管理员资料和安全状态", "profile 2fa grzl"),
 ];
 
@@ -1091,11 +1179,14 @@ async function loadUserNoticeState() {
 }
 
 // Everything behind the bell: unread announcements, unread personal messages and the banners.
+// The holiday campaign is polled along with it.
 function loadBellState() {
   void loadUserNoticeState();
-  refreshInbox().catch(() => {
-    // The next poll tries again.
-  });
+  for (const refresh of [refreshInbox, refreshHoliday, refreshAnnualReviewStatus]) {
+    refresh().catch(() => {
+      // The next poll tries again.
+    });
+  }
 }
 
 function resetUserNoticePolling(force = false) {
@@ -1352,6 +1443,51 @@ onBeforeUnmount(() => {
     radial-gradient(circle at 25% 15%, rgba(255, 255, 255, .28), transparent 42%),
     linear-gradient(135deg, rgba(37, 99, 235, .92), rgba(8, 145, 178, .8));
   box-shadow: 0 9px 22px rgba(2, 132, 199, .2), inset 0 1px 0 rgba(255, 255, 255, .28);
+  transition: background 0.4s ease, box-shadow 0.4s ease, border-color 0.4s ease;
+}
+.brand-mark.is-holiday-snow {
+  border-color: rgba(254, 240, 138, 0.45);
+  background: linear-gradient(135deg, #dc2626 0%, #15803d 100%);
+  box-shadow: 0 9px 22px rgba(220, 38, 38, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
+.brand-mark.is-holiday-lantern_fireworks {
+  border-color: rgba(253, 224, 71, 0.55);
+  background: linear-gradient(135deg, #dc2626 0%, #d97706 100%);
+  box-shadow: 0 9px 22px rgba(220, 38, 38, 0.38), inset 0 1px 0 rgba(254, 240, 138, 0.36);
+}
+.brand-mark.is-holiday-confetti {
+  border-color: rgba(253, 224, 71, 0.45);
+  background: linear-gradient(135deg, #f59e0b 0%, #ec4899 100%);
+  box-shadow: 0 9px 22px rgba(236, 72, 153, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
+.brand-mark.is-holiday-petals {
+  border-color: rgba(251, 207, 232, 0.5);
+  background: linear-gradient(135deg, #ec4899 0%, #f43f5e 100%);
+  box-shadow: 0 9px 22px rgba(236, 72, 153, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
+.brand-mark.is-holiday-matrix {
+  border-color: rgba(110, 231, 183, 0.45);
+  background: linear-gradient(135deg, #059669 0%, #0f172a 100%);
+  box-shadow: 0 9px 22px rgba(5, 150, 105, 0.34), inset 0 1px 0 rgba(167, 243, 208, 0.3);
+}
+.brand-mark.is-holiday-halloween {
+  border-color: rgba(253, 186, 116, 0.5);
+  background: linear-gradient(135deg, #ea580c 0%, #6d28d9 100%);
+  box-shadow: 0 9px 22px rgba(234, 88, 12, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+.brand-mark.is-holiday-moonlight {
+  border-color: rgba(253, 230, 138, 0.48);
+  background: linear-gradient(135deg, #1d4ed8 0%, #b45309 100%);
+  box-shadow: 0 9px 22px rgba(29, 78, 216, 0.34), inset 0 1px 0 rgba(254, 240, 138, 0.32);
+}
+.brand-mark.is-holiday-fireflies {
+  border-color: rgba(153, 246, 228, 0.45);
+  background: linear-gradient(135deg, #0d9488 0%, #4f46e5 100%);
+  box-shadow: 0 9px 22px rgba(13, 148, 136, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+}
+.brand-sub.is-holiday {
+  color: #fde68a;
+  font-weight: 600;
 }
 .brand-copy {
   min-width: 0;
@@ -1482,6 +1618,17 @@ onBeforeUnmount(() => {
   background: #67e8f9;
   box-shadow: 0 0 0 4px rgba(34, 211, 238, .12);
 }
+/* A page without a group lines up with the group titles. */
+.menu :deep(.top-menu-item) {
+  height: 44px;
+  margin: 1px 0;
+  padding: 0 12px !important;
+  color: #c5d2e4 !important;
+  border-radius: 11px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: .01em;
+}
 .menu :deep(.demo-menu-item) {
   justify-content: flex-start;
 }
@@ -1495,6 +1642,30 @@ onBeforeUnmount(() => {
   font-size: 8px;
   font-weight: 850;
   letter-spacing: .06em;
+}
+.menu :deep(.annual-review-menu-item) {
+  justify-content: space-between;
+  border: 1px solid rgba(251, 191, 36, 0.34);
+  background: linear-gradient(90deg, rgba(251, 191, 36, 0.16), rgba(56, 189, 248, 0.14)) !important;
+  color: #fde68a !important;
+  font-weight: 700;
+}
+.menu :deep(.annual-review-menu-item:hover),
+.menu :deep(.annual-review-menu-item.is-active) {
+  border-color: rgba(253, 224, 71, 0.65);
+  background: linear-gradient(90deg, rgba(251, 191, 36, 0.28), rgba(56, 189, 248, 0.24)) !important;
+  color: #fef08a !important;
+}
+.menu :deep(.annual-review-menu-pill) {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(251, 191, 36, 0.26);
+  color: #fef08a;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
 }
 .menu :deep(.el-badge__content.is-fixed) {
   top: 7px;
@@ -1658,6 +1829,15 @@ onBeforeUnmount(() => {
 .notice-badge {
   display: inline-flex;
 }
+button.effect-toggle {
+  color: #db2777;
+}
+.notice-trigger.effect-toggle {
+  padding: 0 10px;
+}
+.effect-toggle.is-off {
+  color: #94a3b8;
+}
 .user-menu-trigger {
   min-width: 148px;
   display: flex;
@@ -1714,6 +1894,37 @@ onBeforeUnmount(() => {
   padding: 22px;
   position: relative;
   z-index: 1;
+}
+.holiday-top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+  padding: 9px 14px;
+  border: 1px solid #fbcfe8;
+  border-radius: 12px;
+  background: linear-gradient(90deg, #fdf2f8, #fff7ed);
+  color: #9d174d;
+  font-size: 13.5px;
+}
+.holiday-top-bar-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-width: 0;
+}
+.holiday-top-bar-icon {
+  flex: 0 0 auto;
+  color: #db2777;
+}
+.holiday-top-bar-discount {
+  font-weight: 600;
+}
+.holiday-top-bar-end {
+  color: #b45309;
+  font-variant-numeric: tabular-nums;
 }
 .critical-banner {
   display: flex;
@@ -2127,6 +2338,9 @@ onBeforeUnmount(() => {
 .mobile-shell .menu :deep(.el-menu-item) {
   height: 44px;
   font-size: 13.5px;
+}
+.mobile-shell .menu :deep(.top-menu-item) {
+  font-size: 14px;
 }
 .mobile-shell .main.mobile-main {
   padding: 8px 10px calc(68px + env(safe-area-inset-bottom, 0px));

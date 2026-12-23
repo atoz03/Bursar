@@ -44,6 +44,9 @@ const (
 	NotifyEventDiskUsageAlert   = "disk.usage.alert"
 	NotifyEventGPUIdleEscalated = "gpu.idle.escalated"
 
+	// 节假日活动总结（holiday_campaigns.go），每个活动结束后一次，仅超级管理员可订阅。
+	NotifyEventHolidaySummary = "holiday.summary"
+
 	// 普通用户 / 个人中心事件
 	NotifyEventUserPointsLowBalance       = "user.points.low_balance"
 	NotifyEventUserPointsRequestReviewed  = "user.points_request.reviewed"
@@ -168,6 +171,14 @@ var allAdminNotificationEvents = []AdminNotificationEventDef{
 		Key:             NotifyEventGPUIdleEscalated,
 		Label:           "GPU 空转升级通知",
 		Description:     "进程占用显存而所在 GPU 空闲达到提醒时长两倍时通知管理员",
+		Category:        "admin",
+		DefaultPriority: NotifyPriorityNormal,
+		AdminOnly:       true,
+	},
+	{
+		Key:             NotifyEventHolidaySummary,
+		Label:           "节假日活动总结",
+		Description:     "节假日活动结束后汇总自动审批的积分与活动期间计费，每个活动一次",
 		Category:        "admin",
 		DefaultPriority: NotifyPriorityNormal,
 		AdminOnly:       true,

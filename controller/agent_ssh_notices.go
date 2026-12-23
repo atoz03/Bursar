@@ -52,6 +52,8 @@ type AgentSSHNoticesResponse struct {
 	PublicBaseURL string               `json:"public_base_url"`
 	GeneratedAt   time.Time            `json:"generated_at"`
 	Users         []AgentSSHNoticeUser `json:"users"`
+	// Banner 是集群级动态 SSH 登录横幅（ssh_banner.go）；旧版控制器不返回该字段。
+	Banner *AgentSSHBanner `json:"banner,omitempty"`
 }
 
 type sshNoticeBackend interface {
@@ -153,28 +155,37 @@ func (s *Server) handleAgentSSHNotices(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "database unavailable"})
 		return
 	}
+	now := time.Now
+	if s.sshNoticeClock != nil {
+		now = s.sshNoticeClock
+	} else if s.holidayClock != nil {
+		now = s.holidayClock
+	}
+	current := now()
+
 	users, err := backend.ListNodeSSHNotices(c.Request.Context(), nodeID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "读取 SSH 登录提醒失败: " + err.Error()})
 		return
 	}
-	resp := AgentSSHNoticesResponse{NodeID: nodeID, PublicBaseURL: s.cfg.PublicBaseURL, Users: users}
+	banner, err := s.sshBannerForAgent(c.Request.Context(), current)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "读取 SSH 登录横幅失败: " + err.Error()})
+		return
+	}
+	resp := AgentSSHNoticesResponse{NodeID: nodeID, PublicBaseURL: s.cfg.PublicBaseURL, Users: users, Banner: banner}
 	if resp.Users == nil {
 		resp.Users = []AgentSSHNoticeUser{}
 	}
 	// ETag 不计 generated_at，否则每次请求都算有变化，永远得不到 304。
+	// 横幅设置与当前生效的节假日活动都在 resp 里，变化时 ETag 随之改变。
 	content, err := json.Marshal(resp)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 	sum := sha256.Sum256(content)
-
-	now := time.Now
-	if s.sshNoticeClock != nil {
-		now = s.sshNoticeClock
-	}
-	resp.GeneratedAt = inBeijing(now())
+	resp.GeneratedAt = inBeijing(current)
 	body, err := json.Marshal(resp)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})

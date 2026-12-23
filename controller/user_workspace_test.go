@@ -596,9 +596,11 @@ func wsTestRouter(s *Server) *gin.Engine {
 	s.registerUserWorkspaceRoutes(user)
 	s.registerGPUWatchRoutes(user)
 	s.registerUserSSHKeyRoutes(user)
+	s.registerHolidayUserRoutes(user)
 	admin := api.Group("/admin")
 	admin.Use(auth)
 	s.registerAdminPointsRequestRoutes(admin)
+	s.registerHolidayAdminRoutes(admin)
 	admin.GET("/navigation-gate", s.requireReviewOrPointsUsersPermission(), func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
@@ -2313,6 +2315,13 @@ func TestUserWorkspaceRoutesOnRealRouter(t *testing.T) {
 		{http.MethodPost, "/api/admin/points-requests/1/approve"},
 		{http.MethodPost, "/api/admin/points-requests/1/reject"},
 		{http.MethodGet, "/api/admin/navigation-summary"},
+		{http.MethodGet, "/api/user/holiday-active"},
+		{http.MethodGet, "/api/admin/holidays"},
+		{http.MethodPut, "/api/admin/holidays/settings"},
+		{http.MethodPost, "/api/admin/holidays/campaigns"},
+		{http.MethodPut, "/api/admin/holidays/campaigns/1"},
+		{http.MethodDelete, "/api/admin/holidays/campaigns/1"},
+		{http.MethodGet, "/api/admin/holidays/campaigns/1/audit"},
 	} {
 		for _, cookie := range []string{"", "forged.payload"} {
 			call := wsCall{method: rt.method, path: rt.path, body: map[string]any{}}

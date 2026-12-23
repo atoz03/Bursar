@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -131,7 +132,7 @@ func TestSSHNoticeScriptSyntax(t *testing.T) {
 		}
 	}
 	// 默认路径下的完整脚本里没有遗留的占位符。
-	if script := string(sshNoticeProfileScript(defaultSSHNoticeDir)); strings.Contains(script, "%") || strings.Count(script, "/run/gpuops-ssh-notices/$name.") != 2 {
+	if script := string(sshNoticeProfileScript(defaultSSHNoticeDir)); strings.Contains(script, "%!") || strings.Contains(script, "%[1]s") || strings.Count(script, "/run/gpuops-ssh-notices/$name.") != 2 {
 		t.Fatalf("脚本：\n%s", script)
 	}
 }
@@ -213,6 +214,107 @@ func TestSSHNoticeScriptInTerminal(t *testing.T) {
 		// 用户开启 set -eu 也不受影响。
 		if got := run("set -eu\n" + load); got != ansi+"after=0\n" {
 			t.Errorf("%s set -eu：%q", sh.name, got)
+		}
+	}
+}
+
+func TestSSHNoticeScriptShowsBannerAndNotices(t *testing.T) {
+	account := testRegularAccount(t)
+	n := newTestNoticeSync(t)
+	n.accounts[account] = true
+	banner := testBanner()
+	banner.SkipUsers = []string{}
+	n.controller.setWithBanner(`W/"1"`, banner, testUserWith(account, "只给我看"))
+	n.step(t.Context())
+	want := []string{"_banner.ansi", "_banner.plain", "_banner.skip", account + ".ansi", account + ".plain"}
+	slices.Sort(want)
+	n.expectFiles("安装", want...)
+
+	bannerANSI, bannerPlain := n.read("_banner.ansi"), n.read("_banner.plain")
+	mergedANSI, mergedPlain := n.read(account+".ansi"), n.read(account+".plain")
+	if !strings.Contains(bannerPlain, "Bursar") || !strings.Contains(bannerPlain, "双旦连享") {
+		t.Fatalf("集群横幅：\n%s", bannerPlain)
+	}
+	if strings.Contains(bannerPlain, "只给我看") {
+		t.Fatalf("_banner.plain 不应包含个人未读消息：\n%s", bannerPlain)
+	}
+	// 横幅启用且不在跳过名单时，个人文件已合并为单个框：顶部为横幅，分隔线后是个人未读消息。
+	for _, want := range []string{"Bursar | 集群使用规范与提醒", "不提供远程桌面", "[节假日特惠] 双旦连享", "只给我看", "GPU-OPS | 你有 1 条未读消息"} {
+		if !strings.Contains(mergedPlain, want) {
+			t.Fatalf("合并框缺少 %q：\n%s", want, mergedPlain)
+		}
+	}
+	if strings.Count(mergedPlain, "\n+===") != 2 || strings.Count(mergedPlain, "平台入口: https://gpu.example.com/user/notifications") != 1 {
+		t.Fatalf("合并框应只有一个外框和一个平台入口：\n%s", mergedPlain)
+	}
+	if !strings.Contains(mergedANSI, "┣") || !strings.Contains(mergedANSI, "┗") {
+		t.Fatalf("合并框缺少分隔线：\n%q", mergedANSI)
+	}
+	for _, sh := range testShells(t) {
+		run := func(env ...string) string {
+			t.Helper()
+			return runInTerminal(t, testShellEnv(env...), sh.name, append(append([]string{}, sh.args...), "-i", "-c", sh.source(n.cfg.profileScript)+"\necho after=$?")...)
+		}
+		gotANSI := run()
+		if !strings.Contains(gotANSI, mergedANSI) || !strings.Contains(gotANSI, "主机: ") || !strings.Contains(gotANSI, "用户: "+account) ||
+			!strings.HasSuffix(gotANSI, "after=0\n") || strings.Contains(gotANSI, bannerANSI) || strings.Count(gotANSI, "┏") != 1 || strings.Count(gotANSI, "┗") != 1 {
+			t.Errorf("%s 彩色输出不符合预期：\n%q", sh.name, gotANSI)
+		}
+		gotPlain := run("NO_COLOR", "1")
+		if !strings.HasPrefix(gotPlain, mergedPlain) || !strings.Contains(gotPlain, "主机: ") || !strings.Contains(gotPlain, "用户: "+account) ||
+			!strings.HasSuffix(gotPlain, "after=0\n") || strings.Contains(gotPlain, bannerPlain) || strings.Count(gotPlain, "\n+===") != 2 {
+			t.Errorf("%s 纯文本输出不符合预期：\n%q", sh.name, gotPlain)
+		}
+	}
+
+	// 跳过名单里的账号不显示集群横幅，只显示个人未读消息。
+	banner.SkipUsers = []string{account}
+	n.controller.setWithBanner(`W/"2"`, banner, testUserWith(account, "只给我看"))
+	n.step(t.Context())
+	if got := n.read("_banner.skip"); got != account+"\n" {
+		t.Fatalf("跳过名单文件：%q", got)
+	}
+	personalANSI, personalPlain := n.read(account+".ansi"), n.read(account+".plain")
+	if strings.Contains(personalPlain, "集群使用规范与提醒") || strings.Contains(personalPlain, "双旦连享") {
+		t.Fatalf("跳过账号的个人文件不应包含集群横幅：\n%s", personalPlain)
+	}
+	for _, sh := range testShells(t) {
+		got := runInTerminal(t, testShellEnv(), sh.name, append(append([]string{}, sh.args...), "-i", "-c", sh.source(n.cfg.profileScript)+"\necho after=$?")...)
+		if want := personalANSI + "after=0\n"; got != want {
+			t.Errorf("%s 跳过集群横幅：\n%q\n期望：\n%q", sh.name, got, want)
+		}
+	}
+
+	// 跳过名单最后一行没有换行时也能匹配。
+	if err := os.WriteFile(n.path("_banner.skip"), []byte(account), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sh := testShells(t)[0]
+	got := runInTerminal(t, testShellEnv(), sh.name, append(append([]string{}, sh.args...), "-i", "-c", sh.source(n.cfg.profileScript)+"\necho after=$?")...)
+	if want := personalANSI + "after=0\n"; got != want {
+		t.Errorf("%s 无换行跳过名单：\n%q\n期望：\n%q", sh.name, got, want)
+	}
+}
+
+// 横幅启用但没有未读消息的账号只看到集群横幅。
+func TestSSHNoticeScriptBannerOnlyWithoutUnread(t *testing.T) {
+	n := newTestNoticeSync(t)
+	banner := testBanner()
+	banner.SkipUsers = []string{}
+	n.controller.setWithBanner(`W/"1"`, banner)
+	n.step(t.Context())
+	n.expectFiles("只有横幅", "_banner.ansi", "_banner.plain", "_banner.skip")
+	bannerANSI, bannerPlain := n.read("_banner.ansi"), n.read("_banner.plain")
+	for _, sh := range testShells(t) {
+		run := func(env ...string) string {
+			t.Helper()
+			return runInTerminal(t, testShellEnv(env...), sh.name, append(append([]string{}, sh.args...), "-i", "-c", sh.source(n.cfg.profileScript)+"\necho after=$?")...)
+		}
+		if got := run(); !strings.Contains(got, bannerANSI) || !strings.Contains(got, "主机: ") || !strings.HasSuffix(got, "after=0\n") || strings.Count(got, "┏") != 1 {
+			t.Errorf("%s 只有横幅的彩色输出：\n%q", sh.name, got)
+		}
+		if got := run("NO_COLOR", "1"); !strings.HasPrefix(got, bannerPlain) || !strings.Contains(got, "主机: ") || !strings.HasSuffix(got, "after=0\n") {
+			t.Errorf("%s 只有横幅的纯文本输出：\n%q", sh.name, got)
 		}
 	}
 }

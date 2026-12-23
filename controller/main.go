@@ -80,6 +80,7 @@ func main() {
 	srv.StartAdminNotificationWorker(context.Background())
 	srv.StartUserNotificationWorkers(context.Background())
 	srv.StartUserNotificationPruneScheduler(context.Background())
+	srv.StartHolidaySummaryWorker(context.Background())
 	srv.StartUsageAutoDeleteScheduler(context.Background())
 	srv.StartTelemetryPruneScheduler(context.Background())
 	srv.StartCapacityRollupScheduler(context.Background())

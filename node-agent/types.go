@@ -156,10 +156,34 @@ type ControllerResponse struct {
 }
 
 // SSHNoticesResponse 是控制器返回的本节点未读个人消息（ssh_notices.go），只列出有未读消息的账号。
+// Banner 是集群级动态 SSH 登录横幅；旧版控制器不返回该字段。
 type SSHNoticesResponse struct {
 	NodeID        string          `json:"node_id"`
 	PublicBaseURL string          `json:"public_base_url"`
 	Users         []SSHNoticeUser `json:"users"`
+	Banner        *SSHBanner      `json:"banner,omitempty"`
+}
+
+// SSHBanner 是控制器下发的集群横幅内容。
+type SSHBanner struct {
+	Enabled     bool              `json:"enabled"`
+	Title       string            `json:"title"`
+	Theme       string            `json:"theme"`
+	Subtitle    string            `json:"subtitle"`
+	ASCIIArt    string            `json:"ascii_art"`
+	PolicyLines []string          `json:"policy_lines"`
+	SkipUsers   []string          `json:"skip_users"`
+	Holiday     *SSHBannerHoliday `json:"holiday,omitempty"`
+}
+
+// SSHBannerHoliday 是活动中的节假日公开信息。
+type SSHBannerHoliday struct {
+	Name             string    `json:"name"`
+	DiscountEnabled  bool      `json:"discount_enabled"`
+	DiscountRate     float64   `json:"discount_rate"`
+	StartAt          time.Time `json:"start_at"`
+	EndAt            time.Time `json:"end_at"`
+	AtmosphereEffect string    `json:"atmosphere_effect,omitempty"`
 }
 
 type SSHNoticeUser struct {

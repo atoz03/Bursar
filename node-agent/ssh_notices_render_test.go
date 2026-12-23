@@ -258,6 +258,333 @@ func TestSSHNoticeLimits(t *testing.T) {
 	}
 }
 
+func TestRenderSSHBanner(t *testing.T) {
+	allowed := append(append([]string{}, testSGRCodes...),
+		sgrBannerTitle, sgrBannerGold, sgrBannerGreen,
+		sgrHolidayRed, sgrHolidayGreen, sgrHolidayGold, sgrHolidayMagenta, sgrHolidayCyan, sgrHolidayWhite, sgrHolidayOrange, sgrHolidayGreenBadge,
+	)
+	for _, theme := range []string{"cyan", "pink", "festive", "emerald", "amber", "violet"} {
+		p := sshBannerPaletteFor(theme)
+		allowed = append(allowed, p.border, p.title, p.policy, p.accent)
+	}
+	check := func(t *testing.T, ansi, plain []byte) (string, string) {
+		t.Helper()
+		for _, m := range testSGR.FindAllSubmatch(ansi, -1) {
+			if !slices.Contains(allowed, string(m[1])) {
+				t.Fatalf("出现了配色之外的控制序列 %q：%q", m[0], ansi)
+			}
+		}
+		bare := testSGR.ReplaceAllString(string(ansi), "")
+		for name, text := range map[string]string{"彩色版去掉颜色后": bare, "纯文本版": string(plain)} {
+			if !utf8.ValidString(text) || strings.ContainsFunc(text, func(r rune) bool { return r != '\n' && !unicode.IsPrint(r) }) {
+				t.Fatalf("%s仍有控制字符或非法 UTF-8：%q", name, text)
+			}
+			if !strings.HasSuffix(text, "\n") {
+				t.Fatalf("%s没有以换行结尾：%q", name, text)
+			}
+		}
+		for name, text := range map[string]string{"彩色版": string(ansi), "纯文本版": string(plain)} {
+			lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+			if len(lines) < 3 {
+				t.Fatalf("%s行数太少：%q", name, text)
+			}
+			width := displayWidth(testSGR.ReplaceAllString(lines[0], ""))
+			if width != sshNoticeRuleWidth {
+				t.Fatalf("%s宽度 %d != %d", name, width, sshNoticeRuleWidth)
+			}
+			for i, line := range lines {
+				visible := testSGR.ReplaceAllString(line, "")
+				if displayWidth(visible) != width {
+					t.Fatalf("%s第 %d 行宽度 %d != %d：%q", name, i+1, displayWidth(visible), width, line)
+				}
+			}
+		}
+		for i, line := range strings.Split(strings.TrimSuffix(string(ansi), "\n"), "\n") {
+			if !strings.HasSuffix(line, sgrReset) {
+				t.Fatalf("彩色版第 %d 行没有重置颜色：%q", i+1, line)
+			}
+		}
+		return bare, string(plain)
+	}
+
+	t.Run("带节假日折扣", func(t *testing.T) {
+		b := SSHBanner{
+			Enabled: true, Title: "Bursar", PolicyLines: []string{"1. 不提供远程桌面。", "2. 数据放在 /mnt 下。"}, SkipUsers: []string{"root"},
+			Holiday: &SSHBannerHoliday{
+				Name: "双旦连享", DiscountEnabled: true, DiscountRate: 0.5, AtmosphereEffect: "snow",
+				StartAt: time.Date(2026, 12, 24, 0, 0, 0, 0, beijingLocation),
+				EndAt:   time.Date(2026, 12, 26, 23, 59, 0, 0, beijingLocation),
+			},
+		}
+		ansi, plain := renderSSHBanner(b, "https://gpu.example.com")
+		_, text := check(t, ansi, plain)
+		for _, want := range []string{
+			"██████╗ ██╗   ██╗██████╗ ███████╗ █████╗ ██████╗",
+			"Bursar | 集群使用规范与提醒", "1. 不提供远程桌面。", "2. 数据放在 /mnt 下。",
+			"[节假日特惠] 双旦连享  [算力半价] GPU/CPU 5 折优惠 (0.5x)",
+			"活动时段: 2026-12-24 00:00 ~ 2026-12-26 23:59 (UTC+8)",
+			"祝节日快乐、实验顺利、Loss 稳步收敛、早日 Accept!",
+			"平台入口: https://gpu.example.com/user/notifications",
+		} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("缺少 %q：\n%s", want, text)
+			}
+		}
+		if strings.Contains(text, "+====") && strings.Count(text, "+====") > 2 {
+			t.Fatalf("不应出现两层分隔线：\n%s", text)
+		}
+		for _, want := range []string{
+			"\x1b[1;97;41m 节假日特惠 \x1b[0m",
+			"\x1b[1;92m      *      \x1b[0m",
+			"\x1b[1;93m     |||     \x1b[0m",
+			"\x1b[1;30;102m 算力半价 \x1b[0m",
+			"\x1b[1;93mGPU/CPU 5 折优惠 (0.5x)\x1b[0m",
+			"\x1b[1;97m祝节日快乐、实验顺利、Loss 稳步收敛、早日 Accept!\x1b[0m",
+		} {
+			if !strings.Contains(string(ansi), want) {
+				t.Fatalf("缺少配色 %q：\n%q", want, ansi)
+			}
+		}
+		if strings.Contains(string(plain), "\x1b") {
+			t.Fatalf("纯文本版不应包含转义序列：%q", plain)
+		}
+		if strings.Contains(text, "root") {
+			t.Fatalf("跳过名单不应出现在横幅里：\n%s", text)
+		}
+	})
+
+	t.Run("免费活动与无折扣", func(t *testing.T) {
+		b := SSHBanner{Enabled: true, Title: "Bursar", PolicyLines: []string{"规则"}}
+		ansi, plain := renderSSHBanner(b, "")
+		if _, text := check(t, ansi, plain); strings.Contains(text, "节假日特惠") || strings.Contains(text, "://") {
+			t.Fatalf("没有节假日与网址时不应出现对应区块：\n%s", text)
+		}
+		b.Holiday = &SSHBannerHoliday{Name: "春节", DiscountEnabled: true, DiscountRate: 0, StartAt: time.Now().Add(-time.Hour), EndAt: time.Now().Add(time.Hour)}
+		ansi, plain = renderSSHBanner(b, "")
+		if _, text := check(t, ansi, plain); !strings.Contains(text, "[算力免费] GPU/CPU 免费") {
+			t.Fatalf("免费活动：\n%s", text)
+		}
+		b.Holiday = &SSHBannerHoliday{Name: "普通活动", DiscountEnabled: false, DiscountRate: 1, StartAt: time.Now(), EndAt: time.Now().Add(time.Hour)}
+		ansi, plain = renderSSHBanner(b, "")
+		if _, text := check(t, ansi, plain); strings.Contains(text, "算力半价") || strings.Contains(text, "算力优惠") ||
+			strings.Contains(text, "算力免费") || !strings.Contains(text, "[节假日特惠] 普通活动") {
+			t.Fatalf("无折扣活动：\n%s", text)
+		}
+	})
+
+	t.Run("清理控制序列与限制行数", func(t *testing.T) {
+		lines := make([]string, sshBannerPolicyMaxLines+3)
+		for i := range lines {
+			lines[i] = "规则" + string(rune('A'+i))
+		}
+		b := SSHBanner{
+			Enabled: true, Title: "\x1b[2J\x1b]0;pwned\x07标题", PolicyLines: lines,
+			Holiday: &SSHBannerHoliday{Name: "\x1b[31m活动\r\n第二行", StartAt: time.Now(), EndAt: time.Now().Add(time.Hour)},
+		}
+		ansi, plain := renderSSHBanner(b, "https://gpu.example.com/\x1b[31m")
+		_, text := check(t, ansi, plain)
+		if strings.Contains(text, "pwned") || strings.Contains(text, "\x1b") {
+			t.Fatalf("控制序列未被清理：\n%s", text)
+		}
+		if strings.Contains(text, "规则Z") || strings.Contains(text, "规则"+string(rune('A'+sshBannerPolicyMaxLines))) {
+			t.Fatalf("应只渲染前 %d 行：\n%s", sshBannerPolicyMaxLines, text)
+		}
+	})
+
+	t.Run("字符画与配色主题", func(t *testing.T) {
+		art := "██╗  ██╗██╗\n╚═╝  ╚═╝╚═╝"
+		b := SSHBanner{
+			Enabled: true, Title: "Bursar", Theme: "pink", Subtitle: "自定义副标题",
+			ASCIIArt: art, PolicyLines: []string{"规则一"},
+			Holiday: &SSHBannerHoliday{Name: "双旦连享", DiscountEnabled: true, DiscountRate: 0.5, AtmosphereEffect: "snow", StartAt: time.Now(), EndAt: time.Now().Add(time.Hour)},
+		}
+		ansi, plain := renderSSHBanner(b, "https://gpu.example.com")
+		_, text := check(t, ansi, plain)
+		for _, want := range []string{"Bursar | 自定义副标题", "规则一", "[节假日特惠] 双旦连享  [算力半价] GPU/CPU 5 折优惠 (0.5x)"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("缺少 %q：\n%s", want, text)
+			}
+		}
+		if strings.Contains(text, "██╗  ██╗██╗") {
+			t.Fatalf("节假日期间应用节日动态 Logo 替换普通字符画：\n%s", text)
+		}
+		pal := sshBannerPaletteFor("pink")
+		for _, want := range []string{
+			"\x1b[" + pal.border + "m┏",
+			"\x1b[" + pal.policy + "m规则一",
+			"\x1b[" + sgrCriticalBadge + "m 节假日特惠 ",
+			"\x1b[" + sgrHolidayGreen + "m      *      ",
+			"\x1b[" + sgrHolidayGold + "m     |||     ",
+		} {
+			if !strings.Contains(string(ansi), want) {
+				t.Fatalf("缺少配色 %q：\n%q", want, ansi)
+			}
+		}
+		if strings.Contains(string(plain), "\x1b") {
+			t.Fatalf("纯文本版不应包含转义序列：%q", plain)
+		}
+	})
+
+	t.Run("各氛围特效图形与对齐", func(t *testing.T) {
+		for _, tc := range []struct {
+			effect string
+			want   string
+			colors []string
+		}{
+			{"snow", "*******", []string{sgrHolidayGreen, sgrHolidayGold}},
+			{"lantern_fireworks", "(#####)", []string{sgrHolidayRed, sgrHolidayGold}},
+			{"confetti", "--  *  --", []string{sgrHolidayGold, sgrHolidayCyan, sgrHolidayMagenta}},
+			{"petals", "(*)", []string{sgrHolidayMagenta, sgrHolidayWhite}},
+			{"matrix", "</>", []string{sgrHolidayGreen}},
+			{"halloween", ".-\"-.", []string{sgrHolidayGreen, sgrHolidayOrange, sgrHolidayGold}},
+			{"moonlight", "/   )", []string{sgrHolidayGold, sgrHolidayCyan}},
+			{"fireflies", "*", []string{sgrHolidayGold, sgrHolidayCyan}},
+			{"unknown", "*", []string{sgrHolidayGold, sgrHolidayCyan}},
+		} {
+			b := SSHBanner{
+				Enabled: true, Title: "Bursar", PolicyLines: []string{"规则"},
+				Holiday: &SSHBannerHoliday{Name: "测试活动", DiscountEnabled: true, DiscountRate: 0.5, AtmosphereEffect: tc.effect,
+					StartAt: time.Date(2026, 12, 24, 0, 0, 0, 0, beijingLocation), EndAt: time.Date(2026, 12, 26, 23, 59, 0, 0, beijingLocation)},
+			}
+			ansi, plain := renderSSHBanner(b, "")
+			_, text := check(t, ansi, plain)
+			if !strings.Contains(text, tc.want) {
+				t.Fatalf("特效 %q 缺少图形 %q：\n%s", tc.effect, tc.want, text)
+			}
+			if strings.Contains(string(plain), "\x1b") {
+				t.Fatalf("特效 %q 纯文本版不应包含转义序列", tc.effect)
+			}
+			for _, sgr := range tc.colors {
+				if !strings.Contains(string(ansi), "\x1b["+sgr+"m") {
+					t.Fatalf("特效 %q 缺少颜色 %q：\n%q", tc.effect, sgr, ansi)
+				}
+			}
+		}
+	})
+
+	t.Run("字符画清理与裁剪", func(t *testing.T) {
+		art := "\x1b[31m██╗\x1b[0m\x07  \r\n" + strings.Repeat("█", sshNoticeTextWidth+10) +
+			"\n\n" + strings.Repeat("x\n", sshBannerASCIIArtMaxLines+3)
+		b := SSHBanner{Enabled: true, Title: "Bursar", Theme: "emerald", ASCIIArt: art}
+		ansi, plain := renderSSHBanner(b, "")
+		_, text := check(t, ansi, plain)
+		if strings.Contains(text, "\x1b") || strings.Contains(text, strings.Repeat("█", sshNoticeTextWidth+1)) {
+			t.Fatalf("字符画未被清理或裁剪：\n%s", text)
+		}
+		if !strings.Contains(text, "██╗") {
+			t.Fatalf("清理后应保留字符画内容：\n%s", text)
+		}
+	})
+}
+
+func TestRenderSSHCombinedBannerAndNotices(t *testing.T) {
+	allowed := append(append([]string{}, testSGRCodes...),
+		sgrBannerTitle, sgrBannerGold, sgrBannerGreen,
+		sgrHolidayRed, sgrHolidayGreen, sgrHolidayGold, sgrHolidayMagenta, sgrHolidayCyan, sgrHolidayWhite, sgrHolidayOrange, sgrHolidayGreenBadge,
+	)
+	b := SSHBanner{
+		Enabled: true, Title: "Bursar", PolicyLines: []string{"1. 不提供远程桌面。"}, SkipUsers: []string{"root"},
+		Holiday: &SSHBannerHoliday{
+			Name: "双旦连享", DiscountEnabled: true, DiscountRate: 0.5, AtmosphereEffect: "snow",
+			StartAt: time.Date(2026, 12, 24, 0, 0, 0, 0, beijingLocation),
+			EndAt:   time.Date(2026, 12, 26, 23, 59, 0, 0, beijingLocation),
+		},
+	}
+	u := testNoticeUser(1, testNotice("high", "欠费提醒", "余额不足"))
+	u.LocalUsername = "alice"
+	ansi, plain := renderSSHCombinedBannerAndNotices(b, u, "https://gpu.example.com")
+	for _, m := range testSGR.FindAllSubmatch(ansi, -1) {
+		if !slices.Contains(allowed, string(m[1])) {
+			t.Fatalf("出现了配色之外的控制序列 %q：%q", m[0], ansi)
+		}
+	}
+	for name, text := range map[string]string{"彩色版去掉颜色后": testSGR.ReplaceAllString(string(ansi), ""), "纯文本版": string(plain)} {
+		lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+		width := displayWidth(testSGR.ReplaceAllString(lines[0], ""))
+		if width != sshNoticeRuleWidth {
+			t.Fatalf("%s宽度 %d != %d", name, width, sshNoticeRuleWidth)
+		}
+		top, divider, bottom := 0, 0, 0
+		for i, line := range lines {
+			visible := testSGR.ReplaceAllString(line, "")
+			if displayWidth(visible) != width {
+				t.Fatalf("%s第 %d 行宽度 %d != %d：%q", name, i+1, displayWidth(visible), width, line)
+			}
+			switch {
+			case strings.HasPrefix(visible, "┏"), strings.HasPrefix(visible, "+"):
+				top++
+			case strings.HasPrefix(visible, "┣"):
+				divider++
+			case strings.HasPrefix(visible, "┗"):
+				bottom++
+			}
+		}
+		if name == "纯文本版" {
+			if top != 3 || strings.Count(text, "\n+===") != 2 {
+				t.Fatalf("纯文本版应只有一个框和一条分隔线：\n%s", text)
+			}
+		} else if top != 1 || divider != 1 || bottom != 1 {
+			t.Fatalf("彩色版应有且只有一个外框与一条分隔线：top=%d divider=%d bottom=%d\n%s", top, divider, bottom, text)
+		}
+	}
+	for _, want := range []string{
+		"██████╗ ██╗   ██╗██████╗ ███████╗ █████╗ ██████╗",
+		"Bursar | 集群使用规范与提醒", "1. 不提供远程桌面。",
+		"[节假日特惠] 双旦连享  [算力半价] GPU/CPU 5 折优惠 (0.5x)",
+		"[重要提醒] GPU-OPS | 你有 1 条未读消息", "[重要] 欠费提醒 (12-21 14:03)", "余额不足",
+		"平台入口: https://gpu.example.com/user/notifications",
+		"登录网页点击右上角铃铛「标为已读」后，本提醒将在 1 分钟内自动消失",
+	} {
+		if !strings.Contains(string(plain), want) {
+			t.Fatalf("合并框缺少 %q：\n%s", want, plain)
+		}
+	}
+	if strings.Count(string(plain), "平台入口:") != 1 {
+		t.Fatalf("平台入口只应出现一次：\n%s", plain)
+	}
+	// 个人消息为 high 时外框与分隔线使用黄色。
+	for _, want := range []string{"\x1b[" + sgrHigh + "m┏", "\x1b[" + sgrHigh + "m┣"} {
+		if !strings.Contains(string(ansi), want) {
+			t.Fatalf("缺少配色 %q：\n%q", want, ansi)
+		}
+	}
+	// critical 提升为红色外框；普通消息沿用横幅主题边框。
+	uCritical := testNoticeUser(1, testNotice("critical", "紧急", "正文"))
+	if ansiCritical, _ := renderSSHCombinedBannerAndNotices(b, uCritical, ""); !strings.Contains(string(ansiCritical), "\x1b["+sgrCritical+"m┏") {
+		t.Fatalf("紧急消息应把外框提升为红色：\n%q", ansiCritical)
+	}
+	uNormal := testNoticeUser(1, testNotice("normal", "普通", "正文"))
+	if ansiNormal, _ := renderSSHCombinedBannerAndNotices(b, uNormal, ""); !strings.Contains(string(ansiNormal), "\x1b[1;96m┏") {
+		t.Fatalf("普通消息应沿用横幅主题边框：\n%q", ansiNormal)
+	}
+}
+
+func TestBoxDrawingRuneWidth(t *testing.T) {
+	for _, r := range []rune{'█', '╗', '╔', '═', '║', '╚', '╝', '╠', '╣', '╦', '╩', '╬'} {
+		if got := runeDisplayWidth(r); got != 1 {
+			t.Fatalf("框线字符 %q 占 %d 列，应为 1 列", r, got)
+		}
+	}
+}
+
+func TestSSHBannerThemes(t *testing.T) {
+	for _, tc := range []struct{ theme, border, title, policy, accent string }{
+		{"cyan", "1;96", "1;97", "1;96", "1;97"},
+		{"pink", "1;95", "38;5;205", "38;5;205", "1;93"},
+		{"festive", "1;91", "1;93", "1;97", "1;93"},
+		{"emerald", "1;92", "1;96", "1;92", "1;96"},
+		{"amber", "1;93", "1;97", "1;93", "1;97"},
+		{"violet", "1;95", "1;94", "1;95", "1;94"},
+		{"unknown", "1;96", "1;97", "1;96", "1;97"},
+		{"", "1;96", "1;97", "1;96", "1;97"},
+	} {
+		p := sshBannerPaletteFor(tc.theme)
+		if p.border != tc.border || p.title != tc.title || p.policy != tc.policy || p.accent != tc.accent {
+			t.Fatalf("主题 %q 调色板：%+v", tc.theme, p)
+		}
+	}
+}
+
 func TestSanitizeNoticeText(t *testing.T) {
 	for _, tc := range []struct{ name, in, want string }{
 		{"普通文本", "节点 60009：GPU 2, 3 空闲（80%）", "节点 60009：GPU 2, 3 空闲（80%）"},

@@ -57,6 +57,12 @@ func (c *testNoticeController) set(etag string, users ...SSHNoticeUser) {
 	c.etag, c.resp = etag, SSHNoticesResponse{NodeID: "60001", PublicBaseURL: "https://gpu.example.com", Users: users}
 }
 
+func (c *testNoticeController) setWithBanner(etag string, banner *SSHBanner, users ...SSHNoticeUser) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.etag, c.resp = etag, SSHNoticesResponse{NodeID: "60001", PublicBaseURL: "https://gpu.example.com", Users: users, Banner: banner}
+}
+
 func (c *testNoticeController) fail(status int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -107,6 +113,7 @@ func newTestNoticeSync(t *testing.T) *testNoticeSync {
 		sshNotices: sshNoticeConfig{
 			enabled: true, interval: time.Hour, dir: filepath.Join(root, "notices"),
 			profileScript: filepath.Join(root, "profile.d", "99-gpuops-notices.sh"), zshProfile: filepath.Join(root, "zprofile"),
+			legacyBanner: filepath.Join(root, "profile.d", "00-legacy-banner.sh"),
 		},
 	}
 	n := &testNoticeSync{
@@ -544,6 +551,7 @@ func TestSSHNoticeConfigFromEnv(t *testing.T) {
 	defaults := sshNoticeConfig{
 		enabled: true, interval: time.Minute, dir: "/run/gpuops-ssh-notices",
 		profileScript: "/etc/profile.d/99-gpuops-notices.sh", zshProfile: "/etc/zsh/zprofile",
+		legacyBanner: "",
 	}
 	with := func(change func(*sshNoticeConfig)) sshNoticeConfig {
 		cfg := defaults
@@ -564,11 +572,15 @@ func TestSSHNoticeConfigFromEnv(t *testing.T) {
 			with(func(c *sshNoticeConfig) {
 				c.dir, c.profileScript, c.zshProfile = "/srv/notices", "/opt/p.sh", "/opt/zprofile"
 			}), true},
+		"旧横幅路径": {map[string]string{"SSH_NOTICES_LEGACY_BANNER": "/srv/legacy.sh"},
+			with(func(c *sshNoticeConfig) { c.legacyBanner = "/srv/legacy.sh" }), true},
 		"不处理 zsh":   {map[string]string{"SSH_NOTICES_ZSH_PROFILE": "off"}, with(func(c *sshNoticeConfig) { c.zshProfile = "" }), true},
 		"相对路径":      {map[string]string{"SSH_NOTICES_DIR": "notices"}, with(func(c *sshNoticeConfig) { c.dir = "notices" }), false},
 		"根目录":       {map[string]string{"SSH_NOTICES_DIR": "/"}, with(func(c *sshNoticeConfig) { c.dir = "/" }), false},
 		"会被脚本展开的路径": {map[string]string{"SSH_NOTICES_DIR": "/run/$(id)"}, with(func(c *sshNoticeConfig) { c.dir = "/run/$(id)" }), false},
-		"带引号的路径":    {map[string]string{"SSH_NOTICES_PROFILE_SCRIPT": "/etc/a'b.sh"}, with(func(c *sshNoticeConfig) { c.profileScript = "/etc/a'b.sh" }), false},
+		"带引号的路径": {map[string]string{"SSH_NOTICES_PROFILE_SCRIPT": "/etc/a'b.sh"}, with(func(c *sshNoticeConfig) {
+			c.profileScript = "/etc/a'b.sh"
+		}), false},
 	} {
 		got := sshNoticeConfigFromEnv(func(key string) string { return tc.env[key] })
 		if got != tc.want {
@@ -613,6 +625,219 @@ func TestSSHNoticesResponseDecoding(t *testing.T) {
 	if u.LocalUsername != "alice" || u.UnreadCount != 7 || !u.HasRealtimeChannel || !u.HasNotificationEmail || len(u.Notices) != 1 || u.Notices[0].Priority != "high" ||
 		u.Notices[0].Title != "余额不足" || u.Notices[0].Body != "正文" || !u.Notices[0].CreatedAt.Equal(time.Date(2026, 12, 21, 6, 30, 0, 0, time.UTC)) {
 		t.Fatalf("%+v", u)
+	}
+}
+
+func testBanner() *SSHBanner {
+	return &SSHBanner{
+		Enabled: true, Title: "Bursar", PolicyLines: []string{"1. 不提供远程桌面。", "2. 数据放在 /mnt 下。"}, SkipUsers: []string{"root", "alice"},
+		Holiday: &SSHBannerHoliday{
+			Name: "双旦连享", DiscountEnabled: true, DiscountRate: 0.5, AtmosphereEffect: "snow",
+			StartAt: time.Date(2026, 12, 24, 0, 0, 0, 0, beijingLocation),
+			EndAt:   time.Date(2026, 12, 26, 23, 59, 0, 0, beijingLocation),
+		},
+	}
+}
+
+func TestSSHNoticeSyncBannerFiles(t *testing.T) {
+	old := syscall.Umask(0o077) // 权限不能取决于 umask
+	defer syscall.Umask(old)
+	n := newTestNoticeSync(t)
+	n.controller.setWithBanner(`W/"1"`, testBanner(), testUserWith("alice", "一"))
+	n.sync(t.Context())
+	n.expectFiles("首次写入", "_banner.ansi", "_banner.plain", "_banner.skip", "alice.ansi", "alice.plain")
+
+	for _, name := range []string{"_banner.ansi", "_banner.plain", "_banner.skip"} {
+		st, err := os.Lstat(n.path(name))
+		if err != nil || st.Mode() != 0o644 {
+			t.Fatalf("%s：权限 %v err=%v，应为 0644", name, st.Mode(), err)
+		}
+		if sys := st.Sys().(*syscall.Stat_t); int(sys.Uid) != os.Geteuid() || int(sys.Gid) != os.Getegid() {
+			t.Fatalf("%s：属主 %d:%d，应为 %d:%d", name, sys.Uid, sys.Gid, os.Geteuid(), os.Getegid())
+		}
+	}
+	if st, err := os.Lstat(n.path("alice.ansi")); err != nil || st.Mode() != 0o600 {
+		t.Fatalf("个人横幅仍应为 0600：%v err=%v", st.Mode(), err)
+	}
+	if got := n.read("_banner.skip"); got != "root\nalice\n" {
+		t.Fatalf("跳过名单：%q", got)
+	}
+	plain := n.read("_banner.plain")
+	for _, want := range []string{"Bursar | 集群使用规范与提醒", "不提供远程桌面", "[节假日特惠] 双旦连享  [算力半价] GPU/CPU 5 折优惠 (0.5x)"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("横幅缺少 %q：\n%s", want, plain)
+		}
+	}
+	if strings.Contains(n.read("_banner.ansi"), "Bursar") == false || !strings.Contains(n.read("_banner.ansi"), "\x1b") {
+		t.Fatalf("彩色横幅：%q", n.read("_banner.ansi"))
+	}
+
+	// 内容不变时不重写。
+	before, err := os.Stat(n.path("_banner.ansi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.sync(t.Context())
+	after, err := os.Stat(n.path("_banner.ansi"))
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("内容不变时不应重写横幅：%v err=%v", after, err)
+	}
+
+	// 关闭横幅：只删除 _banner.*，个人横幅保留。
+	n.controller.setWithBanner(`W/"2"`, &SSHBanner{Enabled: false, Title: "Bursar", PolicyLines: []string{}, SkipUsers: []string{"root"}}, testUserWith("alice", "一"))
+	n.sync(t.Context())
+	n.expectFiles("关闭横幅", "alice.ansi", "alice.plain")
+
+	// 没有个人未读消息时也要写入横幅。
+	n.controller.setWithBanner(`W/"3"`, testBanner())
+	n.sync(t.Context())
+	n.expectFiles("没有未读消息", "_banner.ansi", "_banner.plain", "_banner.skip")
+	if st, err := os.Stat(n.cfg.dir); err != nil || st.Mode().Perm() != 0o711 {
+		t.Fatalf("目录权限 %v err=%v", st.Mode(), err)
+	}
+
+	// 卸载（退出）时全部撤下。
+	if err := n.apply(&SSHNoticesResponse{}); err != nil {
+		t.Fatal(err)
+	}
+	n.expectFiles("卸载后")
+}
+
+// 横幅启用且不在跳过名单时，个人文件合并集群横幅与未读消息；跳过账号只写个人消息。
+func TestSSHNoticeSyncMergesBannerWithPersonalNotices(t *testing.T) {
+	n := newTestNoticeSync(t)
+	banner := testBanner()
+	banner.SkipUsers = []string{"bob"}
+	n.controller.setWithBanner(`W/"1"`, banner, testUserWith("alice", "给 alice 的消息"), testUserWith("bob", "给 bob 的消息"))
+	n.sync(t.Context())
+	n.expectFiles("首次写入", "_banner.ansi", "_banner.plain", "_banner.skip", "alice.ansi", "alice.plain", "bob.ansi", "bob.plain")
+
+	merged := n.read("alice.plain")
+	for _, want := range []string{"Bursar | 集群使用规范与提醒", "不提供远程桌面", "[节假日特惠] 双旦连享", "给 alice 的消息", "GPU-OPS | 你有 1 条未读消息"} {
+		if !strings.Contains(merged, want) {
+			t.Fatalf("合并框缺少 %q：\n%s", want, merged)
+		}
+	}
+	if strings.Count(merged, "\n+===") != 2 || strings.Count(merged, "平台入口:") != 1 {
+		t.Fatalf("合并框应只有一个外框和一个平台入口：\n%s", merged)
+	}
+	if !strings.Contains(n.read("alice.ansi"), "┣") {
+		t.Fatalf("彩色合并框缺少分隔线：\n%q", n.read("alice.ansi"))
+	}
+	if strings.Contains(n.read("_banner.plain"), "给 alice 的消息") {
+		t.Fatalf("_banner.plain 不应包含个人消息：\n%s", n.read("_banner.plain"))
+	}
+
+	skipped := n.read("bob.plain")
+	if !strings.Contains(skipped, "给 bob 的消息") || strings.Contains(skipped, "集群使用规范与提醒") || strings.Contains(skipped, "双旦连享") {
+		t.Fatalf("跳过账号只应写个人消息：\n%s", skipped)
+	}
+}
+
+func TestSSHNoticeSyncBannerSkipUsers(t *testing.T) {
+	n := newTestNoticeSync(t)
+	banner := testBanner()
+	banner.SkipUsers = []string{"", "../evil", "_banner", "root", "root", "bob", "a b"}
+	n.controller.setWithBanner(`W/"1"`, banner)
+	n.sync(t.Context())
+	if got := n.read("_banner.skip"); got != "root\nbob\n" {
+		t.Fatalf("跳过名单应过滤非法名字并去重：%q", got)
+	}
+}
+
+func TestSSHNoticeSyncLegacyBanner(t *testing.T) {
+	n := newTestNoticeSync(t)
+	legacy := n.cfg.legacyBanner
+	disabled := legacy + sshBannerLegacyDisabledSuffix
+	if err := os.WriteFile(legacy, []byte("echo legacy\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 启用横幅：旧静态横幅改名为 .disabled-by-gpuops。
+	n.controller.setWithBanner(`W/"1"`, testBanner())
+	n.sync(t.Context())
+	if _, err := os.Lstat(legacy); !os.IsNotExist(err) {
+		t.Fatalf("旧横幅应已改名：%v", err)
+	}
+	if raw, err := os.ReadFile(disabled); err != nil || string(raw) != "echo legacy\n" {
+		t.Fatalf("停用的旧横幅内容：%q err=%v", raw, err)
+	}
+
+	// 停用横幅：恢复旧横幅。
+	n.controller.setWithBanner(`W/"2"`, &SSHBanner{Enabled: false, Title: "Bursar", PolicyLines: []string{}, SkipUsers: []string{}})
+	n.sync(t.Context())
+	if raw, err := os.ReadFile(legacy); err != nil || string(raw) != "echo legacy\n" {
+		t.Fatalf("恢复的旧横幅内容：%q err=%v", raw, err)
+	}
+	if _, err := os.Lstat(disabled); !os.IsNotExist(err) {
+		t.Fatalf("恢复后不应残留 .disabled-by-gpuops：%v", err)
+	}
+
+	// 再次启用后卸载，应恢复旧横幅。
+	n.controller.setWithBanner(`W/"3"`, testBanner())
+	n.sync(t.Context())
+	if _, err := os.Lstat(disabled); err != nil {
+		t.Fatalf("应再次停用旧横幅：%v", err)
+	}
+	if err := n.apply(&SSHNoticesResponse{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(legacy); err != nil {
+		t.Fatalf("卸载后应恢复旧横幅：%v", err)
+	}
+
+	// 两个文件都存在时保留现状，不覆盖已有的旧横幅。
+	n.controller.setWithBanner(`W/"4"`, testBanner())
+	n.sync(t.Context())
+	if err := os.WriteFile(legacy, []byte("echo new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	n.controller.setWithBanner(`W/"5"`, &SSHBanner{Enabled: false, Title: "Bursar", PolicyLines: []string{}, SkipUsers: []string{}})
+	n.sync(t.Context())
+	if raw, _ := os.ReadFile(legacy); string(raw) != "echo new\n" {
+		t.Fatalf("已有旧横幅时不应被覆盖：%q", raw)
+	}
+	if _, err := os.Stat(disabled); err != nil {
+		t.Fatalf("另一份 .disabled-by-gpuops 应保留：%v", err)
+	}
+}
+
+func TestSSHNoticeSyncRestoresLegacyWithoutNoticeDir(t *testing.T) {
+	n := newTestNoticeSync(t)
+	legacy := n.cfg.legacyBanner
+	disabled := legacy + sshBannerLegacyDisabledSuffix
+	if err := os.WriteFile(disabled, []byte("echo legacy\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	n.controller.setWithBanner(`W/"1"`, &SSHBanner{Enabled: false, Title: "Bursar", PolicyLines: []string{}, SkipUsers: []string{}})
+	n.sync(t.Context())
+	if raw, err := os.ReadFile(legacy); err != nil || string(raw) != "echo legacy\n" {
+		t.Fatalf("横幅目录不存在时也应恢复旧横幅：%q err=%v", raw, err)
+	}
+	if _, err := os.Lstat(disabled); !os.IsNotExist(err) {
+		t.Fatalf("恢复后不应残留 .disabled-by-gpuops：%v", err)
+	}
+}
+
+func TestSSHNoticeSyncLegacyBannerSkipsSymlink(t *testing.T) {
+	n := newTestNoticeSync(t)
+	victim := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(victim, []byte("原内容"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, n.cfg.legacyBanner); err != nil {
+		t.Fatal(err)
+	}
+	n.controller.setWithBanner(`W/"1"`, testBanner())
+	n.sync(t.Context())
+	if st, err := os.Lstat(n.cfg.legacyBanner); err != nil || st.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("符号链接不应被改名：%v err=%v", st, err)
+	}
+	if raw, _ := os.ReadFile(victim); string(raw) != "原内容" {
+		t.Fatalf("链接目标被改动：%q", raw)
+	}
+	if _, err := os.Lstat(n.cfg.legacyBanner + sshBannerLegacyDisabledSuffix); !os.IsNotExist(err) {
+		t.Fatalf("不应生成 .disabled-by-gpuops：%v", err)
 	}
 }
 

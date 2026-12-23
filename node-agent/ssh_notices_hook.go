@@ -34,7 +34,7 @@ const (
 // 脚本由登录 shell 直接加载，出错会影响登录：前三行在非交互、没有终端（scp、rsync、ssh 执行命令）与嵌套 shell 里
 // 立即返回；其余部分放在子 shell 里，不在用户的环境里留下变量，失败也只是不显示。
 const sshNoticeProfileTemplate = sshNoticeScriptMarker + `
-# 由 gpu-node-agent 维护，手工修改会被覆盖。登录时显示当前账号在平台上的未读消息。
+# 由 gpu-node-agent 维护，手工修改会被覆盖。登录时只显示一个框：未读消息已与集群横幅合并，没有未读时只显示横幅。
 # 停用：给 gpu-node-agent 设置环境变量 SSH_NOTICES_ENABLED=false 并重启。
 case "$-" in *i*) ;; *) return 0 2>/dev/null || exit 0 ;; esac
 [ -t 1 ] || return 0 2>/dev/null || exit 0
@@ -43,11 +43,42 @@ export _GPUOPS_SSH_NOTICE_SHOWN=1
 (
   name=$(command id -un) || exit 0
   case "$name" in ''|*/*) exit 0 ;; esac
-  file=%[1]s/$name.ansi
-  if [ -n "${NO_COLOR:-}" ] || [ "${TERM:-dumb}" = dumb ]; then
-    file=%[1]s/$name.plain
+  plain=0
+  if [ -n "${NO_COLOR:-}" ] || [ "${TERM:-dumb}" = dumb ]; then plain=1; fi
+  skip=0
+  if [ -r %[1]s/_banner.skip ]; then
+    while IFS= read -r u || [ -n "$u" ]; do
+      if [ "$u" = "$name" ]; then skip=1; break; fi
+    done < %[1]s/_banner.skip
   fi
-  if [ -r "$file" ] && [ -s "$file" ]; then command cat "$file"; fi
+  # 优先显示个人文件：横幅启用且不在跳过名单时，它已合并了集群横幅与未读消息，只占一个框。
+  merged=0
+  if [ "$skip" -eq 0 ] && [ -r %[1]s/_banner.ansi ]; then merged=1; fi
+  file=%[1]s/$name.ansi
+  if [ "$plain" -eq 1 ]; then file=%[1]s/$name.plain; fi
+  if [ -r "$file" ] && [ -s "$file" ]; then
+    :
+  elif [ "$skip" -eq 0 ]; then
+    merged=1
+    file=%[1]s/_banner.ansi
+    if [ "$plain" -eq 1 ]; then file=%[1]s/_banner.plain; fi
+    if [ ! -r "$file" ] || [ ! -s "$file" ]; then file=; fi
+  else
+    file=
+  fi
+  if [ -n "$file" ]; then
+    if [ "$merged" -eq 1 ] && [ "$plain" -eq 0 ]; then command clear 2>/dev/null || true; fi
+    command cat "$file"
+    if [ "$merged" -eq 1 ]; then
+      host=$(command hostname 2>/dev/null || command uname -n 2>/dev/null || true)
+      now=$(command date '+%%Y-%%m-%%d %%H:%%M:%%S %%Z' 2>/dev/null || true)
+      if [ "$plain" -eq 0 ]; then
+        printf '\033[90m主机: %%s  |  用户: %%s  |  时间: %%s\033[0m\n\n' "$host" "$name" "$now"
+      else
+        printf '主机: %%s  |  用户: %%s  |  时间: %%s\n\n' "$host" "$name" "$now"
+      fi
+    fi
+  fi
 ) 2>/dev/null || true
 `
 

@@ -344,6 +344,7 @@ func TestAdminAuditRouteTableMatchesRegisteredRoutes(t *testing.T) {
 		"POST /api/admin/accounts/provision", "PUT /api/admin/power-users/:username/permissions",
 		"POST /api/admin/points-requests/:id/approve", "POST /api/users/:username/recharge",
 		"POST /api/admin/announcements", "PATCH /api/admin/announcements/:id", "POST /api/admin/announcements/reorder", "DELETE /api/admin/announcements/:id",
+		"PUT /api/admin/holidays/settings", "POST /api/admin/holidays/campaigns", "PUT /api/admin/holidays/campaigns/:id", "DELETE /api/admin/holidays/campaigns/:id",
 	} {
 		if !seen[must] {
 			t.Errorf("%s must be audited", must)

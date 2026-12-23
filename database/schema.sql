@@ -1355,3 +1355,31 @@ CREATE TABLE IF NOT EXISTS node_gpu_daily_usage (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (usage_date, node_id)
 );
+
+-- 节假日活动（0104）：在 [start_at, end_at) 内对 GPU 与 CPU 费用乘以 discount_rate，可自动通过积分申请并显示氛围特效；
+-- 已启用的活动时间不能重叠（由控制器检查）。总开关是 app_settings 的 holiday_mode_enabled，没有这一行时按开启处理
+CREATE TABLE IF NOT EXISTS holiday_campaigns (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    preset_key TEXT NOT NULL DEFAULT '',
+    start_at TIMESTAMPTZ NOT NULL,
+    end_at TIMESTAMPTZ NOT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    discount_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    discount_rate DOUBLE PRECISION NOT NULL DEFAULT 0.5 CHECK (discount_rate >= 0 AND discount_rate <= 1),
+    auto_approve_points_requests BOOLEAN NOT NULL DEFAULT FALSE,
+    auto_approve_max_amount DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (auto_approve_max_amount >= 0),
+    atmosphere_effect TEXT NOT NULL DEFAULT 'auto',
+    note TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT '',
+    updated_by TEXT NOT NULL DEFAULT '',
+    summary_sent_at TIMESTAMPTZ NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CHECK (end_at > start_at)
+);
+
+CREATE INDEX IF NOT EXISTS idx_holiday_campaigns_active
+    ON holiday_campaigns(enabled, start_at, end_at);
+CREATE INDEX IF NOT EXISTS idx_holiday_campaigns_summary
+    ON holiday_campaigns(summary_sent_at, end_at);

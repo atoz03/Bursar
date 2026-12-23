@@ -6,6 +6,7 @@ const Login = () => import("../views/pages/Login.vue");
 const UserBalance = () => import("../views/pages/UserBalance.vue");
 const UserNodes = () => import("../views/pages/UserNodes.vue");
 const UserUsage = () => import("../views/pages/UserUsage.vue");
+const UserAnnualReview = () => import("../views/pages/UserAnnualReview.vue");
 const UserProfile = () => import("../views/pages/UserProfile.vue");
 const UserNotices = () => import("../views/pages/UserNotices.vue");
 const UserRegister = () => import("../views/pages/UserRegister.vue");
@@ -34,6 +35,7 @@ const AdminPoints = () => import("../views/pages/AdminPoints.vue");
 const AdminProfile = () => import("../views/pages/AdminProfile.vue");
 const AdminDemo = () => import("../views/pages/AdminDemo.vue");
 const AdminSetup = () => import("../views/pages/AdminSetup.vue");
+const AdminFun = () => import("../views/pages/AdminFun.vue");
 
 function hasPointsAccess(): boolean {
   return !!(
@@ -80,6 +82,7 @@ export const router = createRouter({
         { path: "user/nodes", component: UserNodes },
         { path: "user/profile", component: UserProfile },
         { path: "user/usage", component: UserUsage },
+        { path: "user/annual-review", component: UserAnnualReview },
         { path: "user/notices", component: UserNotices },
         { path: "user/notifications", component: AdminNotifications },
         { path: "user/change-password", component: ChangePassword },
@@ -106,6 +109,7 @@ export const router = createRouter({
         { path: "admin/profile", component: AdminProfile },
         { path: "admin/demo", component: AdminDemo },
         { path: "admin/setup", component: AdminSetup },
+        { path: "admin/fun", component: AdminFun },
       ],
     },
   ],

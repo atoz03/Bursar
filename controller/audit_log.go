@@ -446,6 +446,7 @@ var (
 	auditTargetNode        = []string{"id", "node_id"}
 	auditTargetNodeAccount = []string{"node_id", "local_username"}
 	auditSSHListSummary    = []string{"node_id", "usernames", "billing_usernames", "local_username", "reason"}
+	auditHolidaySummary    = []string{"name", "start_at", "end_at", "enabled", "discount_enabled", "discount_rate", "auto_approve_points_requests", "auto_approve_max_amount"}
 	auditPermissionSummary = []string{
 		"can_view_board", "can_view_nodes", "can_manage_nodes", "can_manage_points", "can_points_users",
 		"can_points_batch_filtered", "can_points_batch_all", "can_points_records", "can_points_monthly",
@@ -501,6 +502,18 @@ var adminAuditRouteTable = []adminAuditRoute{
 	{"POST", "/api/admin/points-requests/:id/approve", adminAuditSpec{Action: "points_request.approve", TargetType: "points_request", Target: []string{"id"}, Summary: []string{"approved_amount", "review_note"}}},
 	{"POST", "/api/admin/points-requests/:id/reject", adminAuditSpec{Action: "points_request.reject", TargetType: "points_request", Target: []string{"id"}, Summary: []string{"review_note"}}},
 	{"POST", "/api/admin/prices", adminAuditSpec{Action: "price.set", TargetType: "gpu_model", Target: []string{"gpu_model"}, Summary: []string{"price_per_minute"}}},
+
+	// 节假日活动
+	{"PUT", "/api/admin/holidays/settings", adminAuditSpec{Action: "holiday.settings_set", TargetType: "settings", Summary: []string{"holiday_mode_enabled"}}},
+	{"POST", "/api/admin/holidays/campaigns", adminAuditSpec{Action: "holiday.campaign_create", TargetType: "holiday_campaign", ResponseTarget: "campaign.id", Summary: auditHolidaySummary}},
+	{"PUT", "/api/admin/holidays/campaigns/:id", adminAuditSpec{Action: "holiday.campaign_update", TargetType: "holiday_campaign", Target: []string{"id"}, Summary: auditHolidaySummary}},
+	{"DELETE", "/api/admin/holidays/campaigns/:id", adminAuditSpec{Action: "holiday.campaign_delete", TargetType: "holiday_campaign", Target: []string{"id"}}},
+
+	// 年度回顾
+	{"PUT", "/api/admin/annual-review/settings", adminAuditSpec{Action: "annual_review.settings_set", TargetType: "settings", Summary: []string{"enabled", "year", "greeting"}}},
+
+	// 统一动态 SSH 登录横幅
+	{"PUT", "/api/admin/ssh-banner/settings", adminAuditSpec{Action: "ssh_banner.settings_set", TargetType: "settings", Summary: []string{"enabled", "title", "show_holiday", "skip_users"}}},
 
 	// SSH 名单与节点策略
 	{"POST", "/api/admin/whitelist", adminAuditSpec{Action: "ssh.whitelist_upsert", TargetType: "ssh_list", Target: []string{"node_id"}, Summary: auditSSHListSummary}},
