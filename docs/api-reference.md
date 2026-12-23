@@ -163,7 +163,7 @@ Unread inbox messages of the accounts bound on the node, for [SSH login notices]
 }
 ```
 
-`users` lists only accounts with a binding on this node and unread messages; super administrators and bindings to missing platform accounts are left out. `notices` holds at most five, `critical` first and newest first within a priority, with `body` cut to 300 characters; the rest only count in `unread_count`. `has_realtime_channel` and `has_notification_email` mean the same as in the inbox response. `public_base_url` is empty when unset. The response carries an `ETag` that ignores `generated_at`, and a matching `If-None-Match` answers `304`. Titles and bodies can contain text written by other users, so strip control characters before printing them to a terminal, as the agent does.
+`users` lists only accounts with a binding on this node and unread messages; super administrators and bindings to missing platform accounts are left out. `notices` holds at most five, `critical` first and newest first within a priority, with `body` cut to 300 characters; the rest only count in `unread_count`. `has_realtime_channel` and `has_notification_email` mean the same as in the inbox response. `public_base_url` is empty when unset. The response also carries `banner` (omitted by older controllers): `enabled`, `title`, `theme`, `subtitle`, `ascii_art`, `policy_lines`, `skip_users`, and, during an active campaign with `show_holiday` on, a public `holiday` object (`name`, `discount_enabled`, `discount_rate`, `start_at`, `end_at`, `atmosphere_effect`). Auto-approval rules are never included. The response carries an `ETag` that ignores `generated_at`, and a matching `If-None-Match` answers `304`. Titles and bodies can contain text written by other users, so strip control characters before printing them to a terminal, as the agent does.
 
 ## User endpoints
 
@@ -536,6 +536,32 @@ Sync configuration:
 ```
 
 `GET /api/admin/backup/status` reports `ready=true` only when a successful backup exists within 36 hours and a successful isolated restore drill within 8 days.
+
+## Fun endpoints
+
+All routes below are optional features and can be switched off independently.
+
+### Holiday campaigns
+
+- `GET /api/user/holiday-active` (signed-in user): the currently active campaign, with `active` and `campaign` (`name`, `preset_key`, `start_at`, `end_at`, `discount_enabled`, `discount_rate`, `atmosphere_effect` with `auto` already resolved). `active` is `false` and `campaign` is `null` when nothing is active or the campaign has neither a discount nor an effect.
+- `GET /api/admin/holidays` (super administrator): `holiday_mode_enabled`, `active_campaign`, `campaigns` (newest start first), and `presets` (each preset's next window: `key`, `name`, `group`, `start_at`, `end_at`, `discount_rate`, `atmosphere_effect`).
+- `PUT /api/admin/holidays/settings`: `{"holiday_mode_enabled":false}`. The master switch lives in `app_settings` and defaults to `true`.
+- `POST /api/admin/holidays/campaigns`, `PUT /api/admin/holidays/campaigns/:id` (partial update), `DELETE /api/admin/holidays/campaigns/:id`. Campaign fields: `name` (required, max 60 characters), `preset_key`, `start_at`, `end_at` (RFC 3339 or Beijing time `YYYY-MM-DD HH:MM:SS`, at most 366 days), `enabled`, `discount_enabled`, `discount_rate` (0–1, default 0.5, `0` is free), `auto_approve_points_requests`, `auto_approve_max_amount` (per request, `0` unlimited), `atmosphere_effect` (`auto`, `none`, `snow`, `lantern_fireworks`, `confetti`, `petals`, `matrix`, `halloween`, `moonlight`, `fireflies`), and `note` (max 500 characters, admin only).
+- `GET /api/admin/holidays/campaigns/:id/audit`: `campaign`, `summary` (`request_count`, `unique_users`, `approved_points`, `users`, `usage_from`, `usage_to`, `billed_cost`, `estimated_saved`), and `requests` (auto-approved points requests).
+
+Errors: `invalid_name`, `invalid_preset`, `invalid_window`, `invalid_discount_rate`, `invalid_max_amount`, `invalid_effect`, `invalid_note` (400); `holiday_campaign_overlap`, `holiday_campaign_summarized` (409); `not_found` (404).
+
+Auto-approval applies only to general points requests: `reviewed_by` is `system:holiday`, `review_note` is `节假日自动审批：<campaign> (#<id>)`, and the credit method is `points_holiday_temp`. Super administrators see those fields; users and power users see an empty `reviewed_by` and `临时假期积分：<campaign>`. Related notification: `holiday.summary` (super administrators only, default priority `normal`), sent once per campaign about a minute after it ends; an HA standby does not send it.
+
+### Annual review
+
+- `GET /api/user/annual-review/status` and `GET /api/user/annual-review` (signed-in user): whether the feature is open for the configured year, and the caller's own report (usage hours, points, active days, streak, busiest day, hourly activity, persona, top node and GPU model, GPU-hours percentile). Returns `403 annual_review_disabled` when closed.
+- `GET /api/admin/annual-review/settings`, `PUT /api/admin/annual-review/settings` (super administrator): `enabled`, `year` (2020 onward), `greeting` (max 200 characters).
+- `GET /api/admin/annual-review/preview` (super administrator): computes the selected year for `username` (defaults to the caller) without changing settings; an unknown username reports that the account does not exist.
+
+### Dynamic SSH banner
+
+- `GET /api/admin/ssh-banner/settings`, `PUT /api/admin/ssh-banner/settings` (super administrator): `enabled`, `title` (default `Bursar`), `theme` (`cyan`, `pink`, `festive`, `emerald`, `amber`, `violet`), `subtitle`, `ascii_art` (max 12 lines × 72 columns), `policy_lines` (max 20), `show_holiday`, and `skip_users` (default empty). `PUT` changes only the fields present in the request. The banner is disabled by default.
 
 ## Error responses
 

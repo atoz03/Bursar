@@ -70,6 +70,19 @@ CONTROLLER_URL=https://gpu-ops.example.org balance-query
 
 The balance API requires a credential. On a managed node the helper reads it from `/etc/gpu-ops/query-token`. If you get an authentication error, ask your administrator to deploy that file — it is not something you can create yourself.
 
+## Holiday campaigns
+
+During a holiday campaign, GPU and CPU charges are billed at the campaign's discount, and a dismissible banner in the top bar shows the campaign name, discount, and end time.
+
+- The discount follows the time the usage was produced; running jobs do not need to restart, and the normal price returns when the campaign ends.
+- Node unit prices still show the undiscounted rate; your usage history shows what was actually charged.
+- **Temporary holiday points** credited during a campaign count as general points and reset at the start of the month.
+- Some campaigns show a page effect. Use the magic-wand icon at the top right to turn effects off for this browser; nothing plays when your system requests reduced motion.
+
+## Annual review
+
+When your administrator opens it, **Annual Review** (`/user/annual-review`) shows a personal year-in-review story: GPU and CPU hours, points spent, active days, longest streak, busiest day, 24-hour activity, peak hour, latest active time, top node and GPU model, and a schedule persona. You can replay the story, switch pages with the arrow keys, and save a keepsake card. The card is drawn in your browser and never uploaded.
+
 ## My Nodes
 
 **My Nodes** shows the nodes your accounts are bound to. When your administrator has set a shared SSH host, **Copy SSH** copies the login command, and **Export SSH Config** writes `~/.ssh/config` entries for the accounts you choose — `HostName` is the shared host, `Port` the node's port, and the `Host` alias the node ID — so `ssh <node ID>` works directly.
@@ -105,7 +118,7 @@ To hear about them without opening the platform, set up any of these on the **No
 - **Channels**: WeCom, Feishu, or DingTalk group robots, PushPlus or ServerChan (to WeChat), Telegram, Bark, ntfy, or a generic webhook. Regular users can have three, each with its own events, priority, and quiet hours. Use **Test** after saving.
 - **Email fallback** (on by default): a message that no channel or browser can deliver is emailed. After you first bind a notification email, everything of normal priority and above is included. Without one, mail goes to your registration email and only high priority and above, which leaves out free GPU alerts, GPU idle reminders, budget alerts, and profile review results. You can change the level or turn it off.
 
-When you log in to a node over SSH, the terminal also lists your unread messages, urgent ones first, up to five. After you mark them read under the bell, they disappear within about a minute. Only you can see them, and `scp`, `rsync`, and `ssh node command` are not affected.
+When you log in to a node over SSH, the terminal also lists your unread messages, urgent ones first, up to five. When your administrator has enabled the cluster's dynamic SSH banner, the same box starts with the cluster banner and its usage reminders, followed by your personal messages. After you mark them read under the bell, they disappear within about a minute. Only you can see them, and `scp`, `rsync`, and `ssh node command` are not affected.
 
 ## Registering and binding accounts
 

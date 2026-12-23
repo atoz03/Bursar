@@ -160,7 +160,9 @@ Agent 以 root 身份在用户可控的目录中操作，因此遇到以下情�
 
 ## SSH 登录提醒
 
-Agent 每分钟取回本节点已绑定账号的未读个人消息（`GET /api/agent/ssh-notices`），为每个账号写一份横幅到 `/run/gpuops-ssh-notices`：该目录归 root、其他用户无法列出，每个文件只有对应账号可读，消息中的控制字符会先去掉。登录脚本安装为 `/etc/profile.d/99-gpuops-notices.sh`，并在 `/etc/zsh/zprofile` 中以 `GPU-OPS SSH NOTICES` 标记维护一个区块，只在交互式登录 shell 中显示横幅。
+Agent 每分钟取回本节点已绑定账号的未读个人消息与集群动态 SSH 横幅（`GET /api/agent/ssh-notices`），为每个账号写一份横幅到 `/run/gpuops-ssh-notices`：该目录归 root、其他用户无法列出，每个文件只有对应账号可读，消息中的控制字符会先去掉。登录脚本安装为 `/etc/profile.d/99-gpuops-notices.sh`，并在 `/etc/zsh/zprofile` 中以 `GPU-OPS SSH NOTICES` 标记维护一个区块，只在交互式登录 shell 中显示横幅。
+
+控制器返回已启用的横幅时，Agent 会把集群横幅与使用提醒写入 `_banner.ansi`、`_banner.plain` 与 `_banner.skip`。有未读消息且不在跳过名单中的账号会得到单个合并框：上方是集群横幅，分隔线下方是个人消息；跳过名单中的账号只显示个人消息。没有未读消息的账号仍能看到集群横幅。
 
 | 变量 | 默认值 | 作用 |
 | --- | --- | --- |
@@ -169,6 +171,7 @@ Agent 每分钟取回本节点已绑定账号的未读个人消息（`GET /api/a
 | `SSH_NOTICES_DIR` | `/run/gpuops-ssh-notices` | 横幅目录 |
 | `SSH_NOTICES_PROFILE_SCRIPT` | `/etc/profile.d/99-gpuops-notices.sh` | 登录脚本 |
 | `SSH_NOTICES_ZSH_PROFILE` | `/etc/zsh/zprofile` | 写入区块的 zsh 登录文件；`off` 表示不改动 zsh |
+| `SSH_NOTICES_LEGACY_BANNER` | 空 | 可选：旧静态横幅路径。动态横幅生效时改名为 `.disabled-by-gpuops`，停用或卸载时恢复；为空表示不接管旧横幅 |
 
 安装脚本会重写 `/etc/gpu-cluster/node-agent.env`，因此这些变量请用 `sudo systemctl edit gpu-node-agent` 设置：写入 `[Service]` 与例如 `Environment=SSH_NOTICES_ENABLED=false`，再重启服务。
 

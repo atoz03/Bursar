@@ -25,6 +25,9 @@ Notable changes are recorded here. Releases follow [Semantic Versioning](https:/
 - **Browser notifications** — Web Push (VAPID, RFC 8291), turned on per browser.
 - **SSH login notices** — nodes list unread messages in a colored, closed-border banner at SSH login (`GET /api/agent/ssh-notices`); set `public_base_url` to add a link to the console.
 - **Announcement management** — pin, reorder, and edit announcements (`PATCH /api/admin/announcements/:id`, `POST /api/admin/announcements/reorder`, migration `0103`).
+- **Fun: holiday campaigns** — the new **Fun** workspace (`/admin/fun?tab=holidays`, super administrators) schedules holiday campaigns that apply one multiplier to GPU and CPU charges, optionally auto-approve general points requests (recorded as temporary holiday points), and play a page effect for users. 29 presets, overlap checks, a master switch, an audit drawer, and a one-time `holiday.summary` notification when a campaign ends (migration `0104`).
+- **Fun: annual review** — an optional personal year-in-review page (`/user/annual-review`) with usage hours, points, active days, streaks, hourly activity, top node and GPU model, and a schedule persona, plus an animated showcase, a keepsake card, and an admin preview panel (`/api/user/annual-review`, `/api/admin/annual-review/*`).
+- **Fun: dynamic SSH banner** — a cluster-level SSH login banner configured under `/admin/fun?tab=ssh-banner` (title, subtitle, six color themes, ASCII art presets, usage reminders, holiday emblem, skip list). When a user has unread personal notices, the cluster banner and notices share one single box with a clear `主机 | 用户 | 时间` footer; legacy static banners are taken over only when `SSH_NOTICES_LEGACY_BANNER` is explicitly set.
 
 ### Changed
 
@@ -58,6 +61,7 @@ Notable changes are recorded here. Releases follow [Semantic Versioning](https:/
 - Migrations `0096`–`0100` run automatically at startup. If `usage_records` holds millions of rows, build `idx_usage_username_timestamp` with `CREATE INDEX CONCURRENTLY` first, so that `0100` has nothing left to build; see [Operations](docs/operations.md#upgrades).
 - SSH key sync needs this version of the node agent. Syncing to a node with an older agent fails, and the user's page says so; sync again after upgrading it.
 - Migrations `0101`–`0103` also run at startup. SSH login notices appear once node agents are upgraded.
+- Migration `0104` adds `holiday_campaigns` and runs at startup. The dynamic SSH banner is disabled by default; upgrade node agents to render it and to merge it with personal notices.
 - Before relying on channels or browser push, check that their domains resolve to public addresses on the controller (a proxy's fake IPs in `198.18.0.0/15` are refused), and set a real `web_push_vapid_subject`; see the [administrator guide](docs/admin-guide.md#notifications).
 
 ## [0.1.1] - 2026-12-14

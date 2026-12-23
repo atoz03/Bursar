@@ -160,7 +160,9 @@ New content goes to a temporary file in `.ssh`, mode `0600` and owned by the acc
 
 ## SSH login notices
 
-Every minute the agent downloads the unread inbox messages of the accounts bound on the node (`GET /api/agent/ssh-notices`) and writes one banner per account to `/run/gpuops-ssh-notices`, a root-owned directory other users cannot list; each file is readable only by its account. Control characters are stripped from message text first. A login script, installed as `/etc/profile.d/99-gpuops-notices.sh` and as a managed block in `/etc/zsh/zprofile` between `GPU-OPS SSH NOTICES` markers, prints the banner in interactive login shells only.
+Every minute the agent downloads the unread inbox messages of the accounts bound on the node and the cluster's dynamic SSH banner (`GET /api/agent/ssh-notices`) and writes one banner per account to `/run/gpuops-ssh-notices`, a root-owned directory other users cannot list; each file is readable only by its account. Control characters are stripped from message text first. A login script, installed as `/etc/profile.d/99-gpuops-notices.sh` and as a managed block in `/etc/zsh/zprofile` between `GPU-OPS SSH NOTICES` markers, prints the banner in interactive login shells only.
+
+When the controller returns an enabled banner, the agent renders the cluster banner and its usage reminders into `_banner.ansi`, `_banner.plain`, and `_banner.skip`. Accounts with unread notices that are not on the skip list get one merged box with the cluster banner above a divider and their personal notices below; skipped accounts get only personal notices. Accounts with no unread notices still see the cluster banner.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
@@ -169,6 +171,7 @@ Every minute the agent downloads the unread inbox messages of the accounts bound
 | `SSH_NOTICES_DIR` | `/run/gpuops-ssh-notices` | Banner directory |
 | `SSH_NOTICES_PROFILE_SCRIPT` | `/etc/profile.d/99-gpuops-notices.sh` | Login script |
 | `SSH_NOTICES_ZSH_PROFILE` | `/etc/zsh/zprofile` | zsh login file that gets the block; `off` leaves zsh alone |
+| `SSH_NOTICES_LEGACY_BANNER` | empty | Optional path to an old static banner to rename to `.disabled-by-gpuops` while the dynamic banner is active and restore otherwise; empty disables legacy takeover |
 
 The installer rewrites `/etc/gpu-cluster/node-agent.env`, so set these with `sudo systemctl edit gpu-node-agent` — add `[Service]` and, for example, `Environment=SSH_NOTICES_ENABLED=false` — and restart the service.
 

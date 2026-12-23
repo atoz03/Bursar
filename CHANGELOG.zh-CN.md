@@ -25,6 +25,9 @@
 - **浏览器通知**——Web Push（VAPID，RFC 8291），按浏览器分别开启。
 - **SSH 登录提醒**——节点在 SSH 登录时用四面闭合的彩色横幅列出未读消息（`GET /api/agent/ssh-notices`）；设置 `public_base_url` 后附带控制台链接。
 - **公告管理**——公告可置顶、排序和编辑（`PATCH /api/admin/announcements/:id`、`POST /api/admin/announcements/reorder`，迁移 `0103`）。
+- **趣味：节假日活动**——新增 **趣味** 工作区（`/admin/fun?tab=holidays`，超级管理员）可安排节假日活动：GPU 与 CPU 费用同乘折扣、可选自动通过通用积分申请（记为临时假期积分）并向用户显示页面特效。提供 29 个推荐节日、时间重叠检查、总开关、审计抽屉，以及活动结束后发送一次的 `holiday.summary` 总结通知（迁移 `0104`）。
+- **趣味：年度回顾**——可选的个人年度回顾页（`/user/annual-review`），展示用量时长、积分、活跃天数、连续天数、逐小时活跃、常用节点与 GPU 型号及作息人设，并带动画展示页、纪念卡片与管理员预览面板（`/api/user/annual-review`、`/api/admin/annual-review/*`）。
+- **趣味：动态 SSH 登录横幅**——在 `/admin/fun?tab=ssh-banner` 配置的集群级 SSH 登录横幅（标题、副标题、六套配色主题、字符画预设、使用提醒、节日图案、跳过名单）。用户有未读个人消息时，集群横幅与个人消息合并到同一个框中，底部保留清晰的 `主机 | 用户 | 时间` 行；只有显式设置 `SSH_NOTICES_LEGACY_BANNER` 时才会接管旧静态横幅。
 
 ### 变更
 
@@ -58,6 +61,7 @@
 - 迁移 `0096`–`0100` 会在启动时自动执行。`usage_records` 达到数百万行时，请先用 `CREATE INDEX CONCURRENTLY` 预建 `idx_usage_username_timestamp`，`0100` 便无需再建索引，见[运维手册](docs/zh-CN/operations.md#升级)。
 - SSH 公钥同步需要本版本的节点 Agent。向旧版 Agent 的节点同步会失败，用户页面会给出提示；升级该节点后重新同步即可。
 - 迁移 `0101`–`0103` 同样在启动时执行。节点 Agent 升级后才会显示 SSH 登录提醒。
+- 迁移 `0104` 新增 `holiday_campaigns`，会在启动时自动执行。动态 SSH 登录横幅默认关闭；升级节点 Agent 后才能渲染并与个人消息合并。
 - 依赖通知通道或浏览器推送前，请确认主控解析这些域名得到公网地址（代理的 `198.18.0.0/15` fake-ip 会被拦截），并设置真实的 `web_push_vapid_subject`，见[管理员指南](docs/zh-CN/admin-guide.md#消息通知)。
 
 ## [0.1.1] - 2026-12-14

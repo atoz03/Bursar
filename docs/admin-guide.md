@@ -77,6 +77,14 @@ The console follows the browser: phones and narrow windows get a mobile layout w
 | Notifications | `/admin/notifications` |
 | First-run Setup | `/admin/setup` |
 
+### Fun
+
+| Page | Path |
+| --- | --- |
+| Holiday campaigns | `/admin/fun?tab=holidays` |
+| Annual review | `/admin/fun?tab=annual-review` |
+| Dynamic SSH banner | `/admin/fun?tab=ssh-banner` |
+
 ## Node management
 
 Per-node policy switches:
@@ -211,11 +219,46 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();
 
 ### SSH login notices
 
-At SSH login, a node shows the user's unread inbox messages in a colored banner, most urgent first, five at most. The node agent refreshes it every 60 seconds, so it disappears within about a minute of the messages being marked read. Login only reads a local file and never waits for the controller; an agent that cannot reach the controller for an hour removes the banners. Only the account owner can read its banner. Super administrators have no inbox and see none.
+At SSH login, a node shows the user's unread inbox messages in a colored banner, most urgent first, five at most. When the cluster's dynamic SSH banner is enabled (see **Fun** below), the same box starts with the cluster banner and its usage reminders, followed by the personal notices; accounts on the banner's skip list get only their personal notices. The node agent refreshes it every 60 seconds, so it disappears within about a minute of the messages being marked read. Login only reads a local file and never waits for the controller; an agent that cannot reach the controller for an hour removes the banners. Only the account owner can read its banner. Super administrators have no inbox and see none.
 
 - Set [`public_base_url`](configuration.md#notifications) on the controller (on each controller of an HA pair) to add a link to the console.
 - The agent installs `/etc/profile.d/99-gpuops-notices.sh` and, because zsh does not read that directory, a managed block at the end of `/etc/zsh/zprofile`. fish and csh are not supported. `scp`, `rsync`, and `ssh node command` show nothing.
 - To turn it off or tune it on a node, see [Node agent](node-agent.md#ssh-login-notices).
+
+## Fun
+
+The **Fun** workspace (`/admin/fun`, super administrators) groups optional, self-contained features. Each one has its own switch and can be turned off without affecting billing or notifications.
+
+### Holiday campaigns
+
+Holiday campaigns (`/admin/fun?tab=holidays`) apply one multiplier to GPU and CPU charges during a campaign and can play a page effect in the user console. All times are Beijing time.
+
+- **Presets** offer 29 festivals and breaks; clicking one fills the name, window, half-price rate, and effect, all editable before saving. The lunar-date table covers 2025–2030.
+- Enabled campaigns cannot overlap in time; overlapping ones (for example Christmas, Christmas-to-New-Year, New Year's Eve, and New Year's Day) can only be enabled one at a time.
+- The discount is decided by the time a node report was produced, so reports that arrive late are still billed at the campaign active at that time. Keep the master switch, enabled flag, and rate unchanged for at least 7 days after a campaign ends; otherwise late reports fall back to full price.
+- Node unit prices continue to show the undiscounted rate and past charges are not recalculated.
+- Turning off the master switch disables every campaign immediately; turning it back on restores them.
+- The campaign name is shown to users (a banner on My Points and in points records); the note is visible only to administrators.
+- **Auto-approval** (optional, with a per-request cap, `0` for unlimited) approves general points requests submitted during the campaign immediately. Requests are recorded as `system:holiday` with a temporary-holiday-points credit method that resets with the monthly general points. Users and power users never see the auto-approval details; super administrators see them in the campaign's audit drawer.
+- **Campaign summary** (`holiday.summary`): sent about one minute after a campaign ends, once, and never by an HA standby. Only channels subscribed to **Holiday Campaign Summary** receive it; existing channels are not subscribed automatically. After the summary is sent, the campaign's time, discount, and approval rules can no longer be changed, and deleting it stops the summary. The full data is always available in the campaign's **Audit details**.
+
+### Annual review
+
+Annual review (`/admin/fun?tab=annual-review`) opens a personal year-in-review story for each user at `/user/annual-review`, using data already recorded: usage summaries, points, active days, streaks, hourly activity, top node, GPU model, and a schedule persona.
+
+- The page has an enabled switch, the year (2020 onward), and an optional greeting of up to 200 characters shown to every user. The year does not roll over automatically; change it by hand.
+- **Admin preview** computes the selected year for any username without changing settings; unknown usernames report that the account does not exist, and accounts with no usage still get a card.
+- Users can switch off the page effect in their browser; the keepsake card is rendered locally in the browser and never uploaded.
+
+### Dynamic SSH banner
+
+Dynamic SSH login banner (`/admin/fun?tab=ssh-banner`) controls the cluster-level banner shown at SSH login above personal notices. The default title is the platform name (`Bursar` unless changed in Setup); the default ASCII art spells `Bursar`.
+
+- Settings: enabled, title, subtitle, color theme (cyan, pink, festive, emerald, amber, violet), ASCII art (up to 12 lines and 72 columns), usage reminders (up to 20 lines), show holiday block during active campaigns, and a skip list of local accounts.
+- The skip list is empty by default; accounts on it see only their personal notices.
+- When a holiday campaign with an effect is active and the holiday block is enabled, the banner's top logo switches to a colored festival emblem with the platform wordmark; only public campaign fields (name, discount, time window) are included, never auto-approval rules.
+- The banner is disabled by default so upgrading does not duplicate an existing static banner. On a node, an old static banner is only taken over when the operator sets `SSH_NOTICES_LEGACY_BANNER` explicitly (see [Node agent](node-agent.md#ssh-login-notices)).
+- Changes reach nodes within about one minute through the same sync as personal notices.
 
 ## Security events
 

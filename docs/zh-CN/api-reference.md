@@ -163,7 +163,7 @@
 }
 ```
 
-`users` 只含在本节点有账号绑定且有未读消息的账号，超级管理员以及绑定到不存在平台账号的用户名不返回。`notices` 最多 5 条，`critical` 在前、同级按时间倒序，`body` 最多 300 字；其余只计入 `unread_count`。`has_realtime_channel`、`has_notification_email` 与个人消息接口的同名字段一致。`public_base_url` 未设置时为空。响应带 `ETag`（不计 `generated_at`），`If-None-Match` 相同时返回 `304`。标题与正文可能包含其他用户写的文字，显示到终端前须去掉控制字符（Agent 已如此处理）。
+`users` 只含在本节点有账号绑定且有未读消息的账号，超级管理员以及绑定到不存在平台账号的用户名不返回。`notices` 最多 5 条，`critical` 在前、同级按时间倒序，`body` 最多 300 字；其余只计入 `unread_count`。`has_realtime_channel`、`has_notification_email` 与个人消息接口的同名字段一致。`public_base_url` 未设置时为空。响应还带有 `banner`（旧版控制器不返回）：`enabled`、`title`、`theme`、`subtitle`、`ascii_art`、`policy_lines`、`skip_users`；活动进行中且开启 `show_holiday` 时附带公开的 `holiday` 对象（`name`、`discount_enabled`、`discount_rate`、`start_at`、`end_at`、`atmosphere_effect`），绝不包含自动审批规则。响应带 `ETag`（不计 `generated_at`），`If-None-Match` 相同时返回 `304`。标题与正文可能包含其他用户写的文字，显示到终端前须去掉控制字符（Agent 已如此处理）。
 
 ## 用户接口
 
@@ -536,6 +536,32 @@ CPU 计费使用保留型号名 `CPU_CORE`，按核分钟计价（100% CPU ≈ 1
 ```
 
 只有当 36 小时内存在一次成功备份、且 8 天内存在一次成功的隔离恢复演练时，`GET /api/admin/backup/status` 才会返回 `ready=true`。
+
+## 趣味接口
+
+以下均为可选功能，可分别关闭。
+
+### 节假日活动
+
+- `GET /api/user/holiday-active`（登录用户）：当前生效的活动，返回 `active` 与 `campaign`（`name`、`preset_key`、`start_at`、`end_at`、`discount_enabled`、`discount_rate`、`atmosphere_effect`，`auto` 已换算为具体特效）。没有生效的活动，或活动既没有折扣也没有特效时，`active` 为 `false`，`campaign` 为 `null`。
+- `GET /api/admin/holidays`（超级管理员）：`holiday_mode_enabled`、`active_campaign`、`campaigns`（按开始时间倒序）与 `presets`（每个推荐节日最近一次未结束的时段：`key`、`name`、`group`、`start_at`、`end_at`、`discount_rate`、`atmosphere_effect`）。
+- `PUT /api/admin/holidays/settings`：`{"holiday_mode_enabled":false}`。总开关保存在 `app_settings`，没有写入过时默认为 `true`。
+- `POST /api/admin/holidays/campaigns`、`PUT /api/admin/holidays/campaigns/:id`（只改给出的字段）、`DELETE /api/admin/holidays/campaigns/:id`。活动字段：`name`（必填，最多 60 字）、`preset_key`、`start_at`、`end_at`（RFC3339 或不带时区的北京时间 `YYYY-MM-DD HH:MM:SS`，最长 366 天）、`enabled`、`discount_enabled`、`discount_rate`（0–1，默认 0.5，`0` 为免费）、`auto_approve_points_requests`、`auto_approve_max_amount`（按单笔计算，`0` 为不限）、`atmosphere_effect`（`auto`、`none`、`snow`、`lantern_fireworks`、`confetti`、`petals`、`matrix`、`halloween`、`moonlight`、`fireflies`）与 `note`（最多 500 字，仅管理员可见）。
+- `GET /api/admin/holidays/campaigns/:id/audit`：`campaign`、`summary`（`request_count`、`unique_users`、`approved_points`、`users`、`usage_from`、`usage_to`、`billed_cost`、`estimated_saved`）与 `requests`（自动通过的积分申请）。
+
+错误代码：`invalid_name`、`invalid_preset`、`invalid_window`、`invalid_discount_rate`、`invalid_max_amount`、`invalid_effect`、`invalid_note`（400）；`holiday_campaign_overlap`、`holiday_campaign_summarized`（409）；`not_found`（404）。
+
+自动审批只处理通用积分申请：`reviewed_by` 写入 `system:holiday`，`review_note` 写入 `节假日自动审批：<活动> (#<id>)`，到账方式为 `points_holiday_temp`。这些字段只返回给超级管理员；用户与高级用户读到的 `reviewed_by` 为空，`review_note` 为 `临时假期积分：<活动>`。相关通知事件：`holiday.summary`（仅超级管理员可订阅，默认优先级 `normal`），活动结束后约一分钟发送一次，HA 备机不发送。
+
+### 年度回顾
+
+- `GET /api/user/annual-review/status` 与 `GET /api/user/annual-review`（登录用户）：功能是否对所选年份开放，以及本人的年度报告（用量时长、积分、活跃天数、连续天数、最忙一天、逐小时活跃、人设、常用节点与 GPU 型号、GPU 时长百分位）。关闭时返回 `403 annual_review_disabled`。
+- `GET /api/admin/annual-review/settings`、`PUT /api/admin/annual-review/settings`（超级管理员）：`enabled`、`year`（2020 年起）、`greeting`（最多 200 字）。
+- `GET /api/admin/annual-review/preview`（超级管理员）：按所选年份计算 `username`（默认当前管理员）的回顾，不改动设置；未知用户名会提示账号不存在。
+
+### 动态 SSH 登录横幅
+
+- `GET /api/admin/ssh-banner/settings`、`PUT /api/admin/ssh-banner/settings`（超级管理员）：`enabled`、`title`（默认 `Bursar`）、`theme`（`cyan`、`pink`、`festive`、`emerald`、`amber`、`violet`）、`subtitle`、`ascii_art`（最多 12 行 × 72 列）、`policy_lines`（最多 20 行）、`show_holiday` 与 `skip_users`（默认空）。`PUT` 只修改请求中出现的字段。横幅默认关闭。
 
 ## 错误响应
 
